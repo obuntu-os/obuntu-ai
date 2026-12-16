@@ -1,0 +1,32 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "shortcut-add-files",
+ "family": "shortcuts",
+ "goal": [
+  "Set up Super+Alt+Y to open the file manager",
+  "I want a keyboard shortcut, Super Alt Y, that opens my files",
+  "Add a shortcut so Super+Alt+Y launches Files"
+ ],
+ "setup": [
+  "python3 /usr/local/lib/obuntu/desktop/hotkeys.py reset --all >/dev/null 2>&1; true"
+ ],
+ "check": {
+  "type": "hypr_bind",
+  "mods": [
+   "SUPER",
+   "ALT"
+  ],
+  "key": "Y",
+  "arg": "(?i)files|thunar",
+  "present": true
+ },
+ "teardown": [
+  "python3 /usr/local/lib/obuntu/desktop/hotkeys.py reset --all >/dev/null 2>&1; true"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 25
+}

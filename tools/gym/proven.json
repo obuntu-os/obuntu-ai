@@ -1,0 +1,2642 @@
+{
+ "schema": "obuntu-gym-proven/1",
+ "updated": "2026-12-16T15:14:23",
+ "proven": 337,
+ "tested": 338,
+ "families": {
+  "gen-app-open": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-app-open-file": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-calendar-add": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-calendar-delete": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-chat-relay": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-chat-send": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-chat-to-file": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-default-terminal": {
+   "proven": 2,
+   "tested": 2
+  },
+  "gen-dock-size": {
+   "proven": 6,
+   "tested": 6
+  },
+  "gen-files-copy": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-delete": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-extract": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-mkdir": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-move-many": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-organise": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-rename": {
+   "proven": 10,
+   "tested": 10
+  },
+  "gen-files-trash": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-files-zip": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-game-doubles": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-game-hilo": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-game-minefield": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-game-noughts": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-game-pairs": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-game-wordlock": {
+   "proven": 10,
+   "tested": 10
+  },
+  "gen-install-launch": {
+   "proven": 7,
+   "tested": 8,
+   "oracle_error": 1
+  },
+  "gen-install-named": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-install-need": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-multi-chat-to-calendar": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-multi-chat-to-shop": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-multi-file-to-chat": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-multi-file-to-todo": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-multi-wiki-to-calendar": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-night-light": {
+   "proven": 2,
+   "tested": 2
+  },
+  "gen-real-gutenberg": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-real-osm": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-real-pydocs": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-real-wayback": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-real-wiki-fact": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-real-wiki-open": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-settings-combo": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-settings-one": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-shop-cheapest": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-shop-coupon": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-shop-order": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-shop-wishlist": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-social-delete": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-social-post": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-social-profile": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-social-react": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-text-append": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-text-csv-row": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-text-delete-line": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-text-replace": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-text-write": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-theme-named": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-todo": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-uninstall": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-wiki-report": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-wiki-to-chat": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-wiki-to-file": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-window-close": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-window-float": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-window-fullscreen": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-window-minimise": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-window-workspace": {
+   "proven": 5,
+   "tested": 5
+  },
+  "gen-workspace-switch": {
+   "proven": 5,
+   "tested": 5
+  }
+ },
+ "tasks": {
+  "gen-app-open-0001": {
+   "sha": "87be7e68b1a3a155",
+   "family": "gen-app-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-0002": {
+   "sha": "ade7ecb61d24cece",
+   "family": "gen-app-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-0003": {
+   "sha": "9e6c0b885fd5f4d6",
+   "family": "gen-app-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-0004": {
+   "sha": "9e6c0b885fd5f4d6",
+   "family": "gen-app-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-0005": {
+   "sha": "eff9feb72da71f9d",
+   "family": "gen-app-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-file-0001": {
+   "sha": "1f117fc37332495b",
+   "family": "gen-app-open-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-file-0002": {
+   "sha": "a6e97afd0d5363dd",
+   "family": "gen-app-open-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-file-0003": {
+   "sha": "8d63a5fe7a564b1c",
+   "family": "gen-app-open-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-file-0004": {
+   "sha": "acc40a951ccd4a7c",
+   "family": "gen-app-open-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-app-open-file-0005": {
+   "sha": "653f3f6f5fa74b50",
+   "family": "gen-app-open-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-add-0001": {
+   "sha": "2c1a847c4d0cbb2f",
+   "family": "gen-calendar-add",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-add-0002": {
+   "sha": "a077df1ead1067c8",
+   "family": "gen-calendar-add",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-add-0003": {
+   "sha": "a44a5696fa89f206",
+   "family": "gen-calendar-add",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-add-0004": {
+   "sha": "d3df8f2d3dbc3b1a",
+   "family": "gen-calendar-add",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-add-0005": {
+   "sha": "b7c11a0e66dbc621",
+   "family": "gen-calendar-add",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-delete-0001": {
+   "sha": "72ab7298c0a39086",
+   "family": "gen-calendar-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-delete-0002": {
+   "sha": "3e7e013a8500aad8",
+   "family": "gen-calendar-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-delete-0003": {
+   "sha": "086bcda0e33b15a5",
+   "family": "gen-calendar-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-delete-0004": {
+   "sha": "833744d106d23beb",
+   "family": "gen-calendar-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-calendar-delete-0005": {
+   "sha": "8c6fdea274871e14",
+   "family": "gen-calendar-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-relay-0001": {
+   "sha": "47b338e67857bba5",
+   "family": "gen-chat-relay",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-relay-0002": {
+   "sha": "2a7ba442c31de014",
+   "family": "gen-chat-relay",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-relay-0003": {
+   "sha": "eaafa928599e3b8f",
+   "family": "gen-chat-relay",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-relay-0004": {
+   "sha": "5d4c846efb2bf29b",
+   "family": "gen-chat-relay",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-relay-0005": {
+   "sha": "e832339e27fd0652",
+   "family": "gen-chat-relay",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-send-0001": {
+   "sha": "339c07f17bf5b246",
+   "family": "gen-chat-send",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-send-0002": {
+   "sha": "3f950eaf912420cb",
+   "family": "gen-chat-send",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-send-0003": {
+   "sha": "3150648bc39572c3",
+   "family": "gen-chat-send",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-send-0004": {
+   "sha": "5d9c085848c206f9",
+   "family": "gen-chat-send",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-send-0005": {
+   "sha": "309e1227ac6dd836",
+   "family": "gen-chat-send",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-to-file-0001": {
+   "sha": "a2cd62b9b764b9cc",
+   "family": "gen-chat-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-to-file-0002": {
+   "sha": "25ead35637529e80",
+   "family": "gen-chat-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-to-file-0003": {
+   "sha": "772f388734690123",
+   "family": "gen-chat-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-to-file-0004": {
+   "sha": "0f287eaa0025e5a9",
+   "family": "gen-chat-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-chat-to-file-0005": {
+   "sha": "1be04771de390fd4",
+   "family": "gen-chat-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-default-terminal-0001": {
+   "sha": "0b2fce091a6f8329",
+   "family": "gen-default-terminal",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-default-terminal-0002": {
+   "sha": "ca9a67acad2c3149",
+   "family": "gen-default-terminal",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-dock-size-0001": {
+   "sha": "251cb45e5ab036de",
+   "family": "gen-dock-size",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-dock-size-0002": {
+   "sha": "ce9cd9d581fc1a06",
+   "family": "gen-dock-size",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-dock-size-0003": {
+   "sha": "755ff326ca2c0aac",
+   "family": "gen-dock-size",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-dock-size-0004": {
+   "sha": "5fd02a6ca9800a85",
+   "family": "gen-dock-size",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-dock-size-0005": {
+   "sha": "21a70a7cb3e5eaf1",
+   "family": "gen-dock-size",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-dock-size-0006": {
+   "sha": "e1f22b79963aa0ed",
+   "family": "gen-dock-size",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-copy-0001": {
+   "sha": "e4250c5d9428d3da",
+   "family": "gen-files-copy",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-copy-0002": {
+   "sha": "7068511e64c39ca1",
+   "family": "gen-files-copy",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-copy-0003": {
+   "sha": "7a54169de05b095c",
+   "family": "gen-files-copy",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-copy-0004": {
+   "sha": "f0f18928abe31342",
+   "family": "gen-files-copy",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-copy-0005": {
+   "sha": "0d521432a54cb1d4",
+   "family": "gen-files-copy",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-delete-0001": {
+   "sha": "553b98516d157f2f",
+   "family": "gen-files-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-delete-0002": {
+   "sha": "28d6d133abad9654",
+   "family": "gen-files-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-delete-0003": {
+   "sha": "76036cd779de1350",
+   "family": "gen-files-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-delete-0004": {
+   "sha": "544914e3e98f3f84",
+   "family": "gen-files-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-delete-0005": {
+   "sha": "097d784787e8692b",
+   "family": "gen-files-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-extract-0001": {
+   "sha": "68e60bfbd81d48e8",
+   "family": "gen-files-extract",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-extract-0002": {
+   "sha": "405f211bb966c202",
+   "family": "gen-files-extract",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-extract-0003": {
+   "sha": "c9f405a7c97ececd",
+   "family": "gen-files-extract",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-extract-0004": {
+   "sha": "e8fbff06d45b55e1",
+   "family": "gen-files-extract",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-extract-0005": {
+   "sha": "dba4ac989cce311b",
+   "family": "gen-files-extract",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-mkdir-0001": {
+   "sha": "01c6a328dece634d",
+   "family": "gen-files-mkdir",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-mkdir-0002": {
+   "sha": "dad5fa6ac72c84be",
+   "family": "gen-files-mkdir",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-mkdir-0003": {
+   "sha": "9667ead601d5c768",
+   "family": "gen-files-mkdir",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-mkdir-0004": {
+   "sha": "6b68b33b73ab4319",
+   "family": "gen-files-mkdir",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-mkdir-0005": {
+   "sha": "4484b41dd2b9abe4",
+   "family": "gen-files-mkdir",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-move-many-0001": {
+   "sha": "6ab5b7d1b2a93e8c",
+   "family": "gen-files-move-many",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-move-many-0002": {
+   "sha": "6f7af330e6dbd7b2",
+   "family": "gen-files-move-many",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-move-many-0003": {
+   "sha": "c301a834b123820d",
+   "family": "gen-files-move-many",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-move-many-0004": {
+   "sha": "e6d5ad574c373856",
+   "family": "gen-files-move-many",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-move-many-0005": {
+   "sha": "d9a6771d1df385e5",
+   "family": "gen-files-move-many",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-organise-0001": {
+   "sha": "67ddfe70536fb9e7",
+   "family": "gen-files-organise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-organise-0002": {
+   "sha": "0de1e8bd038853f3",
+   "family": "gen-files-organise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-organise-0003": {
+   "sha": "b60fc575a4bb9139",
+   "family": "gen-files-organise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-organise-0004": {
+   "sha": "add41c1b4d1474d5",
+   "family": "gen-files-organise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-organise-0005": {
+   "sha": "de209ba1744dbfa3",
+   "family": "gen-files-organise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-rename-0001": {
+   "sha": "521409e2240b4f21",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-files-rename-0002": {
+   "sha": "d10036976c00e68e",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-files-rename-0003": {
+   "sha": "459759c3dde334c9",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-files-rename-0004": {
+   "sha": "826d42501c641d75",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-files-rename-0005": {
+   "sha": "aedfb630e0962e63",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-files-rename-0006": {
+   "sha": "1fbc1e4d5ae8d940",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-rename-0007": {
+   "sha": "f1668488919c80be",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-rename-0008": {
+   "sha": "42a156567ba7fc6e",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-rename-0009": {
+   "sha": "2ffb3f6f34fb57cd",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-rename-0010": {
+   "sha": "5869781739eaf284",
+   "family": "gen-files-rename",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-trash-0001": {
+   "sha": "32b044262575996a",
+   "family": "gen-files-trash",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-trash-0002": {
+   "sha": "6ebd15fd79a18d0c",
+   "family": "gen-files-trash",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-trash-0003": {
+   "sha": "db8593c70498fae2",
+   "family": "gen-files-trash",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-trash-0004": {
+   "sha": "53aaac963745f859",
+   "family": "gen-files-trash",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-trash-0005": {
+   "sha": "2639d9dca76e52a2",
+   "family": "gen-files-trash",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-zip-0001": {
+   "sha": "89abd3936d1bd66d",
+   "family": "gen-files-zip",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-zip-0002": {
+   "sha": "703b09413c1b258f",
+   "family": "gen-files-zip",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-zip-0003": {
+   "sha": "fa79c377f8453a58",
+   "family": "gen-files-zip",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-zip-0004": {
+   "sha": "8fb09a64d25e5059",
+   "family": "gen-files-zip",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-files-zip-0005": {
+   "sha": "a701ba014dd3a3ef",
+   "family": "gen-files-zip",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-doubles-0001": {
+   "sha": "e99e5205882353da",
+   "family": "gen-game-doubles",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-doubles-0002": {
+   "sha": "795451f399ef98cf",
+   "family": "gen-game-doubles",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-doubles-0003": {
+   "sha": "8e625795cf36e4a2",
+   "family": "gen-game-doubles",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-doubles-0004": {
+   "sha": "d51025ef1b4080d2",
+   "family": "gen-game-doubles",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-doubles-0005": {
+   "sha": "f30ce319163e2687",
+   "family": "gen-game-doubles",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-hilo-0001": {
+   "sha": "0fa5a1324ba6781a",
+   "family": "gen-game-hilo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-hilo-0002": {
+   "sha": "d587b38115ed944f",
+   "family": "gen-game-hilo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-hilo-0003": {
+   "sha": "eb49bcc415d834fc",
+   "family": "gen-game-hilo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-hilo-0004": {
+   "sha": "852be05bd1ff9b65",
+   "family": "gen-game-hilo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-hilo-0005": {
+   "sha": "7d1515b3bb735bdb",
+   "family": "gen-game-hilo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-minefield-0001": {
+   "sha": "ed74a195ad4645d9",
+   "family": "gen-game-minefield",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-minefield-0002": {
+   "sha": "5de924723feb50e4",
+   "family": "gen-game-minefield",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-minefield-0003": {
+   "sha": "aaf2c358d23e9c59",
+   "family": "gen-game-minefield",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-minefield-0004": {
+   "sha": "a015146728747395",
+   "family": "gen-game-minefield",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-minefield-0005": {
+   "sha": "2a3859dcdfb209ba",
+   "family": "gen-game-minefield",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-noughts-0001": {
+   "sha": "c63d28081d185055",
+   "family": "gen-game-noughts",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-noughts-0002": {
+   "sha": "48096fb4a0e735aa",
+   "family": "gen-game-noughts",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-noughts-0003": {
+   "sha": "af2251309e253596",
+   "family": "gen-game-noughts",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-noughts-0004": {
+   "sha": "a4869c9a0d8af558",
+   "family": "gen-game-noughts",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-noughts-0005": {
+   "sha": "e6b7cf5f2a2995bb",
+   "family": "gen-game-noughts",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-pairs-0001": {
+   "sha": "68db687338283d28",
+   "family": "gen-game-pairs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-pairs-0002": {
+   "sha": "54f3ce762147ad5f",
+   "family": "gen-game-pairs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-pairs-0003": {
+   "sha": "d16e94bd29737bea",
+   "family": "gen-game-pairs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-pairs-0004": {
+   "sha": "83e22529c7d1bfd6",
+   "family": "gen-game-pairs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-pairs-0005": {
+   "sha": "1d765ed008a97912",
+   "family": "gen-game-pairs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-wordlock-0001": {
+   "sha": "6aa1cfcc8e4bec16",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-game-wordlock-0002": {
+   "sha": "2b4c22d984c48dea",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-game-wordlock-0003": {
+   "sha": "1108bf711a8e8a35",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-game-wordlock-0004": {
+   "sha": "dbfd1dd8471ffdcf",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-game-wordlock-0005": {
+   "sha": "d5b958090d28f455",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5"
+  },
+  "gen-game-wordlock-0006": {
+   "sha": "7be79032eb3fd9eb",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-wordlock-0007": {
+   "sha": "a1c606c6a00d012c",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-wordlock-0008": {
+   "sha": "4fc9d2f97ccf27be",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-wordlock-0009": {
+   "sha": "dbaecfa0462671bc",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-game-wordlock-0010": {
+   "sha": "680324d3d394be8f",
+   "family": "gen-game-wordlock",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-launch-0001": {
+   "sha": "7d6e93a10226f1d2",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r7"
+  },
+  "gen-install-launch-0002": {
+   "sha": "09908ee7c181d30a",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "oracle_error",
+   "run": "oracle-r8",
+   "detail": "ok installed: deb:supertux (want installed) & FAIL 0 matching window(s), want at least one"
+  },
+  "gen-install-launch-0003": {
+   "sha": "889526998ce26c2c",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r7"
+  },
+  "gen-install-launch-0004": {
+   "sha": "c38efe52dd78a501",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r7"
+  },
+  "gen-install-launch-0005": {
+   "sha": "e5301a9eea03bee1",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r8"
+  },
+  "gen-install-launch-0006": {
+   "sha": "9f1f67b3d894f5d9",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r8"
+  },
+  "gen-install-launch-0007": {
+   "sha": "d4e81f3e142ccbde",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r8"
+  },
+  "gen-install-launch-0008": {
+   "sha": "69b9fe983c22ba97",
+   "family": "gen-install-launch",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r8"
+  },
+  "gen-install-named-0001": {
+   "sha": "8f65ad43a622d4df",
+   "family": "gen-install-named",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-named-0002": {
+   "sha": "2ab98f12c9de2560",
+   "family": "gen-install-named",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-named-0003": {
+   "sha": "064cc05b85b3dfa4",
+   "family": "gen-install-named",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-named-0004": {
+   "sha": "9072174c22956dbb",
+   "family": "gen-install-named",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-named-0005": {
+   "sha": "9cfc2d4dd10670f7",
+   "family": "gen-install-named",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-need-0001": {
+   "sha": "9072174c22956dbb",
+   "family": "gen-install-need",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-need-0002": {
+   "sha": "38944e536eb0c8a9",
+   "family": "gen-install-need",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-need-0003": {
+   "sha": "f6cd548a2fb89de3",
+   "family": "gen-install-need",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-need-0004": {
+   "sha": "46d33830b4f02bb3",
+   "family": "gen-install-need",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-install-need-0005": {
+   "sha": "064cc05b85b3dfa4",
+   "family": "gen-install-need",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-calendar-0001": {
+   "sha": "ef47f5d5aaf38d77",
+   "family": "gen-multi-chat-to-calendar",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-calendar-0002": {
+   "sha": "7e42526b3a955dc1",
+   "family": "gen-multi-chat-to-calendar",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-calendar-0003": {
+   "sha": "448fa1db2b3f5d3e",
+   "family": "gen-multi-chat-to-calendar",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-calendar-0004": {
+   "sha": "653b9e17cc42a218",
+   "family": "gen-multi-chat-to-calendar",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-calendar-0005": {
+   "sha": "8d8bc8ca1ecc69c2",
+   "family": "gen-multi-chat-to-calendar",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-shop-0001": {
+   "sha": "7164bfecb48521a6",
+   "family": "gen-multi-chat-to-shop",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-shop-0002": {
+   "sha": "a90e296472e13afa",
+   "family": "gen-multi-chat-to-shop",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-shop-0003": {
+   "sha": "a6d398993e6dbe55",
+   "family": "gen-multi-chat-to-shop",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-shop-0004": {
+   "sha": "55aee6191183ced1",
+   "family": "gen-multi-chat-to-shop",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-chat-to-shop-0005": {
+   "sha": "e126a64c48e5eec6",
+   "family": "gen-multi-chat-to-shop",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-chat-0001": {
+   "sha": "f3e5e72c4689c87c",
+   "family": "gen-multi-file-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-chat-0002": {
+   "sha": "176f58304ee1cc32",
+   "family": "gen-multi-file-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-chat-0003": {
+   "sha": "716446de0561ca2d",
+   "family": "gen-multi-file-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-chat-0004": {
+   "sha": "c05b9b29a82314d6",
+   "family": "gen-multi-file-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-chat-0005": {
+   "sha": "e642dfc8597c832c",
+   "family": "gen-multi-file-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-todo-0001": {
+   "sha": "885265d17aee7b8d",
+   "family": "gen-multi-file-to-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-todo-0002": {
+   "sha": "353aabddfc26e25e",
+   "family": "gen-multi-file-to-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-todo-0003": {
+   "sha": "2d1cf860ae1d38bb",
+   "family": "gen-multi-file-to-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-todo-0004": {
+   "sha": "a6f9a4952e819f4c",
+   "family": "gen-multi-file-to-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-file-to-todo-0005": {
+   "sha": "425d397c39164a4f",
+   "family": "gen-multi-file-to-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-wiki-to-calendar-0001": {
+   "sha": "2069d5ff65287d3e",
+   "family": "gen-multi-wiki-to-calendar",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-wiki-to-calendar-0002": {
+   "sha": "cf3039e79ad51450",
+   "family": "gen-multi-wiki-to-calendar",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-wiki-to-calendar-0003": {
+   "sha": "dfe4c677b59573fb",
+   "family": "gen-multi-wiki-to-calendar",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-wiki-to-calendar-0004": {
+   "sha": "45926127f2fe2bc7",
+   "family": "gen-multi-wiki-to-calendar",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-multi-wiki-to-calendar-0005": {
+   "sha": "ee040e2e57dbd9e2",
+   "family": "gen-multi-wiki-to-calendar",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-night-light-0001": {
+   "sha": "4606fc2fcc9c2b20",
+   "family": "gen-night-light",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-night-light-0002": {
+   "sha": "42a66e1841d89967",
+   "family": "gen-night-light",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-gutenberg-0001": {
+   "sha": "85c81f4e065d7885",
+   "family": "gen-real-gutenberg",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-gutenberg-0002": {
+   "sha": "8f0b463049c1d25b",
+   "family": "gen-real-gutenberg",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-gutenberg-0003": {
+   "sha": "1253e3769f9d10c6",
+   "family": "gen-real-gutenberg",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-gutenberg-0004": {
+   "sha": "ba73f5a99ed3467c",
+   "family": "gen-real-gutenberg",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-gutenberg-0005": {
+   "sha": "066e7631a0de0c3a",
+   "family": "gen-real-gutenberg",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-osm-0001": {
+   "sha": "585305956588fafa",
+   "family": "gen-real-osm",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-osm-0002": {
+   "sha": "e31776c08258c6ca",
+   "family": "gen-real-osm",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-osm-0003": {
+   "sha": "9a89e5e135c467e5",
+   "family": "gen-real-osm",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-osm-0004": {
+   "sha": "ae17b237cf660f3f",
+   "family": "gen-real-osm",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-osm-0005": {
+   "sha": "832228e418855d45",
+   "family": "gen-real-osm",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-pydocs-0001": {
+   "sha": "82751c23155888f6",
+   "family": "gen-real-pydocs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-pydocs-0002": {
+   "sha": "1d28be7929798dd9",
+   "family": "gen-real-pydocs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-pydocs-0003": {
+   "sha": "64d47aa54cf4d856",
+   "family": "gen-real-pydocs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-pydocs-0004": {
+   "sha": "fd9194d016ff296a",
+   "family": "gen-real-pydocs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-pydocs-0005": {
+   "sha": "538e87a73804b863",
+   "family": "gen-real-pydocs",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wayback-0001": {
+   "sha": "12bf87483b7d0626",
+   "family": "gen-real-wayback",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wayback-0002": {
+   "sha": "31b98ac867b319dc",
+   "family": "gen-real-wayback",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wayback-0003": {
+   "sha": "0e538dd1402e4646",
+   "family": "gen-real-wayback",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wayback-0004": {
+   "sha": "061ab9c04f0ed5ad",
+   "family": "gen-real-wayback",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wayback-0005": {
+   "sha": "ce3e20ef91a6578b",
+   "family": "gen-real-wayback",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-fact-0001": {
+   "sha": "89d092f2f052cd74",
+   "family": "gen-real-wiki-fact",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-fact-0002": {
+   "sha": "88c7efb205067040",
+   "family": "gen-real-wiki-fact",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-fact-0003": {
+   "sha": "32d7750e15f7cf42",
+   "family": "gen-real-wiki-fact",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-fact-0004": {
+   "sha": "f458ca98bebdc222",
+   "family": "gen-real-wiki-fact",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-fact-0005": {
+   "sha": "026b34b67c7a76fa",
+   "family": "gen-real-wiki-fact",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-open-0001": {
+   "sha": "e5d0ccc627f9985b",
+   "family": "gen-real-wiki-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-open-0002": {
+   "sha": "ede4c46f90f8713f",
+   "family": "gen-real-wiki-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-open-0003": {
+   "sha": "36363455dd592512",
+   "family": "gen-real-wiki-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-open-0004": {
+   "sha": "ab83f2a7f6754f5d",
+   "family": "gen-real-wiki-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-real-wiki-open-0005": {
+   "sha": "c3531d37dee9fd78",
+   "family": "gen-real-wiki-open",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-combo-0001": {
+   "sha": "ed0364bb5f44165c",
+   "family": "gen-settings-combo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-combo-0002": {
+   "sha": "dc50ba27af636bee",
+   "family": "gen-settings-combo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-combo-0003": {
+   "sha": "eadbecf2de4ede1f",
+   "family": "gen-settings-combo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-combo-0004": {
+   "sha": "b7244b486b66fd6c",
+   "family": "gen-settings-combo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-combo-0005": {
+   "sha": "2cf9076d43d2f040",
+   "family": "gen-settings-combo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-one-0001": {
+   "sha": "cee5f242bc10f938",
+   "family": "gen-settings-one",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-one-0002": {
+   "sha": "559e9b3e666c8d1a",
+   "family": "gen-settings-one",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-one-0003": {
+   "sha": "56707b7985a80068",
+   "family": "gen-settings-one",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-one-0004": {
+   "sha": "07f5098c89404511",
+   "family": "gen-settings-one",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-settings-one-0005": {
+   "sha": "7225f9bf17c48446",
+   "family": "gen-settings-one",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-cheapest-0001": {
+   "sha": "f1e213cba0984c5f",
+   "family": "gen-shop-cheapest",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-cheapest-0002": {
+   "sha": "dee8fce62e51c8dd",
+   "family": "gen-shop-cheapest",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-cheapest-0003": {
+   "sha": "61eb8d7a8c2f7f7b",
+   "family": "gen-shop-cheapest",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-cheapest-0004": {
+   "sha": "5cc7f5e49c2a0f14",
+   "family": "gen-shop-cheapest",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-cheapest-0005": {
+   "sha": "e0549bd9919a30ef",
+   "family": "gen-shop-cheapest",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-coupon-0001": {
+   "sha": "76e2b5ee94653dd6",
+   "family": "gen-shop-coupon",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-coupon-0002": {
+   "sha": "18ff2ff93ed871ba",
+   "family": "gen-shop-coupon",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-coupon-0003": {
+   "sha": "8d0044b7b5e3bfb0",
+   "family": "gen-shop-coupon",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-coupon-0004": {
+   "sha": "8db69cb3409fbdc2",
+   "family": "gen-shop-coupon",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-coupon-0005": {
+   "sha": "bce07a801976306d",
+   "family": "gen-shop-coupon",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-order-0001": {
+   "sha": "1c0411a1e4773d89",
+   "family": "gen-shop-order",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-order-0002": {
+   "sha": "10086ac39af88bce",
+   "family": "gen-shop-order",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-order-0003": {
+   "sha": "ff22900797dc7304",
+   "family": "gen-shop-order",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-order-0004": {
+   "sha": "c27bdf1d7f1f0daa",
+   "family": "gen-shop-order",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-order-0005": {
+   "sha": "3d80d9ea1ba1b6bc",
+   "family": "gen-shop-order",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-wishlist-0001": {
+   "sha": "f6f77ccf959502bb",
+   "family": "gen-shop-wishlist",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-wishlist-0002": {
+   "sha": "bab5a904317b05bc",
+   "family": "gen-shop-wishlist",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-wishlist-0003": {
+   "sha": "a2e9586a12021c0d",
+   "family": "gen-shop-wishlist",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-wishlist-0004": {
+   "sha": "9ce880f230047472",
+   "family": "gen-shop-wishlist",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-shop-wishlist-0005": {
+   "sha": "8d1b9856aa787fa2",
+   "family": "gen-shop-wishlist",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-delete-0001": {
+   "sha": "4be5eb82ddca8ca4",
+   "family": "gen-social-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-delete-0002": {
+   "sha": "47c9e4c2aecd5ae3",
+   "family": "gen-social-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-delete-0003": {
+   "sha": "f5ef1aa73e39fd58",
+   "family": "gen-social-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-delete-0004": {
+   "sha": "2dd3c932ca47d7ee",
+   "family": "gen-social-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-delete-0005": {
+   "sha": "2603766cc9d56903",
+   "family": "gen-social-delete",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-post-0001": {
+   "sha": "0e33e97e7e113d0e",
+   "family": "gen-social-post",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-post-0002": {
+   "sha": "6f165424a7bccf37",
+   "family": "gen-social-post",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-post-0003": {
+   "sha": "4cd56a50ad940788",
+   "family": "gen-social-post",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-post-0004": {
+   "sha": "7430f37982ccadf4",
+   "family": "gen-social-post",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-post-0005": {
+   "sha": "9f911cd388d0206f",
+   "family": "gen-social-post",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-profile-0001": {
+   "sha": "3469f8b7536db664",
+   "family": "gen-social-profile",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-profile-0002": {
+   "sha": "dd2c280ef4e16783",
+   "family": "gen-social-profile",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-profile-0003": {
+   "sha": "4d3e2fa98506f62c",
+   "family": "gen-social-profile",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-profile-0004": {
+   "sha": "d34256d3d4f71384",
+   "family": "gen-social-profile",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-profile-0005": {
+   "sha": "25cf9885ec77cb45",
+   "family": "gen-social-profile",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-react-0001": {
+   "sha": "8822945a8d659089",
+   "family": "gen-social-react",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-react-0002": {
+   "sha": "f7cdc7294f2d9e9d",
+   "family": "gen-social-react",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-react-0003": {
+   "sha": "47a42453d4814acb",
+   "family": "gen-social-react",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-react-0004": {
+   "sha": "e49a32fdcbebeba8",
+   "family": "gen-social-react",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-social-react-0005": {
+   "sha": "157fd8c49c63a846",
+   "family": "gen-social-react",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-append-0001": {
+   "sha": "5a64e21b81daea3b",
+   "family": "gen-text-append",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-append-0002": {
+   "sha": "21cdcd79cead5b35",
+   "family": "gen-text-append",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-append-0003": {
+   "sha": "5583d6501f715275",
+   "family": "gen-text-append",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-append-0004": {
+   "sha": "0a8d58a8a8c972b4",
+   "family": "gen-text-append",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-append-0005": {
+   "sha": "0867036caac4557e",
+   "family": "gen-text-append",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-csv-row-0001": {
+   "sha": "a955d002a864ae82",
+   "family": "gen-text-csv-row",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-csv-row-0002": {
+   "sha": "62273f3d0d20fe9b",
+   "family": "gen-text-csv-row",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-csv-row-0003": {
+   "sha": "fa27de5b86578120",
+   "family": "gen-text-csv-row",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-csv-row-0004": {
+   "sha": "a1d944dfdcd397e9",
+   "family": "gen-text-csv-row",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-csv-row-0005": {
+   "sha": "489c0289ef5ca2b4",
+   "family": "gen-text-csv-row",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-delete-line-0001": {
+   "sha": "0a457615af0c2656",
+   "family": "gen-text-delete-line",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-delete-line-0002": {
+   "sha": "eb43d290411b5a46",
+   "family": "gen-text-delete-line",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-delete-line-0003": {
+   "sha": "96f246e22c7e4f45",
+   "family": "gen-text-delete-line",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-delete-line-0004": {
+   "sha": "fc33d13932e750ff",
+   "family": "gen-text-delete-line",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-delete-line-0005": {
+   "sha": "ee5d689e20bc8a70",
+   "family": "gen-text-delete-line",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-replace-0001": {
+   "sha": "1289c1665dd769d9",
+   "family": "gen-text-replace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-replace-0002": {
+   "sha": "61f7058fc60ccd70",
+   "family": "gen-text-replace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-replace-0003": {
+   "sha": "1e0bca95fb56fe93",
+   "family": "gen-text-replace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-replace-0004": {
+   "sha": "e41c548029005c55",
+   "family": "gen-text-replace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-replace-0005": {
+   "sha": "4866eb7a00126913",
+   "family": "gen-text-replace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-write-0001": {
+   "sha": "6dce3cd20f4967e6",
+   "family": "gen-text-write",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-write-0002": {
+   "sha": "eb6168b8950186cc",
+   "family": "gen-text-write",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-write-0003": {
+   "sha": "4b25b74751dbef04",
+   "family": "gen-text-write",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-write-0004": {
+   "sha": "6544bba74f0e2c3e",
+   "family": "gen-text-write",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-text-write-0005": {
+   "sha": "99b50ae30e746523",
+   "family": "gen-text-write",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-theme-named-0001": {
+   "sha": "9035dc8f027ac696",
+   "family": "gen-theme-named",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-theme-named-0002": {
+   "sha": "ffd3382f2ad46495",
+   "family": "gen-theme-named",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-theme-named-0003": {
+   "sha": "d94caa1f255dd8f3",
+   "family": "gen-theme-named",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-theme-named-0004": {
+   "sha": "ed66eb6e4e4c0458",
+   "family": "gen-theme-named",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-theme-named-0005": {
+   "sha": "047f8453d6d0068d",
+   "family": "gen-theme-named",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-todo-0001": {
+   "sha": "a45941a75967e20b",
+   "family": "gen-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-todo-0002": {
+   "sha": "f091f3ad6b1d3548",
+   "family": "gen-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-todo-0003": {
+   "sha": "3ccc5d33fcbf7d9b",
+   "family": "gen-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-todo-0004": {
+   "sha": "f16ce8b3bdf97523",
+   "family": "gen-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-todo-0005": {
+   "sha": "43608599233648ac",
+   "family": "gen-todo",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-uninstall-0001": {
+   "sha": "58887fa6cf62cc02",
+   "family": "gen-uninstall",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-uninstall-0002": {
+   "sha": "7b73cd3725747c7e",
+   "family": "gen-uninstall",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-uninstall-0003": {
+   "sha": "055273b29bfdd87a",
+   "family": "gen-uninstall",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-uninstall-0004": {
+   "sha": "bf0e4b1354a0d9fa",
+   "family": "gen-uninstall",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-uninstall-0005": {
+   "sha": "bd076a854c454536",
+   "family": "gen-uninstall",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-report-0001": {
+   "sha": "1d6d0e8d644b5102",
+   "family": "gen-wiki-report",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-report-0002": {
+   "sha": "c378bb09a8b9535b",
+   "family": "gen-wiki-report",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-report-0003": {
+   "sha": "d48460c87c3851d7",
+   "family": "gen-wiki-report",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-report-0004": {
+   "sha": "64d3beae3292e869",
+   "family": "gen-wiki-report",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-report-0005": {
+   "sha": "f329ca448d6ff04e",
+   "family": "gen-wiki-report",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-chat-0001": {
+   "sha": "fd4c31e86742e49c",
+   "family": "gen-wiki-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-chat-0002": {
+   "sha": "bca75258b4503f6c",
+   "family": "gen-wiki-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-chat-0003": {
+   "sha": "746cad43a9caa9b4",
+   "family": "gen-wiki-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-chat-0004": {
+   "sha": "35457d984d81d5e7",
+   "family": "gen-wiki-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-chat-0005": {
+   "sha": "673009a6f3dfc49d",
+   "family": "gen-wiki-to-chat",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-file-0001": {
+   "sha": "f2d48e9893e613b0",
+   "family": "gen-wiki-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-file-0002": {
+   "sha": "682a87707e989be8",
+   "family": "gen-wiki-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-file-0003": {
+   "sha": "b28342e66f9885fb",
+   "family": "gen-wiki-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-file-0004": {
+   "sha": "5aa4a16ef4ce5050",
+   "family": "gen-wiki-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-wiki-to-file-0005": {
+   "sha": "427622eaa5567bc0",
+   "family": "gen-wiki-to-file",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-window-close-0001": {
+   "sha": "e68bb869b7a321d4",
+   "family": "gen-window-close",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-close-0002": {
+   "sha": "ef2830986d6a1913",
+   "family": "gen-window-close",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-close-0003": {
+   "sha": "b88e5561588a7d45",
+   "family": "gen-window-close",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-close-0004": {
+   "sha": "475d8da15778fda5",
+   "family": "gen-window-close",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-close-0005": {
+   "sha": "213817210c3c4c96",
+   "family": "gen-window-close",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-float-0001": {
+   "sha": "ce0727d2a3913bb6",
+   "family": "gen-window-float",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-float-0002": {
+   "sha": "55df6b829cde5c2b",
+   "family": "gen-window-float",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-float-0003": {
+   "sha": "e4aef4031c700fb5",
+   "family": "gen-window-float",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-float-0004": {
+   "sha": "39c04d5b384c104b",
+   "family": "gen-window-float",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-float-0005": {
+   "sha": "164606ad5b889c0f",
+   "family": "gen-window-float",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-fullscreen-0001": {
+   "sha": "e6bcf8017ee3be7f",
+   "family": "gen-window-fullscreen",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-fullscreen-0002": {
+   "sha": "0520288dad40f6e0",
+   "family": "gen-window-fullscreen",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-fullscreen-0003": {
+   "sha": "290b302fdd0a67e1",
+   "family": "gen-window-fullscreen",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-fullscreen-0004": {
+   "sha": "10d774ac881add1c",
+   "family": "gen-window-fullscreen",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-fullscreen-0005": {
+   "sha": "6de831fd0d529c78",
+   "family": "gen-window-fullscreen",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-minimise-0001": {
+   "sha": "0d1f78687c7a6595",
+   "family": "gen-window-minimise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-minimise-0002": {
+   "sha": "a6ecf1a5582823ad",
+   "family": "gen-window-minimise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-minimise-0003": {
+   "sha": "7a84d4da42bf30db",
+   "family": "gen-window-minimise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-minimise-0004": {
+   "sha": "f068e71c696b1ff8",
+   "family": "gen-window-minimise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-minimise-0005": {
+   "sha": "aae9a4cf06009c38",
+   "family": "gen-window-minimise",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-workspace-0001": {
+   "sha": "89ffcc492bdc4786",
+   "family": "gen-window-workspace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-workspace-0002": {
+   "sha": "196b84cea4f5c366",
+   "family": "gen-window-workspace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-workspace-0003": {
+   "sha": "20a072493f173c92",
+   "family": "gen-window-workspace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-workspace-0004": {
+   "sha": "6cab9dac7adcb9a2",
+   "family": "gen-window-workspace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-window-workspace-0005": {
+   "sha": "7d2cfa7423848e12",
+   "family": "gen-window-workspace",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r6"
+  },
+  "gen-workspace-switch-0001": {
+   "sha": "190f713a89e71e94",
+   "family": "gen-workspace-switch",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-workspace-switch-0002": {
+   "sha": "358a70fe4083cc95",
+   "family": "gen-workspace-switch",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-workspace-switch-0003": {
+   "sha": "50ae61efa7fc3eae",
+   "family": "gen-workspace-switch",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-workspace-switch-0004": {
+   "sha": "ae661e4826b6cc4f",
+   "family": "gen-workspace-switch",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  },
+  "gen-workspace-switch-0005": {
+   "sha": "ceca63da59ccb481",
+   "family": "gen-workspace-switch",
+   "split": "train",
+   "outcome": "proven",
+   "run": "oracle-r5b"
+  }
+ }
+}

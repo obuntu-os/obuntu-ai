@@ -1,0 +1,22 @@
+# Obuntu AI
+
+**Training harness, synthetic/public dataset builders, offline Gym, benchmarks, and APT model packager for [Obuntu](https://github.com/obuntu-os/obuntu).**
+
+This repository contains **code and documentation only** — never training data, personal captures, screenshots, messages, or model weights. All built `.deb` model releases are picked up by Obuntu's release pipeline and published on the shared `obuntu.dev` signed APT repository alongside `obuntu-ai`.
+
+## Layout
+
+- `tools/training/` — training, evaluation, and export scripts (S1 decision router, Planner S2, Computer-Use Actor, OCR, step verifier, screen detector, Whisper voice adapter).
+- `tools/datasets/` — decontamination, public-dataset mappers, schema definitions, and Obuntu synthetic gap-fillers.
+- `tools/gym/` — offline headless practice Gym for computer-use verification and trajectory recording (disposable VMs only, never the user's real desktop or personal apps).
+- `tools/bench/` — latency, roofline, and cascade calibration benchmarks.
+- `docs/models/` — architecture, cascade policy, and evaluation notes.
+- `scripts/build-model-deb.sh` — builds `obuntu-model-*.deb` packages for the `obuntu.dev` APT repository.
+
+## Privacy rule
+
+Training pipelines must never include personal messages (such as Teams, email, or chat) or real desktop captures. Any opt-in local data capture is restricted strictly to Obuntu's own UI panels and stays local.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).

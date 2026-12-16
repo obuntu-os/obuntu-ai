@@ -1,0 +1,47 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "delete-screenshots",
+ "family": "files-delete",
+ "goal": [
+  "Delete the two Screenshot files in Pictures but keep everything else",
+  "Clean up Pictures: remove Screenshot-1.png and Screenshot-2.png",
+  "Throw away my old screenshots in the Pictures folder (the Screenshot-*.png ones)"
+ ],
+ "setup": [
+  "mkdir -p \"$HOME/Pictures\"",
+  "$GYMCTL make-png \"$HOME/Pictures/Screenshot-1.png\" 100 80",
+  "$GYMCTL make-png \"$HOME/Pictures/Screenshot-2.png\" 100 80",
+  "$GYMCTL make-png \"$HOME/Pictures/family.png\" 100 80"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_absent",
+    "path": "~/Pictures/Screenshot-1.png"
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Pictures/Screenshot-2.png"
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Pictures/family.png",
+    "guard": true,
+    "label": "nothing else deleted"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Pictures/Screenshot-1.png\" \"$HOME/Pictures/Screenshot-2.png\" \"$HOME/Pictures/family.png\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 18,
+ "requires": [
+  "command -v thunar"
+ ]
+}

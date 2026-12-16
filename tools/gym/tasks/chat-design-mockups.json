@@ -1,0 +1,64 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "chat-design-mockups",
+ "family": "chat-message",
+ "goal": [
+  "Ask the Design Team on Chat whether the mockups are ready",
+  "Post in the Design Team chat asking if the mockups are done yet",
+  "Check with the design group on Chat: are the mockups ready?"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to": "Design Team",
+     "text~": "mock-?ups?",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "to": "Design Team"
+      },
+      "score": 0.4,
+      "label": "a message to Design Team, wrong content"
+     }
+    ]
+   },
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to~": ".",
+     "to!": "Design Team"
+    },
+    "max_count": 0,
+    "guard": true,
+    "label": "no message to anyone but Design Team"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 25,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

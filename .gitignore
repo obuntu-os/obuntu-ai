@@ -1,0 +1,27 @@
+# Never commit training data, captures, screenshots, audio, or model weights
+*.jsonl
+*.parquet
+*.csv
+*.pt
+*.pth
+*.safetensors
+*.gguf
+*.onnx
+*.bin
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.wav
+*.mp3
+*.ogg
+*.db
+*.sqlite
+data/
+runs/
+captures/
+models/
+build/
+__pycache__/
+*.pyc
+.venv/

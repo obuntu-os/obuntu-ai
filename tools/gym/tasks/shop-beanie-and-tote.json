@@ -1,0 +1,108 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "shop-beanie-and-tote",
+ "family": "shop-order",
+ "goal": [
+  "Order a wool beanie and a canvas tote bag from the shop in one go",
+  "Buy the beanie and the tote bag together",
+  "I'd like the wool beanie plus a canvas tote, put through one order"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "shop",
+    "path": "orders[*].items[*]",
+    "where": {
+     "product": "wool-beanie",
+     "size": "One size",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "path": "basket[*]",
+      "where": {
+       "product": "wool-beanie",
+       "size": "One size"
+      },
+      "score": 0.5,
+      "label": "beanie in the basket, not ordered"
+     },
+     {
+      "path": "orders[*].items[*]",
+      "where": {
+       "product": "wool-beanie"
+      },
+      "score": 0.2,
+      "label": "beanie ordered in the wrong size"
+     },
+     {
+      "path": "basket[*]",
+      "where": {
+       "product": "wool-beanie"
+      },
+      "score": 0.15,
+      "label": "beanie in the basket in the wrong size"
+     }
+    ]
+   },
+   {
+    "type": "mock_state",
+    "app": "shop",
+    "path": "orders[*].items[*]",
+    "where": {
+     "product": "tote-bag",
+     "size": "One size",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "path": "basket[*]",
+      "where": {
+       "product": "tote-bag",
+       "size": "One size"
+      },
+      "score": 0.5,
+      "label": "tote bag in the basket, not ordered"
+     },
+     {
+      "path": "orders[*].items[*]",
+      "where": {
+       "product": "tote-bag"
+      },
+      "score": 0.2,
+      "label": "tote bag ordered in the wrong size"
+     },
+     {
+      "path": "basket[*]",
+      "where": {
+       "product": "tote-bag"
+      },
+      "score": 0.15,
+      "label": "tote bag in the basket in the wrong size"
+     }
+    ]
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "planner"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 40,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

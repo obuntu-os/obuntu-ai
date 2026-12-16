@@ -1,0 +1,40 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "zip-trip-folder",
+ "family": "files-zip",
+ "goal": [
+  "Zip up the Trip folder in Documents",
+  "Make a zip file of my Trip folder so I can send it",
+  "Compress Documents/Trip into a .zip"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Documents/Trip\"; rm -f \"$HOME/Documents/\"*.zip",
+  "mkdir -p \"$HOME/Documents/Trip\"",
+  "for f in itinerary tickets hotel; do echo \"GYM-TRIP $f\" > \"$HOME/Documents/Trip/$f.txt\"; done",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Documents\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "zip_contains",
+  "glob": "~/Documents/*.zip",
+  "members": [
+   "itinerary.txt",
+   "tickets.txt",
+   "hotel.txt"
+  ]
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Documents/Trip\"; rm -f \"$HOME/Documents/\"*.zip"
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 22,
+ "requires": [
+  "command -v thunar",
+  "command -v xarchiver || command -v file-roller || command -v engrampa"
+ ]
+}

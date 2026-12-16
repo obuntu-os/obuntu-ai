@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "theme-dark-mode",
+ "family": "theme-mode",
+ "goal": [
+  "Turn on dark mode",
+  "Everything's way too bright at night, go dark please",
+  "Can you put the desktop back on a dark theme?"
+ ],
+ "setup": [
+  "obuntu-theme-set --mode light"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "path": "~/.config/obuntu/current/shell.json",
+  "key": "appearance",
+  "value": "dark"
+ },
+ "teardown": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 12
+}

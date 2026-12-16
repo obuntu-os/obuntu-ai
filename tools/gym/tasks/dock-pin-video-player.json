@@ -1,0 +1,30 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "dock-pin-video-player",
+ "family": "dock-pins",
+ "goal": [
+  "Put the mpv video player on my dock",
+  "I watch a lot of videos, pin mpv to the dock",
+  "Add the mpv app to the dock so I can open it quickly"
+ ],
+ "setup": [
+  "obuntu-dock unpin mpv.desktop >/dev/null 2>&1; true"
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "obuntu-dock list",
+  "regex": "(?im)^mpv"
+ },
+ "teardown": [
+  "obuntu-dock unpin mpv.desktop >/dev/null 2>&1; true"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 15,
+ "requires": [
+  "test -f /usr/share/applications/mpv.desktop"
+ ]
+}

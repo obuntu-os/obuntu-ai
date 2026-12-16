@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "theme-dracula",
+ "family": "theme-named",
+ "goal": [
+  "Switch the theme to Dracula",
+  "Make my desktop use the Dracula colours",
+  "I fancy the purple Dracula look, can you set that up?"
+ ],
+ "setup": [
+  "obuntu-theme-set obuntu-obsidian"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "path": "~/.config/obuntu/current/shell.json",
+  "key": "name",
+  "value": "dracula"
+ },
+ "teardown": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "heldout",
+ "max_steps": 15
+}

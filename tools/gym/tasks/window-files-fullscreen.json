@@ -1,0 +1,33 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "window-files-fullscreen",
+ "family": "window-fullscreen",
+ "goal": [
+  "Make the Files window fill the whole screen",
+  "Go fullscreen with the file manager",
+  "I want the folder window full screen"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Documents\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^thunar$",
+  "fullscreen": true
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null"
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 10,
+ "requires": [
+  "command -v thunar"
+ ]
+}

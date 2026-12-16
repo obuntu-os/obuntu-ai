@@ -1,0 +1,9 @@
+# obuntu-enc / S1-scratch. Venv only: /root/obuntu-models/venv (never system-wide). Versions used on 2026-12-15.
+# torch from https://download.pytorch.org/whl/cu130 (NVIDIA CUDA only; the Intel iGPU is never used)
+torch==2.14.1
+tokenizers==0.23.3
+transformers==5.27.1
+numpy==2.5.5
+pyarrow==26.0.1
+onnx==1.23.2
+onnxruntime==1.32.0

@@ -1,0 +1,27 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "bar-autohide",
+ "family": "top-bar",
+ "goal": [
+  "Make the top bar hide until I move the mouse to the top",
+  "Auto-hide the top bar please",
+  "I want more screen space, have the bar at the top tuck itself away"
+ ],
+ "setup": [
+  "obuntu-bar reset"
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "obuntu-bar get autohide",
+  "regex": "^true$"
+ },
+ "teardown": [
+  "obuntu-bar reset"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 12
+}

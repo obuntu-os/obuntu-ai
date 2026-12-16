@@ -1,0 +1,65 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "multi-festival-post",
+ "family": "multi-app-combo",
+ "goal": [
+  "Look up when the Oskel Lantern Festival is on the Wiki and post the date on Social",
+  "Find the Lantern Festival date on the wiki and share it in a Social post",
+  "Remind everyone on Social when the Oskel Lantern Festival is (check the Wiki for the date)"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "social",
+    "path": "posts",
+    "where": {
+     "mine": true,
+     "text~": "(?s)14(th)?\\s*(of\\s*)?oct|oct\\w*\\.?\\s*14",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "mine": true
+      },
+      "score": 0.3,
+      "label": "posted something else"
+     }
+    ],
+    "weight": 3
+   },
+   {
+    "type": "mock_state",
+    "app": "wiki",
+    "path": "views",
+    "where": {
+     "slug": "oskel-lantern-festival"
+    },
+    "weight": 1,
+    "label": "read the oskel-lantern-festival article"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "multi-app",
+  "planner"
+ ],
+ "difficulty": 3,
+ "split": "heldout",
+ "max_steps": 40,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

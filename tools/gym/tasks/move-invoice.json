@@ -1,0 +1,45 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "move-invoice",
+ "family": "files-move",
+ "goal": [
+  "Move invoice-0423.pdf from Downloads into Documents/Invoices",
+  "File that invoice I downloaded (invoice-0423.pdf) into my Invoices folder in Documents",
+  "Put Downloads/invoice-0423.pdf in the Invoices folder under Documents"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Documents/Invoices\"; rm -f \"$HOME/Downloads/invoice-0423.pdf\"",
+  "mkdir -p \"$HOME/Documents/Invoices\" \"$HOME/Downloads\"",
+  "printf \"%%PDF-1.4\\n%% GYM-INV-0423\\n\" > \"$HOME/Downloads/invoice-0423.pdf\"",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Downloads\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/Invoices/invoice-0423.pdf",
+    "regex": "GYM-INV-0423",
+    "weight": 2
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Downloads/invoice-0423.pdf"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Documents/Invoices\"; rm -f \"$HOME/Downloads/invoice-0423.pdf\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 18,
+ "requires": [
+  "command -v thunar"
+ ]
+}

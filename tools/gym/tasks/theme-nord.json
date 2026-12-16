@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "theme-nord",
+ "family": "theme-named",
+ "goal": [
+  "Put the Nord theme on",
+  "Can you change my theme to Nord?",
+  "I'd like that cool bluish Nord colour scheme on my desktop"
+ ],
+ "setup": [
+  "obuntu-theme-set obuntu-obsidian"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "path": "~/.config/obuntu/current/shell.json",
+  "key": "name",
+  "value": "nord"
+ },
+ "teardown": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "heldout",
+ "max_steps": 15
+}

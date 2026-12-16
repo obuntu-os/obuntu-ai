@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Package an Obuntu AI model artifact into an Architecture: all .deb for the obuntu.dev APT repository.
+# Usage: scripts/build-model-deb.sh <pkg-name> <version> <src-dir> <install-subdir> [out-dir]
+# Example: scripts/build-model-deb.sh obuntu-model-s1 1.0.0 /path/to/s1-export s1 build/debs
+set -euo pipefail
+PKG="${1:?package name required (e.g. obuntu-model-s1)}"
+VER="${2:?version required (e.g. 1.0.0)}"
+SRC="${3:?source directory required}"
+SUB="${4:?install subdir under /usr/share/obuntu/models/ required}"
+OUT="${5:-build/debs}"
+
+[[ "$PKG" =~ ^obuntu-[a-z0-9-]+$ ]] || { echo "Package name must start with obuntu-" >&2; exit 2; }
+[[ -d "$SRC" ]] || { echo "Source dir not found: $SRC" >&2; exit 2; }
+
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/share/obuntu/models/$SUB" "$OUT"
+cp -a "$SRC/." "$STAGE/usr/share/obuntu/models/$SUB/"
+SIZE="$(du -sk "$STAGE/usr" | awk '{print $1}')"
+
+cat > "$STAGE/DEBIAN/control" <<CTRL
+Package: ${PKG}
+Version: ${VER}
+Section: misc
+Priority: optional
+Architecture: all
+Installed-Size: ${SIZE}
+Maintainer: Obuntu <security@obuntu.local>
+Depends: obuntu-ai
+Description: Obuntu on-device AI model package (${SUB})
+ Packaged by obuntu-os/obuntu-ai for the Obuntu APT repository.
+CTRL
+
+dpkg-deb --build --root-owner-group "$STAGE" "$OUT/${PKG}_${VER}_all.deb"
+echo "Built $OUT/${PKG}_${VER}_all.deb"

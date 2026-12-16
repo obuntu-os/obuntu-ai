@@ -1,0 +1,45 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "delete-old-notes",
+ "family": "files-delete",
+ "goal": [
+  "Delete old-notes.txt from my Documents",
+  "Get rid of that old-notes.txt file in Documents",
+  "Bin old-notes.txt, it's in Documents"
+ ],
+ "setup": [
+  "mkdir -p \"$HOME/Documents\"",
+  "echo \"old\" > \"$HOME/Documents/old-notes.txt\"",
+  "echo \"keep\" > \"$HOME/Documents/keep-me.txt\"",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Documents\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_absent",
+    "path": "~/Documents/old-notes.txt"
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Documents/keep-me.txt",
+    "guard": true,
+    "label": "nothing else deleted"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/old-notes.txt\" \"$HOME/Documents/keep-me.txt\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 12,
+ "requires": [
+  "command -v thunar"
+ ]
+}

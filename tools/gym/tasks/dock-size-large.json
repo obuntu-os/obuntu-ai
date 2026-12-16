@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "dock-size-large",
+ "family": "dock-size",
+ "goal": [
+  "Make the dock icons bigger, as big as they go",
+  "I can barely see the dock, make it large",
+  "Set the dock size to large"
+ ],
+ "setup": [
+  "obuntu-dock set size small"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "cmd": "obuntu-dock get",
+  "key": "size",
+  "value": "large"
+ },
+ "teardown": [
+  "obuntu-dock set size small"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 12
+}

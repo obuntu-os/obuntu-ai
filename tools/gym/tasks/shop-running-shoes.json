@@ -1,0 +1,65 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "shop-running-shoes",
+ "family": "shop-order",
+ "goal": [
+  "Buy the running shoes in size 42",
+  "Get me a pair of running shoes from the shop, size 42",
+  "Order running shoes, I'm a 42"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "mock_state",
+  "app": "shop",
+  "path": "orders[*].items[*]",
+  "where": {
+   "product": "running-shoes",
+   "size": "42",
+   "ua~": "Mozilla"
+  },
+  "partial": [
+   {
+    "path": "basket[*]",
+    "where": {
+     "product": "running-shoes",
+     "size": "42"
+    },
+    "score": 0.5,
+    "label": "running shoes in the basket, not ordered"
+   },
+   {
+    "path": "orders[*].items[*]",
+    "where": {
+     "product": "running-shoes"
+    },
+    "score": 0.2,
+    "label": "running shoes ordered in the wrong size"
+   },
+   {
+    "path": "basket[*]",
+    "where": {
+     "product": "running-shoes"
+    },
+    "score": 0.15,
+    "label": "running shoes in the basket in the wrong size"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 30,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

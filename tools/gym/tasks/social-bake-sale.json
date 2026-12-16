@@ -1,0 +1,47 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "social-bake-sale",
+ "family": "social-post",
+ "goal": [
+  "Post on Social that the bake sale is this Saturday",
+  "Share an update on Social: bake sale on Saturday, everyone welcome",
+  "Put up a post letting people know the bake sale is Saturday"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/social",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "mock_state",
+  "app": "social",
+  "path": "posts",
+  "where": {
+   "mine": true,
+   "text~": "(?s)bake sale.*saturday|saturday.*bake sale",
+   "ua~": "Mozilla"
+  },
+  "partial": [
+   {
+    "where": {
+     "mine": true
+    },
+    "score": 0.3,
+    "label": "posted something else"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 20,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

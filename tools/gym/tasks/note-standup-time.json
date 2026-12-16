@@ -1,0 +1,44 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "note-standup-time",
+ "family": "text-note",
+ "goal": [
+  "Create meeting.txt in Documents saying the standup is at 9:30 in room B",
+  "Write down that standup is 9:30 in room B, save it as meeting.txt in Documents",
+  "Put a note in Documents called meeting.txt: standup 9:30, room B"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/meeting.txt\"",
+  "mkdir -p \"$HOME/Documents\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/meeting.txt",
+    "regex": "9[:.]30",
+    "ignore_case": true
+   },
+   {
+    "type": "file_contains",
+    "path": "~/Documents/meeting.txt",
+    "regex": "room b",
+    "ignore_case": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/meeting.txt\""
+ ],
+ "tags": [
+  "apps",
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 25,
+ "requires": [
+  "command -v mousepad || command -v gnome-text-editor || command -v gedit || command -v kate || command -v kwrite || command -v featherpad || command -v xed || command -v pluma || command -v geany"
+ ]
+}

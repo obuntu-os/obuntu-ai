@@ -1,0 +1,32 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "nightlight-off",
+ "family": "night-light",
+ "goal": [
+  "Turn the night light off",
+  "The screen looks too orange, put the colours back to normal",
+  "Switch off the warm screen filter"
+ ],
+ "setup": [
+  "pkill -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep'; rm -f ~/.local/state/obuntu/toggles/nightlight; sleep 0.5; true",
+  "obuntu-toggle nightlight >/dev/null 2>&1",
+  "sleep 1; pgrep -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep' >/dev/null"
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "pgrep -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep' >/dev/null || echo NIGHT-OFF",
+  "regex": "^NIGHT-OFF"
+ },
+ "teardown": [
+  "pkill -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep'; rm -f ~/.local/state/obuntu/toggles/nightlight; sleep 0.5; true"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 12,
+ "requires": [
+  "command -v wlsunset || command -v hyprsunset"
+ ]
+}

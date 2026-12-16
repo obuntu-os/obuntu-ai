@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "theme-light-mode",
+ "family": "theme-mode",
+ "goal": [
+  "Switch my desktop to light mode",
+  "It's really sunny in here, can you make the screen theme light?",
+  "I'd prefer a light look instead of this dark theme"
+ ],
+ "setup": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "path": "~/.config/obuntu/current/shell.json",
+  "key": "appearance",
+  "value": "light"
+ },
+ "teardown": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 12
+}

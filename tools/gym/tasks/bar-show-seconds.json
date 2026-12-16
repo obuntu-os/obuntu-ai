@@ -1,0 +1,27 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "bar-show-seconds",
+ "family": "top-bar",
+ "goal": [
+  "Make the clock at the top show seconds too",
+  "I want to see seconds on the top bar clock",
+  "Can the clock tick with seconds?"
+ ],
+ "setup": [
+  "obuntu-bar reset"
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "obuntu-bar get seconds",
+  "regex": "^true$"
+ },
+ "teardown": [
+  "obuntu-bar reset"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 12
+}

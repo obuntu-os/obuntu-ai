@@ -1,0 +1,48 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "shortcut-disable-monitor",
+ "family": "shortcuts",
+ "goal": [
+  "Turn off the Super+Shift+T shortcut, I keep opening the system monitor by accident",
+  "Disable the keyboard shortcut that opens btop",
+  "I don't want Super Shift T to do anything any more"
+ ],
+ "setup": [
+  "python3 /usr/local/lib/obuntu/desktop/hotkeys.py reset --all >/dev/null 2>&1; true"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "hypr_bind",
+    "mods": [
+     "SUPER"
+    ],
+    "key": "W",
+    "dispatcher": "killactive",
+    "present": true,
+    "guard": true,
+    "label": "the other shortcuts still work"
+   },
+   {
+    "type": "hypr_bind",
+    "mods": [
+     "SUPER",
+     "SHIFT"
+    ],
+    "key": "T",
+    "arg": "btop",
+    "present": false
+   }
+  ]
+ },
+ "teardown": [
+  "python3 /usr/local/lib/obuntu/desktop/hotkeys.py reset --all >/dev/null 2>&1; true"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 25
+}

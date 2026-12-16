@@ -1,0 +1,29 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "dnd-on",
+ "family": "do-not-disturb",
+ "goal": [
+  "Turn on Do Not Disturb",
+  "Silence my notifications for a while, I'm in a meeting",
+  "Stop pop-up notifications from bothering me"
+ ],
+ "setup": [
+  "obuntu-notify-ctl dnd off",
+  "rm -f ~/.local/state/obuntu/toggles/presentation"
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "obuntu-notify-ctl dnd status",
+  "regex": "^on$"
+ },
+ "teardown": [
+  "obuntu-notify-ctl dnd off",
+  "rm -f ~/.local/state/obuntu/toggles/presentation"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 12
+}

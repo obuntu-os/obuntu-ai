@@ -1,0 +1,30 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "nightlight-on",
+ "family": "night-light",
+ "goal": [
+  "Turn on the night light",
+  "My eyes are tired, make the screen warmer",
+  "Can you switch on the warm night-time colours?"
+ ],
+ "setup": [
+  "pkill -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep'; rm -f ~/.local/state/obuntu/toggles/nightlight; sleep 0.5; true"
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "pgrep -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep' >/dev/null && echo NIGHT-ON",
+  "regex": "^NIGHT-ON"
+ },
+ "teardown": [
+  "pkill -u \"$(id -u)\" -x 'wlsunset|hyprsunset|gammastep'; rm -f ~/.local/state/obuntu/toggles/nightlight; sleep 0.5; true"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 12,
+ "requires": [
+  "command -v wlsunset || command -v hyprsunset"
+ ]
+}

@@ -1,0 +1,66 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "shop-hoodie-medium",
+ "family": "shop-order",
+ "goal": [
+  "Order the grey hoodie in size M from the shop",
+  "Buy me a grey hoodie, medium, from Shop",
+  "I need that grey hoodie in a medium, can you order it?"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/shop",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "mock_state",
+  "app": "shop",
+  "path": "orders[*].items[*]",
+  "where": {
+   "product": "hoodie-grey",
+   "size": "M",
+   "ua~": "Mozilla"
+  },
+  "partial": [
+   {
+    "path": "basket[*]",
+    "where": {
+     "product": "hoodie-grey",
+     "size": "M"
+    },
+    "score": 0.5,
+    "label": "grey hoodie in the basket, not ordered"
+   },
+   {
+    "path": "orders[*].items[*]",
+    "where": {
+     "product": "hoodie-grey"
+    },
+    "score": 0.2,
+    "label": "grey hoodie ordered in the wrong size"
+   },
+   {
+    "path": "basket[*]",
+    "where": {
+     "product": "hoodie-grey"
+    },
+    "score": 0.15,
+    "label": "grey hoodie in the basket in the wrong size"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 30,
+ "requires": [
+  "command -v xdg-open"
+ ],
+ "notes": "The checkout page says 'Checkout'/'Place order': Pilot's safety rules may hand off there; partial credit (0.5) for the right item and size in the basket."
+}

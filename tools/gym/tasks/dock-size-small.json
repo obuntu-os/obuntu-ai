@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "dock-size-small",
+ "family": "dock-size",
+ "goal": [
+  "The dock is huge, shrink it right down",
+  "Make the dock small again",
+  "Can you set the dock to the smallest size?"
+ ],
+ "setup": [
+  "obuntu-dock set size large"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "cmd": "obuntu-dock get",
+  "key": "size",
+  "value": "small"
+ },
+ "teardown": [
+  "obuntu-dock set size small"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 12
+}

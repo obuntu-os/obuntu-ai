@@ -1,0 +1,50 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "note-shopping-list",
+ "family": "text-note",
+ "goal": [
+  "Write a shopping list with milk, eggs and bread and save it as shopping.txt in Documents",
+  "Jot down milk, eggs, bread in a text file called shopping.txt in my Documents",
+  "Can you make me a note in Documents named shopping.txt that lists milk, eggs and bread?"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/shopping.txt\"",
+  "mkdir -p \"$HOME/Documents\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/shopping.txt",
+    "regex": "milk",
+    "ignore_case": true
+   },
+   {
+    "type": "file_contains",
+    "path": "~/Documents/shopping.txt",
+    "regex": "eggs",
+    "ignore_case": true
+   },
+   {
+    "type": "file_contains",
+    "path": "~/Documents/shopping.txt",
+    "regex": "bread",
+    "ignore_case": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/shopping.txt\""
+ ],
+ "tags": [
+  "apps",
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 25,
+ "requires": [
+  "command -v mousepad || command -v gnome-text-editor || command -v gedit || command -v kate || command -v kwrite || command -v featherpad || command -v xed || command -v pluma || command -v geany"
+ ]
+}

@@ -1,0 +1,51 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "move-pet-photos",
+ "family": "files-move",
+ "goal": [
+  "Move cat.png and dog.png from Downloads to Pictures",
+  "Those two pet photos in Downloads, cat.png and dog.png, belong in Pictures",
+  "Shift cat.png and dog.png out of Downloads into my Pictures folder"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Downloads/cat.png\" \"$HOME/Downloads/dog.png\" \"$HOME/Pictures/cat.png\" \"$HOME/Pictures/dog.png\"",
+  "mkdir -p \"$HOME/Downloads\" \"$HOME/Pictures\"",
+  "$GYMCTL make-png \"$HOME/Downloads/cat.png\" 200 200",
+  "$GYMCTL make-png \"$HOME/Downloads/dog.png\" 210 200"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_exists",
+    "path": "~/Pictures/cat.png",
+    "kind": "file"
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Pictures/dog.png",
+    "kind": "file"
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Downloads/cat.png"
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Downloads/dog.png"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Downloads/cat.png\" \"$HOME/Downloads/dog.png\" \"$HOME/Pictures/cat.png\" \"$HOME/Pictures/dog.png\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 22,
+ "requires": [
+  "command -v thunar"
+ ]
+}

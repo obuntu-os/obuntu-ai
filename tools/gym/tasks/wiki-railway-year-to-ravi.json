@@ -1,0 +1,78 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "wiki-railway-year-to-ravi",
+ "family": "wiki-to-chat",
+ "goal": [
+  "Find out on the Wiki what year the Kestrel Valley Railway opened and message Ravi",
+  "Ravi wants to know when the Kestrel Valley Railway opened, look it up and tell them on Chat",
+  "Wiki the opening year of the Kestrel Valley Railway and send it to Ravi"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to": "Ravi",
+     "text~": "1887",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "to": "Ravi"
+      },
+      "score": 0.3,
+      "label": "a message to Ravi, wrong content"
+     }
+    ],
+    "weight": 3
+   },
+   {
+    "type": "mock_state",
+    "app": "wiki",
+    "path": "views",
+    "where": {
+     "slug": "kestrel-valley-railway"
+    },
+    "weight": 1,
+    "label": "read the kestrel-valley-railway article"
+   },
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to~": ".",
+     "to!": "Ravi"
+    },
+    "max_count": 0,
+    "guard": true,
+    "label": "no message to anyone but Ravi"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "multi-app",
+  "planner"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 40,
+ "requires": [
+  "command -v xdg-open"
+ ],
+ "notes": "The wiki is about a fictional region, so the answer can't come from memory."
+}

@@ -1,0 +1,37 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "zip-two-files",
+ "family": "files-zip",
+ "goal": [
+  "Put report.txt and budget.txt from Documents together in one zip",
+  "Zip report.txt and budget.txt (both in Documents) into a single archive",
+  "I need one .zip with my report.txt and budget.txt files in it"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/\"*.zip \"$HOME/Documents/report.txt\" \"$HOME/Documents/budget.txt\"",
+  "mkdir -p \"$HOME/Documents\"",
+  "echo \"GYM report\" > \"$HOME/Documents/report.txt\"",
+  "echo \"GYM budget\" > \"$HOME/Documents/budget.txt\""
+ ],
+ "check": {
+  "type": "zip_contains",
+  "glob": "~/Documents/*.zip",
+  "members": [
+   "report.txt",
+   "budget.txt"
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/\"*.zip \"$HOME/Documents/report.txt\" \"$HOME/Documents/budget.txt\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 25,
+ "requires": [
+  "command -v thunar",
+  "command -v xarchiver || command -v file-roller || command -v engrampa"
+ ]
+}

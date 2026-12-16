@@ -1,0 +1,49 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "game-hilo-win",
+ "family": "game-hilo",
+ "goal": [
+  "Win a round of Higher or Lower in 7 guesses or fewer",
+  "Play Higher or Lower and get the number in 7 guesses or fewer",
+  "When you get a sec, find the hidden number in Higher or Lower in 7 guesses or fewer asap",
+  "Can you guess the secret number in the Games app in 7 guesses or fewer?"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset 534314",
+  "$GYMCTL mark-start",
+  "$GYMCTL open-url http://127.0.0.1:8765/games/hilo",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "mock_state",
+  "app": "games",
+  "path": "played",
+  "where": {
+   "game": "hilo",
+   "status": "won",
+   "ua~": "Mozilla",
+   "guesses<=": 7
+  }
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "games"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 40,
+ "oracle": [
+  "python3 \"$GYM_HOME/guest/oracle.py\" play hilo --max-guesses 7"
+ ],
+ "meta": {
+  "from_template": "gen-game-hilo",
+  "key": "5343147"
+ },
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

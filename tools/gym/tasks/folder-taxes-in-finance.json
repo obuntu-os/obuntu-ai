@@ -1,0 +1,42 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "folder-taxes-in-finance",
+ "family": "files-new-folder",
+ "goal": [
+  "Inside Documents there's a Finance folder, add a Taxes 2026 folder in it",
+  "Make a Taxes 2026 folder within Documents/Finance",
+  "Under my Finance folder in Documents, create one called Taxes 2026"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Documents/Finance\"",
+  "mkdir -p \"$HOME/Documents/Finance\"",
+  "echo \"rent 950\" > \"$HOME/Documents/Finance/budget.txt\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_exists",
+    "path": "~/Documents/Finance/Taxes 2026",
+    "kind": "dir"
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Documents/Finance/budget.txt",
+    "guard": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Documents/Finance\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 20,
+ "requires": [
+  "command -v thunar"
+ ]
+}

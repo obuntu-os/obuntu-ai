@@ -1,0 +1,35 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "close-image-viewer",
+ "family": "window-close",
+ "goal": [
+  "Close the picture",
+  "Shut the image viewer, I've seen enough",
+  "Can you close that photo window?"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x imv; sleep 0.5; true",
+  "$GYMCTL make-png \"$HOME/Pictures/gym-forest.png\"",
+  "$GYMCTL spawn imv \"$HOME/Pictures/gym-forest.png\"",
+  "$GYMCTL wait-window '(?i)^imv' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^imv",
+  "count": 0
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "rm -f \"$HOME/Pictures/gym-forest.png\""
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 8,
+ "requires": [
+  "command -v imv"
+ ]
+}

@@ -1,0 +1,36 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "minimise-image",
+ "family": "window-minimise",
+ "goal": [
+  "Minimise the picture I have open",
+  "Hide the image viewer without closing it",
+  "Put the photo window away for a bit, keep it running"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x imv; sleep 0.5; true",
+  "$GYMCTL make-png \"$HOME/Pictures/gym-hills.png\"",
+  "$GYMCTL spawn imv \"$HOME/Pictures/gym-hills.png\"",
+  "$GYMCTL wait-window '(?i)^imv' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^imv",
+  "workspace": "special:minimized"
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "obuntu-window restore-all >/dev/null 2>&1; true",
+  "rm -f \"$HOME/Pictures/gym-hills.png\""
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 8,
+ "requires": [
+  "command -v imv"
+ ]
+}

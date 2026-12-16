@@ -1,0 +1,44 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "note-plumber",
+ "family": "text-note",
+ "goal": [
+  "Write a note that says 'call the plumber on Monday' and save it as todo.txt in Documents",
+  "Make a todo.txt in Documents reminding me to call the plumber on Monday",
+  "Save a little text file, todo.txt in Documents: call the plumber on Monday"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/todo.txt\"",
+  "mkdir -p \"$HOME/Documents\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/todo.txt",
+    "regex": "plumber",
+    "ignore_case": true
+   },
+   {
+    "type": "file_contains",
+    "path": "~/Documents/todo.txt",
+    "regex": "monday",
+    "ignore_case": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/todo.txt\""
+ ],
+ "tags": [
+  "apps",
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 25,
+ "requires": [
+  "command -v mousepad || command -v gnome-text-editor || command -v gedit || command -v kate || command -v kwrite || command -v featherpad || command -v xed || command -v pluma || command -v geany"
+ ]
+}

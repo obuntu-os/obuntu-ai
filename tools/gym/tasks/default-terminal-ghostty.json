@@ -1,0 +1,31 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "default-terminal-ghostty",
+ "family": "default-apps",
+ "goal": [
+  "Set Ghostty as my default terminal",
+  "Go back to Ghostty for the terminal, not foot",
+  "I want Ghostty to open when I start a terminal"
+ ],
+ "setup": [
+  "obuntu-default-apps set terminal \"$(obuntu-default-apps list terminal | cut -f1 | grep -i foot | grep -vi 'client\\|server' | head -n1)\""
+ ],
+ "check": {
+  "type": "command_output",
+  "cmd": "obuntu-default-apps get terminal",
+  "regex": "(?i)ghostty[^/]*\\.desktop\\s*$"
+ },
+ "teardown": [
+  "obuntu-default-apps set terminal com.mitchellh.ghostty.desktop"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 15,
+ "requires": [
+  "command -v foot",
+  "command -v ghostty"
+ ]
+}

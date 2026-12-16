@@ -1,0 +1,25 @@
+# S2 planner (train_s2.py / eval_s2.py / export_s2.py / build_s2_mix.py / s2_british.py).
+# Venv only: /root/obuntu-models/venv (never system-wide). Versions used on 2026-12-15, on top of requirements.txt.
+# torch from https://download.pytorch.org/whl/cu130 (NVIDIA CUDA only; the Intel iGPU is never used)
+torch==2.14.1
+transformers==5.27.1
+tokenizers==0.23.3
+safetensors==0.8.0
+huggingface_hub==2.7.0
+peft==0.22.0
+accelerate==1.16.0
+# Qwen3.5 Gated-DeltaNet kernels (Triton). Without them transformers falls back to a slow torch path.
+flash-linear-attention==0.6.1
+fla-core==0.6.1
+einops==0.8.2
+# (triton 3.8.0 comes with torch.) Triton compiles a small C launcher and needs Python.h. If python3.14-dev
+# is not installed, extract it locally instead of a system install:
+#   apt-get download python3.14-dev libpython3.14-dev && dpkg-deb -x <deb> /root/obuntu-models/pyhdr/root
+#   then --py-include /root/obuntu-models/pyhdr/root/usr/include (the default in train_s2.py)
+# GGUF export: llama.cpp @ 08c00f2becc85024ef5cb4d705e402bf9a65b0a0 (convert_hf_to_gguf.py uses its gguf-py,
+# numpy, torch, safetensors from this venv). CPU build: cmake -DGGML_CUDA=OFF.
+# Optional CUDA build of llama.cpp (speed numbers only), no system CUDA toolkit: pip wheels unpacked to a
+# local dir: nvidia-cuda-nvcc==13.5.79 nvidia-nvvm==13.5.79 nvidia-cuda-crt==13.5.79
+# nvidia-cuda-cccl==13.3.5.0.6 nvidia-cuda-runtime==13.5.76 (+ the venv's nvidia-cublas); CUDA 13.0's
+# headers do not compile against this glibc (rsqrtf noexcept clash).
+# Data readers (build_s2_mix.py uses only the stdlib; pyarrow 26.0.1 was used to inspect one parquet mirror).

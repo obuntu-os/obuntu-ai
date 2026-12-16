@@ -1,0 +1,31 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "folder-holiday-photos",
+ "family": "files-new-folder",
+ "goal": [
+  "Create a Holiday Photos folder in my Pictures",
+  "Can you make a folder in Pictures called Holiday Photos?",
+  "I want somewhere to put my holiday snaps, a folder named Holiday Photos under Pictures"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Pictures/Holiday Photos\"",
+  "mkdir -p \"$HOME/Pictures\""
+ ],
+ "check": {
+  "type": "file_exists",
+  "path": "~/Pictures/Holiday Photos",
+  "kind": "dir"
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Pictures/Holiday Photos\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 18,
+ "requires": [
+  "command -v thunar"
+ ]
+}

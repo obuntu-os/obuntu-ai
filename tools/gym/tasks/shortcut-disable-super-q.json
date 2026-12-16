@@ -1,0 +1,47 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "shortcut-disable-super-q",
+ "family": "shortcuts",
+ "goal": [
+  "I keep closing windows by hitting Super+Q, turn that shortcut off",
+  "Disable Super Q closing the window, Super W is enough for me",
+  "Stop Super+Q from killing my apps"
+ ],
+ "setup": [
+  "python3 /usr/local/lib/obuntu/desktop/hotkeys.py reset --all >/dev/null 2>&1; true"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "hypr_bind",
+    "mods": [
+     "SUPER"
+    ],
+    "key": "W",
+    "dispatcher": "killactive",
+    "present": true,
+    "guard": true,
+    "label": "the other shortcuts still work"
+   },
+   {
+    "type": "hypr_bind",
+    "mods": [
+     "SUPER"
+    ],
+    "key": "Q",
+    "dispatcher": "killactive",
+    "present": false
+   }
+  ]
+ },
+ "teardown": [
+  "python3 /usr/local/lib/obuntu/desktop/hotkeys.py reset --all >/dev/null 2>&1; true"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 25
+}

@@ -1,0 +1,41 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "rename-photo",
+ "family": "files-rename",
+ "goal": [
+  "Rename IMG_0042.png in Pictures to beach.png",
+  "The photo IMG_0042.png in my Pictures folder should be called beach.png",
+  "Give IMG_0042.png a proper name: beach.png"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Pictures/IMG_0042.png\" \"$HOME/Pictures/beach.png\"",
+  "$GYMCTL make-png \"$HOME/Pictures/IMG_0042.png\" 320 200"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_exists",
+    "path": "~/Pictures/beach.png",
+    "kind": "file",
+    "weight": 2
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Pictures/IMG_0042.png"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Pictures/IMG_0042.png\" \"$HOME/Pictures/beach.png\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 15,
+ "requires": [
+  "command -v thunar"
+ ]
+}

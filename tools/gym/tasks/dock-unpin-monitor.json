@@ -1,0 +1,40 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "dock-unpin-monitor",
+ "family": "dock-pins",
+ "goal": [
+  "Take the Monitor icon off my dock, I never use it",
+  "Remove the system monitor from the dock",
+  "Unpin Monitor from the dock please"
+ ],
+ "setup": [
+  "rm -f ~/.config/obuntu/dock.json"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "command_output",
+    "cmd": "obuntu-dock list",
+    "regex": "(?m)^Files$",
+    "guard": true,
+    "label": "the other pins are still there"
+   },
+   {
+    "type": "command_output",
+    "cmd": "obuntu-dock list",
+    "regex": "(?m)^Monitor$",
+    "negate": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f ~/.config/obuntu/dock.json"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 12
+}

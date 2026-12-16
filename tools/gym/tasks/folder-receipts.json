@@ -1,0 +1,34 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "folder-receipts",
+ "family": "files-new-folder",
+ "goal": [
+  "Make a new folder called Receipts 2026 in my Documents",
+  "I need a Receipts 2026 folder inside Documents",
+  "Create a folder named 'Receipts 2026' in Documents for me"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Documents/Receipts 2026\"",
+  "mkdir -p \"$HOME/Documents\"",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Documents\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "file_exists",
+  "path": "~/Documents/Receipts 2026",
+  "kind": "dir"
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Documents/Receipts 2026\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 15,
+ "requires": [
+  "command -v thunar"
+ ]
+}

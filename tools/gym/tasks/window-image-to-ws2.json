@@ -1,0 +1,35 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "window-image-to-ws2",
+ "family": "window-workspace",
+ "goal": [
+  "Move the picture I've got open to workspace 2",
+  "Shove the image viewer onto the second workspace",
+  "Can you put that photo window on workspace two?"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x imv; sleep 0.5; true",
+  "$GYMCTL make-png \"$HOME/Pictures/gym-sunset.png\"",
+  "$GYMCTL spawn imv \"$HOME/Pictures/gym-sunset.png\"",
+  "$GYMCTL wait-window '(?i)^imv' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^imv",
+  "workspace": 2
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "rm -f \"$HOME/Pictures/gym-sunset.png\""
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 10,
+ "requires": [
+  "command -v imv"
+ ]
+}

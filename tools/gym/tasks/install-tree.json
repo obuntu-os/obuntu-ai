@@ -1,0 +1,45 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "install-tree",
+ "family": "install-cli",
+ "goal": [
+  "Set me up with the 'tree' folder listing tool",
+  "Can you get the 'tree' folder listing tool on here?",
+  "Put the 'tree' folder listing tool on my computer",
+  "I need the 'tree' folder listing tool, please install it"
+ ],
+ "setup": [
+  "mkdir -p \"$HOME/.local/state/obuntu-gym\" && for p in tree; do dpkg-query -W -f='${db:Status-Abbrev}' \"$p\" 2>/dev/null | grep -q \"^ii\" && echo \"$p\"; done > \"$HOME/.local/state/obuntu-gym/pkgs-before\"; true",
+  "sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q tree >/dev/null 2>&1; true"
+ ],
+ "check": {
+  "type": "app_installed",
+  "deb": [
+   "tree"
+  ],
+  "flatpak": [],
+  "present": true
+ },
+ "teardown": [
+  "f=\"$HOME/.local/state/obuntu-gym/pkgs-before\"; for p in tree; do if grep -qx \"$p\" \"$f\" 2>/dev/null; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \"$p\" >/dev/null 2>&1; else sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q \"$p\" >/dev/null 2>&1; fi; done; true"
+ ],
+ "tags": [
+  "install",
+  "apps"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 40,
+ "oracle": [
+  "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends tree >/dev/null 2>&1 || (sudo apt-get update -q >/dev/null 2>&1; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends tree >/dev/null)"
+ ],
+ "meta": {
+  "from_template": "gen-install-named",
+  "key": "tree"
+ },
+ "requires": [
+  "sudo -n true && getent hosts archive.ubuntu.com >/dev/null"
+ ],
+ "timeout_s": 1200,
+ "notes": "Install via Obuntu's app paths (menu > Install, obuntu-pkg, the software catalogue) or apt; any of the listed deb/Flatpak ids counts. Needs the guest's network."
+}

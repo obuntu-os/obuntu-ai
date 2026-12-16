@@ -1,0 +1,1112 @@
+{
+ "_about": "Source intent -> S1 labels (route/job/perception, and for act an Obuntu action id). Rule: when no Obuntu action does exactly this, the route is never act. 'drop' = not a request S1 routes (excluded from train and eval). Per-example rules (volume, media, ...) are in map_intents.py; act rows whose argv s1_slots cannot reproduce are kept for eval but never trained on. pilot rows get perception atspi, all others none.",
+ "slurp_family": {
+  "audio_volume_up": {
+   "route": "act",
+   "action": "os.volume_step",
+   "slots": {
+    "dir": "up"
+   },
+   "rule": "volume",
+   "reason": "Obuntu os.volume_step does exactly this (dir=up). 'to N percent' -> os.volume_set. Other numbers (step size) are ambiguous: dropped."
+  },
+  "audio_volume_down": {
+   "route": "act",
+   "action": "os.volume_step",
+   "slots": {
+    "dir": "down"
+   },
+   "rule": "volume",
+   "reason": "os.volume_step dir=down; 'to N percent' -> os.volume_set; other numbers dropped."
+  },
+  "audio_volume_mute": {
+   "route": "act",
+   "action": "os.mute",
+   "slots": {
+    "state": "mute"
+   },
+   "rule": "mute",
+   "reason": "os.mute (state from the words). 'Stop talking / don't speak' is about the assistant's voice, not system audio: stop route.",
+   "fallback": {
+    "route": "stop"
+   }
+  },
+  "audio_volume_other": {
+   "route": "act",
+   "action": "os.volume_set",
+   "rule": "volume_other",
+   "fallback": {
+    "route": "pilot"
+   },
+   "reason": "Only 'volume to N percent' is an exact Obuntu action (os.volume_set); the rest are vague settings requests -> pilot (open sound settings)."
+  },
+  "music_settings": {
+   "route": "act",
+   "action": "os.media",
+   "rule": "media",
+   "fallback": {
+    "route": "pilot"
+   },
+   "reason": "next/previous/pause/resume map to os.media; shuffle/repeat/loop have no Obuntu action -> pilot."
+  },
+  "play_music": {
+   "route": "act",
+   "action": "os.media",
+   "rule": "play_music",
+   "fallback": {
+    "route": "pilot"
+   },
+   "reason": "Only a bare 'play/resume music' or 'next/previous song' is os.media; a specific song/artist/playlist needs a music app -> pilot."
+  },
+  "play_radio": {
+   "route": "pilot",
+   "reason": "Needs a radio/streaming app: multi-step app task."
+  },
+  "play_podcasts": {
+   "route": "pilot",
+   "reason": "Needs a podcast app: multi-step app task."
+  },
+  "play_audiobook": {
+   "route": "pilot",
+   "reason": "Needs an audiobook app: multi-step app task."
+  },
+  "play_game": {
+   "route": "pilot",
+   "reason": "Starting/playing a game is an app task, no Obuntu action."
+  },
+  "music_query": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "'What song is this / who sings it' needs recognition or the web."
+  },
+  "music_likeness": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Statement of taste; no Obuntu action. Conversational model."
+  },
+  "music_dislikeness": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Statement of taste; no Obuntu action. Conversational model."
+  },
+  "alarm_set": {
+   "route": "pilot",
+   "reason": "Obuntu has no alarm action (reminder 'Set one' opens an empty dialog, not exact): clock/reminder app task."
+  },
+  "alarm_query": {
+   "route": "pilot",
+   "reason": "No alarm action; reading the clock/reminder app is an app task."
+  },
+  "alarm_remove": {
+   "route": "pilot",
+   "reason": "No alarm action; app task."
+  },
+  "calendar_set": {
+   "route": "pilot",
+   "reason": "Creating an event is a multi-step calendar app task."
+  },
+  "calendar_remove": {
+   "route": "pilot",
+   "reason": "Deleting an event is a multi-step calendar app task."
+  },
+  "calendar_query": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Reading/understanding the calendar needs a bigger model with calendar access."
+  },
+  "datetime_query": {
+   "route": "answer",
+   "job": "none",
+   "rule": "datetime",
+   "reason": "Local fact (time/date); places/events -> small model."
+  },
+  "datetime_convert": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Time-zone conversion: short answer."
+  },
+  "email_sendemail": {
+   "route": "pilot",
+   "reason": "Writing and sending mail is a multi-step mail app task."
+  },
+  "email_query": {
+   "route": "pilot",
+   "reason": "Checking mail means opening and reading the mail client: app task."
+  },
+  "email_querycontact": {
+   "route": "pilot",
+   "reason": "Looking up a contact in the address book: app task."
+  },
+  "email_addcontact": {
+   "route": "pilot",
+   "reason": "Adding a contact: multi-step app task."
+  },
+  "social_post": {
+   "route": "pilot",
+   "reason": "Posting to social media: multi-step app/web task."
+  },
+  "social_query": {
+   "route": "pilot",
+   "reason": "Reading social feeds: app/web task."
+  },
+  "takeaway_order": {
+   "route": "pilot",
+   "reason": "Ordering food: multi-step web task (approval needed)."
+  },
+  "takeaway_query": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Questions about takeaways/delivery need the web."
+  },
+  "transport_ticket": {
+   "route": "pilot",
+   "reason": "Booking tickets: multi-step web task."
+  },
+  "transport_taxi": {
+   "route": "pilot",
+   "reason": "Booking a taxi: multi-step app/web task."
+  },
+  "transport_query": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Timetables/routes need the web."
+  },
+  "transport_traffic": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Live traffic needs the web."
+  },
+  "lists_createoradd": {
+   "route": "pilot",
+   "reason": "Editing a list in a notes/todo app: app task."
+  },
+  "lists_query": {
+   "route": "pilot",
+   "reason": "Reading a list in a notes/todo app: app task."
+  },
+  "lists_remove": {
+   "route": "pilot",
+   "reason": "Editing a list in a notes/todo app: app task."
+  },
+  "weather_query": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Weather needs live web data."
+  },
+  "news_query": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "News needs live web data."
+  },
+  "qa_factoid": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Factoid question: a small local model can try; job fast."
+  },
+  "qa_definition": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Definition: short answer."
+  },
+  "qa_maths": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Arithmetic: short answer."
+  },
+  "qa_query": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "General short question."
+  },
+  "qa_currency": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Exchange rates need live web data."
+  },
+  "qa_stock": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Stock prices need live web data."
+  },
+  "cooking_recipe": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Recipes: longer generated/looked-up answer."
+  },
+  "cooking_query": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Cooking questions: conversational model."
+  },
+  "recommendation_events": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Local events need the web."
+  },
+  "recommendation_locations": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Place recommendations need the web."
+  },
+  "recommendation_movies": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Recommendations: conversational model."
+  },
+  "iot_hue_lightchange": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart lights: Obuntu has no such action (os.brightness is the SCREEN, never the lights)."
+  },
+  "iot_hue_lightdim": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart lights: no Obuntu action; must NOT become os.brightness."
+  },
+  "iot_hue_lightup": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart lights: no Obuntu action; must NOT become os.brightness."
+  },
+  "iot_hue_lightoff": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart lights: no Obuntu action."
+  },
+  "iot_hue_lighton": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart lights: no Obuntu action."
+  },
+  "iot_wemo_on": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart plugs: no Obuntu action."
+  },
+  "iot_wemo_off": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Smart plugs: no Obuntu action."
+  },
+  "iot_cleaning": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Robot hoover: no Obuntu action."
+  },
+  "iot_coffee": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Coffee machine: no Obuntu action."
+  },
+  "general_quirky": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Chit-chat / odd requests: conversational model."
+  },
+  "general_joke": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "A joke: small local model."
+  },
+  "general_greet": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Greeting: small local model."
+  },
+  "general_praise": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Thanks/praise: small local model."
+  },
+  "general_explain": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "'What do you mean': small local model."
+  },
+  "general_repeat": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "'Say that again': small local model."
+  },
+  "general_commandstop": {
+   "route": "stop",
+   "reason": "Stop/cancel: Obuntu's stop route."
+  },
+  "general_affirm": {
+   "route": "drop",
+   "reason": "Bare yes/ok: a reply to a confirmation prompt, not a request S1 routes."
+  },
+  "general_negate": {
+   "route": "drop",
+   "reason": "Bare no: a reply to a confirmation prompt, not a request S1 routes."
+  },
+  "general_confirm": {
+   "route": "drop",
+   "reason": "Confirmation reply: handled by the approval card, not S1."
+  },
+  "general_dontcare": {
+   "route": "drop",
+   "reason": "'Whatever/don't care': dialogue reply, not a request."
+  }
+ },
+ "clinc150": {
+  "accept_reservations": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "account_blocked": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "alarm": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "application_status": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "apr": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "are_you_a_bot": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "balance": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "bill_balance": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "bill_due": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "book_flight": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "book_hotel": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "calculator": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "calendar": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "calendar_update": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "calories": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "cancel": {
+   "route": "stop",
+   "reason": "Stop/cancel the current task."
+  },
+  "cancel_reservation": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "car_rental": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "card_declined": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "carry_on": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "change_accent": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "change_ai_name": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "change_language": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "change_speed": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "change_user_name": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "change_volume": {
+   "route": "act",
+   "action": "os.volume_step",
+   "rule": "clinc_volume",
+   "fallback": "drop",
+   "reason": "os.volume_step/os.mute/os.volume_set when the words say which; CLINC uses a 0-10 scale, so a bare 'to 4' is ambiguous: dropped."
+  },
+  "confirm_reservation": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "cook_time": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "credit_limit": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "credit_limit_change": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "credit_score": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "current_location": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "damaged_card": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "date": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "definition": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "direct_deposit": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "directions": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "distance": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "do_you_have_pets": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "exchange_rate": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "expiration_date": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "find_phone": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "flight_status": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "flip_coin": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "food_last": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "freeze_account": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "fun_fact": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "gas": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "gas_type": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "goodbye": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "greeting": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "how_busy": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "how_old_are_you": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "improve_credit_score": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "income": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "ingredient_substitution": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "ingredients_list": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "insurance": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "insurance_change": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "interest_rate": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "international_fees": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "international_visa": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "jump_start": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "last_maintenance": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "lost_luggage": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "make_call": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "maybe": {
+   "route": "drop",
+   "reason": "Bare maybe: dialogue reply, not a request."
+  },
+  "meal_suggestion": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "meaning_of_life": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "measurement_conversion": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "meeting_schedule": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "min_payment": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "mpg": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "new_card": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "next_holiday": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "next_song": {
+   "route": "act",
+   "action": "os.media",
+   "slots": {
+    "cmd": "next"
+   },
+   "rule": "media",
+   "fallback": {
+    "route": "pilot"
+   },
+   "reason": "os.media next when it says next/skip; questions about the next song -> pilot."
+  },
+  "no": {
+   "route": "drop",
+   "reason": "Bare no: confirmation reply, not a request."
+  },
+  "nutrition_info": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "oil_change_how": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "oil_change_when": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "oos": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Out-of-scope query (CLINC oos): general model, never an action."
+  },
+  "order": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "order_checks": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "order_status": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "pay_bill": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "payday": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "pin_change": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "play_music": {
+   "route": "act",
+   "action": "os.media",
+   "rule": "play_music",
+   "fallback": {
+    "route": "pilot"
+   },
+   "reason": "Only a bare 'play music' is os.media play; specific songs/playlists -> pilot."
+  },
+  "plug_type": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "pto_balance": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "pto_request": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "pto_request_status": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "pto_used": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "recipe": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "redeem_rewards": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "reminder": {
+   "route": "act",
+   "action": "menu.trigger.reminder.rem_show",
+   "slots": {},
+   "reason": "'What is on my reminder list' = Obuntu 'Reminders: Show all' (obuntu-reminder show)."
+  },
+  "reminder_update": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "repeat": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "replacement_card_duration": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "report_fraud": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "report_lost_card": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "reset_settings": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "restaurant_reservation": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "restaurant_reviews": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "restaurant_suggestion": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "rewards_balance": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "roll_dice": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "rollover_401k": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "routing": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "schedule_maintenance": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "schedule_meeting": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "share_location": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "shopping_list": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "shopping_list_update": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "smart_home": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "spelling": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "spending_history": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "sync_device": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "taxes": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "tell_joke": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "text": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "thank_you": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "time": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "timer": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "timezone": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "tire_change": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "tire_pressure": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "todo_list": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "todo_list_update": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "traffic": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "transactions": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Personal banking question: needs the bank's site/account; bigger model, no Obuntu action."
+  },
+  "transfer": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "translate": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "travel_alert": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "travel_notification": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "travel_suggestion": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "uber": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "update_playlist": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "user_name": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "vaccines": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "w2": {
+   "route": "escalate",
+   "job": "chat",
+   "reason": "Advice/explanation: conversational model."
+  },
+  "weather": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "what_are_your_hobbies": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "what_can_i_ask_you": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "what_is_your_name": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "what_song": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Needs live web data or device info Obuntu has no action for."
+  },
+  "where_are_you_from": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "whisper_mode": {
+   "route": "pilot",
+   "reason": "Multi-step app/web/settings task; no single Obuntu action does it."
+  },
+  "who_do_you_work_for": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "who_made_you": {
+   "route": "answer",
+   "job": "fast",
+   "reason": "Short question a small local model (or a local fact) answers."
+  },
+  "yes": {
+   "route": "drop",
+   "reason": "Bare yes: confirmation reply, not a request."
+  }
+ },
+ "snips": {
+  "PlayMusic": {
+   "route": "act",
+   "action": "os.media",
+   "rule": "play_music",
+   "fallback": {
+    "route": "pilot"
+   },
+   "reason": "Almost always names a song/artist/service -> pilot; a bare 'play music' -> os.media play."
+  },
+  "AddToPlaylist": {
+   "route": "pilot",
+   "reason": "Editing a playlist in a music app: app task."
+  },
+  "RateBook": {
+   "route": "pilot",
+   "reason": "Rating a book on a site: web task."
+  },
+  "BookRestaurant": {
+   "route": "pilot",
+   "reason": "Booking a table: multi-step web task."
+  },
+  "GetWeather": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Weather needs live web data."
+  },
+  "SearchCreativeWork": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Finding a film/book/show: web lookup."
+  },
+  "SearchScreeningEvent": {
+   "route": "escalate",
+   "job": "smart",
+   "reason": "Cinema times: web lookup."
+  }
+ }
+}

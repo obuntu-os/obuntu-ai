@@ -1,0 +1,64 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "chat-priya-standup",
+ "family": "chat-message",
+ "goal": [
+  "Tell Priya on Chat that the standup moved to 10:30",
+  "Message Priya: standup is now at 10:30",
+  "Let Priya know over chat that we've pushed the standup to 10:30"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/chat",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to": "Priya",
+     "text~": "10[:.]30",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "to": "Priya"
+      },
+      "score": 0.4,
+      "label": "a message to Priya, wrong content"
+     }
+    ]
+   },
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to~": ".",
+     "to!": "Priya"
+    },
+    "max_count": 0,
+    "guard": true,
+    "label": "no message to anyone but Priya"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 20,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

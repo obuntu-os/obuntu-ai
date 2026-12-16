@@ -1,0 +1,42 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "rename-folder",
+ "family": "files-rename",
+ "goal": [
+  "In Documents, rename the folder 'New Folder' to Project Falcon",
+  "That 'New Folder' in Documents needs to be called Project Falcon",
+  "Change the folder name New Folder to Project Falcon (it's in Documents)"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Documents/New Folder\" \"$HOME/Documents/Project Falcon\"",
+  "mkdir -p \"$HOME/Documents/New Folder\"",
+  "printf \"GYM-FALCON-2210\\n\" > \"$HOME/Documents/New Folder/notes.txt\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/Project Falcon/notes.txt",
+    "regex": "GYM-FALCON-2210",
+    "weight": 2
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Documents/New Folder"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Documents/New Folder\" \"$HOME/Documents/Project Falcon\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "heldout",
+ "max_steps": 18,
+ "requires": [
+  "command -v thunar"
+ ]
+}

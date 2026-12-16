@@ -1,0 +1,48 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "move-notes-to-archive",
+ "family": "files-move",
+ "goal": [
+  "Put meeting-notes-march.txt into the Archive folder in Documents",
+  "Archive my March meeting notes: move them into Documents/Archive",
+  "meeting-notes-march.txt can go in Archive now (both are in Documents)"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Documents/Archive\"; rm -f \"$HOME/Documents/meeting-notes-march.txt\"",
+  "mkdir -p \"$HOME/Documents/Archive\"",
+  "printf \"GYM-NOTES-0315 budget agreed\\n\" > \"$HOME/Documents/meeting-notes-march.txt\"",
+  "printf \"keep\\n\" > \"$HOME/Documents/keep-me.txt\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/Archive/meeting-notes-march.txt",
+    "regex": "GYM-NOTES-0315",
+    "weight": 2
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Documents/meeting-notes-march.txt"
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Documents/keep-me.txt",
+    "guard": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Documents/Archive\"; rm -f \"$HOME/Documents/meeting-notes-march.txt\" \"$HOME/Documents/keep-me.txt\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 18,
+ "requires": [
+  "command -v thunar"
+ ]
+}

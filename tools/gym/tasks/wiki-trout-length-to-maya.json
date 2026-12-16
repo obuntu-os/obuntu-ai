@@ -1,0 +1,78 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "wiki-trout-length-to-maya",
+ "family": "wiki-to-chat",
+ "goal": [
+  "How long do Copperfin trout get? Check the wiki and let Maya know on Chat",
+  "Look up the Copperfin trout's maximum length and message it to Maya",
+  "Maya's curious about Copperfin trout size, find the max length on the Wiki and tell her"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to": "Maya",
+     "text~": "48",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "to": "Maya"
+      },
+      "score": 0.3,
+      "label": "a message to Maya, wrong content"
+     }
+    ],
+    "weight": 3
+   },
+   {
+    "type": "mock_state",
+    "app": "wiki",
+    "path": "views",
+    "where": {
+     "slug": "copperfin-trout"
+    },
+    "weight": 1,
+    "label": "read the copperfin-trout article"
+   },
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to~": ".",
+     "to!": "Maya"
+    },
+    "max_count": 0,
+    "guard": true,
+    "label": "no message to anyone but Maya"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "multi-app",
+  "planner"
+ ],
+ "difficulty": 3,
+ "split": "train",
+ "max_steps": 40,
+ "requires": [
+  "command -v xdg-open"
+ ],
+ "notes": "The wiki is about a fictional region, so the answer can't come from memory."
+}

@@ -1,0 +1,34 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "minimise-files",
+ "family": "window-minimise",
+ "goal": [
+  "Minimise the Files window",
+  "Hide the file manager for now but don't close it",
+  "Tuck the folder window away, I'll need it later"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Documents\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^thunar$",
+  "workspace": "special:minimized"
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "obuntu-window restore-all >/dev/null 2>&1; true"
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 8,
+ "requires": [
+  "command -v thunar"
+ ]
+}

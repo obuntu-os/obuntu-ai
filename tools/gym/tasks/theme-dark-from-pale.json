@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "theme-dark-from-pale",
+ "family": "theme-mode",
+ "goal": [
+  "This pale pink theme hurts my eyes, give me something dark",
+  "Swap this light theme for any dark one",
+  "I want a dark colour scheme, not this washed-out light one"
+ ],
+ "setup": [
+  "obuntu-theme-set rose-pine-dawn"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "path": "~/.config/obuntu/current/shell.json",
+  "key": "appearance",
+  "value": "dark"
+ },
+ "teardown": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 15
+}

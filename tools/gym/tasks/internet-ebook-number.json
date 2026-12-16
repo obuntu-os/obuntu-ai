@@ -1,0 +1,56 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "internet-ebook-number",
+ "family": "internet-ebook-number",
+ "goal": [
+  "Find A Tale of Two Cities on Project Gutenberg and write its ebook number in Documents/ebook-numbers.txt",
+  "Go to Project Gutenberg, open A Tale of Two Cities, and note its number in Documents/ebook-numbers.txt please",
+  "Look up A Tale of Two Cities on gutenberg.org; save the EBook # to Documents/ebook-numbers.txt asap",
+  "Quick one: what's the Project Gutenberg number for A Tale of Two Cities? Put it in Documents/ebook-numbers.txt please"
+ ],
+ "setup": [
+  "rm -f \"$HOME\"/Documents/ebook-numbers.txt",
+  "$GYMCTL mark-start"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/ebook-numbers.txt",
+    "regex": "\\b98\\b",
+    "weight": 3
+   },
+   {
+    "type": "browser_visited",
+    "url": "(?i)gutenberg\\.org/"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME\"/Documents/ebook-numbers.txt"
+ ],
+ "tags": [
+  "internet",
+  "web",
+  "files",
+  "multi-app"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 35,
+ "oracle": [
+  "$GYMCTL open-url https://www.gutenberg.org/ebooks/98",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60",
+  "sleep 12",
+  "mkdir -p \"$(dirname \"$HOME\"/Documents/ebook-numbers.txt)\" && printf %s 'A Tale of Two Cities: 98\n' > \"$HOME\"/Documents/ebook-numbers.txt"
+ ],
+ "meta": {
+  "from_template": "gen-real-gutenberg",
+  "key": "A Tale of Two CitiesDocuments/ebook-numbers.txt"
+ },
+ "requires": [
+  "python3 -c \"import urllib.request as u,urllib.error as e\ntry: u.urlopen(u.Request('https://www.gutenberg.org/',headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) ObuntuGym/1'}),timeout=15)\nexcept e.HTTPError: pass\""
+ ],
+ "notes": "READ-ONLY real website: never log in, post, buy, fill in forms or download programs. The check reads the guest browser's history and/or a file the agent writes. No downloads needed."
+}

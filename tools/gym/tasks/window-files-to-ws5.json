@@ -1,0 +1,33 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "window-files-to-ws5",
+ "family": "window-workspace",
+ "goal": [
+  "Park the file manager on the fifth workspace and leave me here",
+  "Files window to workspace 5 please",
+  "I need the folder window over on workspace five"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x thunar; sleep 1; true",
+  "$GYMCTL spawn thunar \"$HOME/Downloads\"",
+  "$GYMCTL wait-window '(?i)^thunar$' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^thunar$",
+  "workspace": 5
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null"
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 12,
+ "requires": [
+  "command -v thunar"
+ ]
+}

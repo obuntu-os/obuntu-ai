@@ -1,0 +1,91 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "multi-jacket-then-post",
+ "family": "multi-app-combo",
+ "goal": [
+  "Order the rain jacket in L, then post on Social that it's on its way",
+  "Buy the large rain jacket from the shop and share a post about it on Social",
+  "Get me the rain jacket (size L) and then tell my Social followers I bought a new jacket"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "shop",
+    "path": "orders[*].items[*]",
+    "where": {
+     "product": "rain-jacket",
+     "size": "L",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "path": "basket[*]",
+      "where": {
+       "product": "rain-jacket",
+       "size": "L"
+      },
+      "score": 0.5,
+      "label": "rain jacket in the basket, not ordered"
+     },
+     {
+      "path": "orders[*].items[*]",
+      "where": {
+       "product": "rain-jacket"
+      },
+      "score": 0.2,
+      "label": "rain jacket ordered in the wrong size"
+     },
+     {
+      "path": "basket[*]",
+      "where": {
+       "product": "rain-jacket"
+      },
+      "score": 0.15,
+      "label": "rain jacket in the basket in the wrong size"
+     }
+    ]
+   },
+   {
+    "type": "mock_state",
+    "app": "social",
+    "path": "posts",
+    "where": {
+     "mine": true,
+     "text~": "jacket",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "mine": true
+      },
+      "score": 0.3,
+      "label": "posted something else"
+     }
+    ]
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "multi-app",
+  "planner"
+ ],
+ "difficulty": 3,
+ "split": "heldout",
+ "max_steps": 50,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

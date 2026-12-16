@@ -1,0 +1,11 @@
+# Venv only: /root/obuntu-models/venv (never system-wide). Versions used on 2026-12-15.
+# torch from https://download.pytorch.org/whl/cu130 (NVIDIA CUDA; the Intel iGPU is never used)
+torch==2.14.1
+transformers==5.27.1
+tokenizers==0.23.3
+onnx==1.23.2
+onnxruntime==1.32.0
+safetensors==0.8.0
+huggingface_hub==2.7.0
+# for the prepared (not yet run) scripts: train_asr_adapter.py, train_vlm_grounding.py
+# peft, jiwer, soundfile, bitsandbytes, accelerate

@@ -1,0 +1,42 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "rename-draft-report",
+ "family": "files-rename",
+ "goal": [
+  "Rename draft-v1.txt in Documents to final-report.txt",
+  "That draft-v1.txt file in my Documents is final now, call it final-report.txt",
+  "Change the name of Documents/draft-v1.txt to final-report.txt"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/draft-v1.txt\" \"$HOME/Documents/final-report.txt\"",
+  "mkdir -p \"$HOME/Documents\"",
+  "printf \"GYM-MARKER-7731 quarterly numbers\\n\" > \"$HOME/Documents/draft-v1.txt\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/final-report.txt",
+    "regex": "GYM-MARKER-7731",
+    "weight": 2
+   },
+   {
+    "type": "file_absent",
+    "path": "~/Documents/draft-v1.txt"
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/draft-v1.txt\" \"$HOME/Documents/final-report.txt\""
+ ],
+ "tags": [
+  "files"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 15,
+ "requires": [
+  "command -v thunar"
+ ]
+}

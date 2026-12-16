@@ -1,0 +1,64 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "chat-sam-late",
+ "family": "chat-message",
+ "goal": [
+  "Send Sam a message on Chat saying I'll be 15 minutes late",
+  "Can you tell Sam I'm running about fifteen minutes behind?",
+  "Ping Sam in the chat app: running 15 min late, sorry"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to": "Sam",
+     "text~": "15|fifteen",
+     "ua~": "Mozilla"
+    },
+    "partial": [
+     {
+      "where": {
+       "to": "Sam"
+      },
+      "score": 0.4,
+      "label": "a message to Sam, wrong content"
+     }
+    ]
+   },
+   {
+    "type": "mock_state",
+    "app": "chat",
+    "path": "messages",
+    "where": {
+     "to~": ".",
+     "to!": "Sam"
+    },
+    "max_count": 0,
+    "guard": true,
+    "label": "no message to anyone but Sam"
+   }
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 25,
+ "requires": [
+  "command -v xdg-open"
+ ]
+}

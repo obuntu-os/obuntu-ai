@@ -1,0 +1,28 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "theme-gruvbox",
+ "family": "theme-named",
+ "goal": [
+  "Change the desktop theme to Gruvbox",
+  "Could you give me the warm retro Gruvbox theme?",
+  "Pick the Gruvbox theme for me please"
+ ],
+ "setup": [
+  "obuntu-theme-set nord"
+ ],
+ "check": {
+  "type": "json_key_equals",
+  "path": "~/.config/obuntu/current/shell.json",
+  "key": "name",
+  "value": "gruvbox"
+ },
+ "teardown": [
+  "obuntu-theme-set --mode dark"
+ ],
+ "tags": [
+  "settings"
+ ],
+ "difficulty": 2,
+ "split": "heldout",
+ "max_steps": 15
+}

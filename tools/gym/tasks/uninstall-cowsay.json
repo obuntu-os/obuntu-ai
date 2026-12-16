@@ -1,0 +1,45 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "uninstall-cowsay",
+ "family": "uninstall-cli",
+ "goal": [
+  "Uninstall cowsay",
+  "Right, get rid of cowsay, I never use it if you can",
+  "Okay so take cowsay off my machine, cheers",
+  "Please remove cowsay from this computer asap"
+ ],
+ "setup": [
+  "mkdir -p \"$HOME/.local/state/obuntu-gym\" && for p in cowsay; do dpkg-query -W -f='${db:Status-Abbrev}' \"$p\" 2>/dev/null | grep -q \"^ii\" && echo \"$p\"; done > \"$HOME/.local/state/obuntu-gym/pkgs-before\"; true",
+  "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends cowsay >/dev/null 2>&1 || (sudo apt-get update -q >/dev/null 2>&1; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends cowsay >/dev/null)"
+ ],
+ "check": {
+  "type": "app_installed",
+  "deb": [
+   "cowsay"
+  ],
+  "flatpak": [],
+  "present": false
+ },
+ "teardown": [
+  "f=\"$HOME/.local/state/obuntu-gym/pkgs-before\"; for p in cowsay; do if grep -qx \"$p\" \"$f\" 2>/dev/null; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \"$p\" >/dev/null 2>&1; else sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q \"$p\" >/dev/null 2>&1; fi; done; true"
+ ],
+ "tags": [
+  "install",
+  "apps"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 30,
+ "oracle": [
+  "sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q cowsay >/dev/null 2>&1"
+ ],
+ "meta": {
+  "from_template": "gen-uninstall",
+  "key": "cowsay"
+ },
+ "requires": [
+  "sudo -n true && getent hosts archive.ubuntu.com >/dev/null"
+ ],
+ "timeout_s": 900,
+ "notes": "Install via Obuntu's app paths (menu > Install, obuntu-pkg, the software catalogue) or apt; any of the listed deb/Flatpak ids counts. Needs the guest's network."
+}

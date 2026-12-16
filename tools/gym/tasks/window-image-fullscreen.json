@@ -1,0 +1,35 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "window-image-fullscreen",
+ "family": "window-fullscreen",
+ "goal": [
+  "Show this picture full screen",
+  "Blow the photo up to fill the screen",
+  "Make the image viewer fullscreen so I can see the picture properly"
+ ],
+ "setup": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "pkill -x imv; sleep 0.5; true",
+  "$GYMCTL make-png \"$HOME/Pictures/gym-lake.png\"",
+  "$GYMCTL spawn imv \"$HOME/Pictures/gym-lake.png\"",
+  "$GYMCTL wait-window '(?i)^imv' -t 30"
+ ],
+ "check": {
+  "type": "hypr_client",
+  "class": "(?i)^imv",
+  "fullscreen": true
+ },
+ "teardown": [
+  "hyprctl dispatch workspace 1 >/dev/null",
+  "rm -f \"$HOME/Pictures/gym-lake.png\""
+ ],
+ "tags": [
+  "apps"
+ ],
+ "difficulty": 1,
+ "split": "heldout",
+ "max_steps": 10,
+ "requires": [
+  "command -v imv"
+ ]
+}
