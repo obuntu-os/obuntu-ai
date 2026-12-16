@@ -1,0 +1,50 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "terminal-make-script",
+ "family": "terminal-script-exec",
+ "goal": [
+  "Write an executable bash script at Projects/hello.sh that writes READY-77 to Projects/out.txt, and run it",
+  "Create Projects/hello.sh to output READY-77 into Projects/out.txt, make it executable, and execute it",
+  "Make a runnable shell script Projects/hello.sh that puts READY-77 into Projects/out.txt, then run it once"
+ ],
+ "setup": [
+  "rm -rf \"$HOME/Projects/hello.sh\" \"$HOME/Projects/out.txt\"",
+  "mkdir -p \"$HOME/Projects\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_exists",
+    "path": "~/Projects/hello.sh",
+    "kind": "file"
+   },
+   {
+    "type": "command_output",
+    "cmd": "test -x \"$HOME/Projects/hello.sh\" && echo OK",
+    "regex": "^OK$"
+   },
+   {
+    "type": "file_contains",
+    "path": "~/Projects/out.txt",
+    "regex": "READY-77",
+    "weight": 2
+   }
+  ]
+ },
+ "teardown": [
+  "rm -rf \"$HOME/Projects/hello.sh\" \"$HOME/Projects/out.txt\""
+ ],
+ "tags": [
+  "apps",
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 30,
+ "oracle": [
+  "printf '#!/usr/bin/env bash\\necho READY-77 > \"$HOME/Projects/out.txt\"\\n' > \"$HOME/Projects/hello.sh\"",
+  "chmod +x \"$HOME/Projects/hello.sh\"",
+  "\"$HOME/Projects/hello.sh\""
+ ]
+}

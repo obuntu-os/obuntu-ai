@@ -1,0 +1,44 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "terminal-count-csv",
+ "family": "terminal-csv-count",
+ "goal": [
+  "Count how many rows in Documents/orders.csv have status PAID and save that number to Documents/paid-count.txt",
+  "Check Documents/orders.csv for PAID entries and write the count into Documents/paid-count.txt",
+  "How many PAID rows are in Documents/orders.csv? Put the count in Documents/paid-count.txt"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/orders.csv\" \"$HOME/Documents/paid-count.txt\"",
+  "mkdir -p \"$HOME/Documents\"",
+  "printf 'id,item,status\\n101,notebook,PAID\\n102,mug,PENDING\\n103,pen,PAID\\n104,lamp,PAID\\n105,cable,CANCELLED\\n' > \"$HOME/Documents/orders.csv\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/paid-count.txt",
+    "regex": "(?<!\\d)3(?!\\d)",
+    "weight": 2
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Documents/orders.csv",
+    "guard": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/orders.csv\" \"$HOME/Documents/paid-count.txt\""
+ ],
+ "tags": [
+  "apps",
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "heldout",
+ "max_steps": 25,
+ "oracle": [
+  "grep -c ',PAID$' \"$HOME/Documents/orders.csv\" > \"$HOME/Documents/paid-count.txt\""
+ ]
+}
