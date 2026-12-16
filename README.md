@@ -10,8 +10,8 @@ This repository contains **code and documentation only** — never training data
 - `tools/datasets/` — decontamination, public-dataset mappers, schema definitions, and Obuntu synthetic gap-fillers.
 - `tools/gym/` — offline headless practice Gym for computer-use verification and trajectory recording (disposable VMs only, never the user's real desktop or personal apps).
 - `tools/bench/` — latency, roofline, and cascade calibration benchmarks.
-- `docs/models/` — architecture, cascade policy, and evaluation notes.
-- `scripts/build-model-deb.sh` — builds `obuntu-model-*.deb` packages for the `obuntu.dev` APT repository.
+- `docs/models/` — open-weight model catalog ([docs/models/README.md](docs/models/README.md)), architecture, cascade policy, and evaluation notes.
+- `scripts/build-model-deb.sh` & `scripts/package-models.sh` — package the latest open-weight GGUF/ONNX models as `obuntu-model-*.deb` packages for GitHub Releases and the `obuntu.dev` APT repository.
 
 ## Running tests
 

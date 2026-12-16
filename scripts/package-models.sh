@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Package the latest locally exported Obuntu open-weight models into:
+#   1. APT .deb packages (<out>/debs/obuntu-model-*.deb) for the obuntu.dev APT repository
+#   2. Standalone industry-standard model files (<out>/release/*) (GGUF, ONNX, Modelfiles, SHA256SUMS)
+#      suitable for GitHub Releases, llama.cpp, Ollama, LM Studio, and ONNX Runtime.
+#
+# Never commits anything to git. Always writes outside the repo (default: $OBUNTU_MODELS_DIR/dist).
+#
+# Usage:
+#   scripts/package-models.sh [--version 0.1.0] [--models-dir DIR] [--out DIR] [MODEL...]
+#   Models: s1 s2 actor ocr screen-det verifier  (default: all available)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DEB="$SCRIPT_DIR/build-model-deb.sh"
+
+VERSION="0.1.0"
+MODELS_DIR="${OBUNTU_MODELS_DIR:-$HOME/obuntu-models}"
+OUT_DIR=""
+TARGETS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version) VERSION="$2"; shift 2 ;;
+    --models-dir) MODELS_DIR="$2"; shift 2 ;;
+    --out) OUT_DIR="$2"; shift 2 ;;
+    -h|--help)
+      sed -n '2,12p' "$0"
+      exit 0
+      ;;
+    *) TARGETS+=("$1"); shift ;;
+  esac
+done
+
+OUT_DIR="${OUT_DIR:-$MODELS_DIR/dist}"
+DEBS_DIR="$OUT_DIR/debs"
+REL_DIR="$OUT_DIR/release"
+mkdir -p "$DEBS_DIR" "$REL_DIR"
+
+if [[ ${#TARGETS[@]} -eq 0 ]]; then
+  TARGETS=(s1 s2 actor ocr screen-det verifier)
+fi
+
+STAGE_ROOT="$(mktemp -d)"
+trap 'rm -rf "$STAGE_ROOT"' EXIT
+
+sanitize_export_json() {
+  local src="$1" dst="$2"
+  [[ -f "$src" ]] || return 0
+  python3 - "$src" "$dst" <<'PY'
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text())
+d.pop("adapter", None)
+if "base" in d and "/" in str(d["base"]):
+    d["base"] = pathlib.Path(str(d["base"])).name
+for k in ("gguf", "mmproj"):
+    if isinstance(d.get(k), dict) and "path" in d[k]:
+        d[k]["file"] = pathlib.Path(d[k].pop("path")).name
+pathlib.Path(sys.argv[2]).write_text(json.dumps(d, indent=1) + "\n")
+PY
+}
+
+pkg_s1() {
+  local src="$MODELS_DIR/s1v3-export/onnx"
+  if [[ ! -f "$src/s1.int8.onnx" ]]; then
+    echo "[skip] s1: $src/s1.int8.onnx not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/s1"
+  mkdir -p "$st"
+  cp -a "$src/s1.int8.onnx" "$src/labels.json" "$src/tokenizer.json" "$st/"
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu S1 Decision Router & Intent Model (Open Weights)
+Format: ONNX int8 + HuggingFace tokenizer.json
+Base encoder: all-MiniLM-L6-v2 (Apache-2.0)
+Training sources: synthetic Obuntu OS action schema (MIT), SLURP (CC-BY-4.0), MASSIVE (CC-BY-4.0),
+HWU64 (CC-BY-4.0), CLINC150 (CC-BY-3.0), Snips (CC0).
+TXT
+  "$BUILD_DEB" obuntu-model-s1 "$VERSION" "$st" s1 "$DEBS_DIR" "" \
+    "Obuntu S1 on-device decision router and command intent model (ONNX int8)"
+  tar -C "$st" -czf "$REL_DIR/obuntu-s1-onnx.tar.gz" .
+  echo "[ok] s1 packaged"
+}
+
+pkg_s2() {
+  local src="$MODELS_DIR/release/obuntu-s2"
+  local gguf="$src/obuntu-s2-Q4_K_M.gguf"
+  if [[ ! -f "$gguf" ]]; then
+    echo "[skip] s2: $gguf not found (run tools/training/export_s2.py first)"
+    return 0
+  fi
+  local st="$STAGE_ROOT/s2"
+  mkdir -p "$st"
+  cp -a "$gguf" "$st/obuntu-s2-Q4_K_M.gguf"
+  sanitize_export_json "$src/export.json" "$st/export.json"
+  cat > "$st/Modelfile" <<'MF'
+FROM ./obuntu-s2-Q4_K_M.gguf
+PARAMETER temperature 0
+PARAMETER num_ctx 4096
+MF
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu S2 Task Planner (Open Weights)
+Format: GGUF (Q4_K_M) — compatible with llama.cpp, Ollama, LM Studio, and Obuntu Pilot
+Base model: Qwen3.5-2B (Apache-2.0)
+Training sources: synthetic Obuntu planner data (MIT), AndroidControl (Apache-2.0), Mind2Web (CC-BY-4.0),
+GUI-Odyssey (CC-BY-4.0), AgentNet (MIT), When2Call (CC-BY-4.0), ToolACE (Apache-2.0), Glaive (Apache-2.0).
+TXT
+  "$BUILD_DEB" obuntu-model-s2 "$VERSION" "$st" s2 "$DEBS_DIR" "" \
+    "Obuntu S2 on-device task planner model (GGUF Q4_K_M)"
+  cp -a "$gguf" "$REL_DIR/obuntu-s2-Q4_K_M.gguf"
+  cp -a "$st/Modelfile" "$REL_DIR/obuntu-s2.Modelfile"
+  echo "[ok] s2 packaged"
+}
+
+pkg_actor() {
+  local src="$MODELS_DIR/release/obuntu-actor"
+  local gguf="$src/obuntu-actor-Q8_0.gguf"
+  local mmproj="$src/obuntu-actor-mmproj-f16.gguf"
+  if [[ ! -f "$gguf" || ! -f "$mmproj" ]]; then
+    echo "[skip] actor: $gguf or $mmproj not found (run tools/training/actor/export_actor.py first)"
+    return 0
+  fi
+  # Split language GGUF and vision mmproj into two .debs so every release asset stays under 2 GiB.
+  local st_vis="$STAGE_ROOT/actor-vision"
+  mkdir -p "$st_vis"
+  cp -a "$mmproj" "$st_vis/obuntu-actor-mmproj-f16.gguf"
+  "$BUILD_DEB" obuntu-model-actor-vision "$VERSION" "$st_vis" actor "$DEBS_DIR" "" \
+    "Obuntu computer-use Actor vision projector (GGUF mmproj f16)"
+
+  local st="$STAGE_ROOT/actor"
+  mkdir -p "$st"
+  cp -a "$gguf" "$st/obuntu-actor-Q8_0.gguf"
+  sanitize_export_json "$src/export.json" "$st/export.json"
+  cat > "$st/Modelfile" <<'MF'
+FROM ./obuntu-actor-Q8_0.gguf
+PARAMETER temperature 0
+PARAMETER num_ctx 4096
+MF
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu Computer-Use Actor (Open Weights)
+Format: GGUF (Q8_0 + mmproj f16) — compatible with llama.cpp (llama-server --mmproj), Ollama, and Obuntu Pilot
+Base model: GUI-Owl-1.5-2B (Apache-2.0)
+Training sources: ServiceNow/GroundCUA (MIT), OS-Atlas Linux (Apache-2.0), Obuntu Gym synthetic trajectories (MIT).
+TXT
+  "$BUILD_DEB" obuntu-model-actor "$VERSION" "$st" actor "$DEBS_DIR" "obuntu-model-actor-vision (= ${VERSION})" \
+    "Obuntu on-device computer-use Actor model (GGUF Q8_0)"
+  cp -a "$gguf" "$REL_DIR/obuntu-actor-Q8_0.gguf"
+  cp -a "$mmproj" "$REL_DIR/obuntu-actor-mmproj-f16.gguf"
+  cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor.Modelfile"
+  echo "[ok] actor + actor-vision packaged"
+}
+
+pkg_ocr() {
+  local src="$MODELS_DIR/ocr"
+  if [[ ! -f "$src/obuntu-ocr-rec-v1.onnx" || ! -f "$src/obuntu-ocr-rec-v1.json" ]]; then
+    echo "[skip] ocr: $src/obuntu-ocr-rec-v1.onnx not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/ocr"
+  mkdir -p "$st"
+  cp -a "$src/obuntu-ocr-rec-v1.onnx" "$src/obuntu-ocr-rec-v1.json" "$st/"
+  cat > "$st/ATTRIBUTION-ocr.txt" <<'TXT'
+Obuntu Screen OCR Text Recogniser (Open Weights, trained from scratch, MIT)
+Format: ONNX (CRNN + CTC)
+TXT
+  "$BUILD_DEB" obuntu-model-ocr "$VERSION" "$st" screen "$DEBS_DIR" "" \
+    "Obuntu on-device screen text recogniser model (ONNX)"
+  cp -a "$src/obuntu-ocr-rec-v1.onnx" "$REL_DIR/obuntu-ocr-rec.onnx"
+  cp -a "$src/obuntu-ocr-rec-v1.json" "$REL_DIR/obuntu-ocr-rec.json"
+  echo "[ok] ocr packaged"
+}
+
+pkg_screen_det() {
+  local src="$MODELS_DIR/screen"
+  if [[ ! -f "$src/obuntu-screen-det-v1.onnx" || ! -f "$src/obuntu-screen-det-v1.json" ]]; then
+    echo "[skip] screen-det: $src/obuntu-screen-det-v1.onnx not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/screen-det"
+  mkdir -p "$st"
+  cp -a "$src/obuntu-screen-det-v1.onnx" "$src/obuntu-screen-det-v1.json" "$st/"
+  cat > "$st/ATTRIBUTION-screen-det.txt" <<'TXT'
+Obuntu Screen UI Element Detector (Open Weights, trained from scratch, MIT)
+Format: ONNX (CenterNet-style detector)
+TXT
+  "$BUILD_DEB" obuntu-model-screen-det "$VERSION" "$st" screen "$DEBS_DIR" "" \
+    "Obuntu on-device UI element detector model (ONNX)"
+  cp -a "$src/obuntu-screen-det-v1.onnx" "$REL_DIR/obuntu-screen-det.onnx"
+  cp -a "$src/obuntu-screen-det-v1.json" "$REL_DIR/obuntu-screen-det.json"
+  echo "[ok] screen-det packaged"
+}
+
+pkg_verifier() {
+  local src="$MODELS_DIR/verifier"
+  if [[ ! -f "$src/verifier-v1.json" ]]; then
+    echo "[skip] verifier: $src/verifier-v1.json not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/verifier"
+  mkdir -p "$st"
+  cp -a "$src/verifier-v1.json" "$st/"
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu Pilot Step & Goal Verifier (Open Weights, trained from scratch on synthetic Gym trajectories, MIT)
+Format: JSON linear/MLP weights
+TXT
+  "$BUILD_DEB" obuntu-model-verifier "$VERSION" "$st" verifier "$DEBS_DIR" "" \
+    "Obuntu on-device computer-use step and goal verifier model"
+  cp -a "$src/verifier-v1.json" "$REL_DIR/obuntu-verifier.json"
+  echo "[ok] verifier packaged"
+}
+
+for t in "${TARGETS[@]}"; do
+  case "$t" in
+    s1) pkg_s1 ;;
+    s2) pkg_s2 ;;
+    actor) pkg_actor ;;
+    ocr) pkg_ocr ;;
+    screen-det) pkg_screen_det ;;
+    verifier) pkg_verifier ;;
+    *) echo "Unknown model target: $t" >&2; exit 2 ;;
+  esac
+done
+
+# Copy built .debs alongside raw standard artifacts and generate SHA256SUMS for release verification
+cp -a "$DEBS_DIR"/obuntu-model-*.deb "$REL_DIR/" 2>/dev/null || true
+(
+  cd "$REL_DIR"
+  rm -f SHA256SUMS
+  if compgen -G "*" >/dev/null; then
+    sha256sum -- * > SHA256SUMS
+  fi
+)
+
+echo "Packaged artifacts in: $OUT_DIR"
+ls -lh "$DEBS_DIR" "$REL_DIR"
