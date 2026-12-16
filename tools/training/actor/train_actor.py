@@ -27,11 +27,13 @@ def main(argv=None) -> int:
     ap.add_argument("--data", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--base", default=BASE)
+    ap.add_argument("--init-adapter", default="", help="optional LoRA adapter to resume/continue training from")
     ap.add_argument("--epochs", type=float, default=1.0)
-    ap.add_argument("--lr", type=float, default=5e-5)
+    ap.add_argument("--lr", type=float, default=6e-5)
+    ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--accum", type=int, default=8)
-    ap.add_argument("--rank", type=int, default=16)
-    ap.add_argument("--max-pixels", type=int, default=1_000_000)
+    ap.add_argument("--rank", type=int, default=32)
+    ap.add_argument("--max-pixels", type=int, default=1_350_000)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--max-minutes", type=float, default=150)
     ap.add_argument("--save-every", type=int, default=50)
@@ -39,7 +41,7 @@ def main(argv=None) -> int:
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
     import torch
-    from peft import LoraConfig, get_peft_model
+    from peft import LoraConfig, PeftModel, get_peft_model
     from PIL import Image
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
@@ -48,7 +50,8 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "datasets"))
     from decontam import guard_paths
 
-    rows = [json.loads(l) for l in open(a.data)]
+    with open(a.data, encoding="utf-8") as fh:
+        rows = [json.loads(l) for l in fh if l.strip()]
     guard_paths([r["image"] for r in rows if r.get("image")][:5000])      # refuses EVAL_ONLY directories
     random.Random(3).shuffle(rows)
     if a.limit:
@@ -60,13 +63,16 @@ def main(argv=None) -> int:
     model = AutoModelForImageTextToText.from_pretrained(a.base, dtype=torch.bfloat16, device_map={"": 0})
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
-    model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.05,
-                                             target_modules=r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"))
+    if a.init_adapter:
+        model = PeftModel.from_pretrained(model, a.init_adapter, is_trainable=True)
+    else:
+        model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.05,
+                                                 target_modules=r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"))
     for p in model.parameters():
         if p.requires_grad:
             p.data = p.data.float()
     params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=a.weight_decay)
     steps_total = math.ceil(len(plan) / a.accum)
     warm = max(3, steps_total // 20)
 
@@ -122,8 +128,9 @@ def main(argv=None) -> int:
             opt.zero_grad(set_to_none=True)
             step += 1
             if step % 5 == 0:
+                vram_gb = round(torch.cuda.max_memory_allocated() / 2**30, 2)
                 msg = {"step": step, "of": steps_total, "loss": round(run_loss / n_loss, 4),
-                       "min": round((time.time() - t0) / 60, 1),
+                       "min": round((time.time() - t0) / 60, 1), "gpu_gb": vram_gb,
                        "by_mode": {k: round(sum(v[-40:]) / len(v[-40:]), 3) for k, v in by_mode.items()}}
                 print(json.dumps(msg), flush=True)
                 log.write(json.dumps(msg) + "\n")

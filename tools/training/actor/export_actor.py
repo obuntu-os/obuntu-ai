@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Export the Obuntu computer-use Actor (Qwen3-VL / GUI-Owl LoRA) to industry-standard GGUF + mmproj.
+
+    nice -n 19 ionice -c3 /root/obuntu-models/venv/bin/python tools/training/actor/export_actor.py \
+        --base /root/obuntu-models/base/GUI-Owl-1.5-2B \
+        --adapter ~/obuntu-models/actor/lora \
+        --llama /root/obuntu-models/llama.cpp \
+        --out ~/obuntu-models/release/obuntu-actor [--name obuntu-actor] [--quant Q8_0]
+
+Produces standard GGUF files compatible with llama.cpp (`llama-server`), Ollama, LM Studio, and Obuntu Pilot:
+  - <name>-<quant>.gguf          quantised language model weights (Q8_0 recommended for 2B grounding accuracy)
+  - <name>-mmproj-f16.gguf       vision encoder + multimodal projector weights (f16)
+  - export.json                  file sizes, SHA-256 checksums, serving profile
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+
+
+def sha256(p: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def merge(base: str, adapter: str, out: pathlib.Path) -> None:
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+
+    torch.set_num_threads(4)
+    model = AutoModelForImageTextToText.from_pretrained(base, dtype=torch.bfloat16)
+    model = PeftModel.from_pretrained(model, adapter).merge_and_unload()
+    model.save_pretrained(out, safe_serialization=True)
+    proc = AutoProcessor.from_pretrained(base)
+    proc.save_pretrained(out)
+    for extra in ("chat_template.jinja", "generation_config.json", "preprocessor_config.json", "video_preprocessor_config.json"):
+        src = pathlib.Path(base) / extra
+        if src.exists() and not (out / extra).exists():
+            shutil.copy(src, out / extra)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", required=True)
+    ap.add_argument("--adapter", required=True)
+    ap.add_argument("--llama", type=pathlib.Path, required=True, help="llama.cpp checkout with convert_hf_to_gguf.py & build-cpu")
+    ap.add_argument("--out", type=pathlib.Path, required=True)
+    ap.add_argument("--name", default="obuntu-actor")
+    ap.add_argument("--quant", default="Q8_0")
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--keep-merged", action="store_true")
+    ap.add_argument("--keep-f16", action="store_true")
+    a = ap.parse_args(argv)
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    merged = a.out / "merged"
+    f16 = a.out / f"{a.name}-f16.gguf"
+    q = a.out / f"{a.name}-{a.quant}.gguf"
+    mmproj = a.out / f"{a.name}-mmproj-f16.gguf"
+
+    t0 = time.time()
+    env = dict(os.environ, PYTHONPATH=str(a.llama / "gguf-py"), CUDA_VISIBLE_DEVICES="")
+    need_merged = (not q.exists() and not f16.exists()) or not mmproj.exists()
+    if need_merged and not (merged / "config.json").exists():
+        merge(a.base, a.adapter, merged)
+
+    if not q.exists():
+        if not f16.exists():
+            subprocess.run(
+                ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
+                 str(merged), "--outtype", "f16", "--outfile", str(f16)],
+                check=True, env=env,
+            )
+        subprocess.run(
+            ["nice", "-n", "19", str(a.llama / "build-cpu/bin/llama-quantize"),
+             str(f16), str(q), a.quant, str(a.threads)],
+            check=True,
+        )
+
+    if not mmproj.exists():
+        subprocess.run(
+            ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
+             str(merged), "--mmproj", "--outtype", "f16", "--outfile", str(mmproj)],
+            check=True, env=env,
+        )
+
+    if f16.exists() and not a.keep_f16:
+        f16.unlink()
+    if merged.exists() and not a.keep_merged:
+        shutil.rmtree(merged)
+
+    rep = {
+        "name": a.name,
+        "quant": a.quant,
+        "export_seconds": round(time.time() - t0, 1),
+        "gguf": {"file": q.name, "bytes": q.stat().st_size, "mib": round(q.stat().st_size / 2**20, 1), "sha256": sha256(q)},
+        "mmproj": {"file": mmproj.name, "bytes": mmproj.stat().st_size, "mib": round(mmproj.stat().st_size / 2**20, 1), "sha256": sha256(mmproj)},
+        "recommended_llama_server_flags": ["--flash-attn", "on", "--ctx-size", "4096"],
+        "recommended_image_long_edge_px": 1536,
+    }
+    (a.out / "export.json").write_text(json.dumps(rep, indent=1) + "\n")
+    print(json.dumps(rep, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
