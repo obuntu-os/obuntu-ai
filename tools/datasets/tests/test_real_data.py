@@ -227,7 +227,16 @@ class ParaphraseFilterTest(unittest.TestCase):
         self.assertEqual(P.clean('3. "Turn it up, cheers"'), "Turn it up, cheers")
 
 
+def _has_file(p: pathlib.Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
 class MiscTest(unittest.TestCase):
+    @unittest.skipUnless(_has_file(ROOT / "real/eval/british_eval.jsonl"),
+                         "british_eval.jsonl is excluded from git (*.jsonl)")
     def test_british_set(self):
         rows = [json.loads(x) for x in (ROOT / "real/eval/british_eval.jsonl").read_text().splitlines()]
         self.assertGreaterEqual(len(rows), 40)
@@ -248,7 +257,7 @@ class MiscTest(unittest.TestCase):
         self.assertEqual(eval_real.ece([1.0, 1.0], [True, True]), 0.0)
         self.assertAlmostEqual(eval_real.ece([0.9, 0.9], [False, False]), 0.9)
 
-    @unittest.skipUnless((REAL / "train.jsonl").exists(), "mapped real data not on this machine")
+    @unittest.skipUnless(_has_file(REAL / "train.jsonl"), "mapped real data not on this machine")
     def test_mapped_real_act_rows(self):
         for line in (REAL / "train.jsonl").read_text().splitlines():
             r = json.loads(line)

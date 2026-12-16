@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Obuntu actor v0: shared data helpers (prompt formats, Gym-step mapping) and the training-mix builder.
 
-    actor_data.py build --out /home/jordan/obuntu-models/actor-v0/data [--n-gym-repeat 2]
+    actor_data.py build --out ~/obuntu-models/actor-v0/data [--n-gym-repeat 2]
 
 Sources (commercial-use licences only, checked 2026-12-16):
   ServiceNow/GroundCUA  MIT         human-annotated desktop screenshots (87 open-source apps); training apps only,
@@ -27,16 +27,18 @@ import re
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tools/datasets"))
+import obuntu_paths as _paths  # noqa: E402
 
+_paths.add_obuntu_lib()
 from computer.providers.jsonplan import ELEMENTS_SYSTEM, PIXELS_SYSTEM  # noqa: E402
 import grounding_public as gp  # noqa: E402
 from decontam import Decontaminator  # noqa: E402
 
 GROUNDCUA = pathlib.Path("/root/obuntu-models/data/public/GroundCUA")
 OSATLAS_REC = pathlib.Path("/root/obuntu-models/data/grounding/osatlas-linux/records.jsonl")
-GYM = pathlib.Path("/home/jordan/obuntu-models/gym/trajectories")
+GYM = _paths.models_dir() / "gym/trajectories"
 EVAL_SOURCES = [
     "/root/obuntu-models/data/grounding/cap-20261215-223635",     # Obuntu grounding set (EVAL_ONLY)
     GYM / "eval.jsonl",

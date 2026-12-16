@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Evaluate the learned verifier against the rule verifier on the SAME rows of the held-out (EVAL_ONLY) Gym families.
 
-    veval.py --labels /home/jordan/obuntu-models/verifier/labels-eval.jsonl --model /home/jordan/obuntu-models/verifier/verifier-v1.json --out report.json
+    veval.py --labels ~/obuntu-models/verifier/labels-eval.jsonl --model ~/obuntu-models/verifier/verifier-v1.json --out report.json
 
 Thresholds are the ones stored in the model (calibrated on out-of-fold train predictions); nothing here tunes on eval.
 The "equal coverage" line picks the model threshold that answers `yes` as often as the rules do, only to compare precision.
@@ -18,7 +18,10 @@ import time
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 from computer import verifier as V  # noqa: E402
 from computer import verifier_model as M  # noqa: E402
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """LoRA fine-tune of GUI-Owl-1.5-2B into the Obuntu actor v0 (bf16, gradient checkpointing, 8 GB card).
 
-    flock /home/jordan/obuntu-models/gpu.lock env CUDA_VISIBLE_DEVICES=0 \
+    flock ~/obuntu-models/gpu.lock env CUDA_VISIBLE_DEVICES=0 \
       /root/obuntu-models/venv/bin/python tools/training/actor/train_actor.py \
-      --data /home/jordan/obuntu-models/actor-v0/data/train.jsonl --out /home/jordan/obuntu-models/actor-v0/run1
+      --data ~/obuntu-models/actor-v0/data/train.jsonl --out ~/obuntu-models/actor-v0/run1
 
 Rows come from actor_data.py (mode elements / pixels / native). Loss only on the answer tokens. Saves the
 adapter every --save-every optimizer steps and stops cleanly after --max-minutes.

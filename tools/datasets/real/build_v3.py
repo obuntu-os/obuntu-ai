@@ -48,7 +48,10 @@ def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
 
 def heldout_keys(real: pathlib.Path) -> set[str]:
     out: set[str] = set()
-    for p in list((real / "eval").glob("*.jsonl")) + [BRITISH]:
+    files = list((real / "eval").glob("*.jsonl"))
+    if BRITISH.is_file():
+        files.append(BRITISH)
+    for p in files:
         for r in read_jsonl(p):
             out.update(keys(r["text"]))
     return out
@@ -60,7 +63,8 @@ def build(gen: pathlib.Path, real: pathlib.Path, para: pathlib.Path | None, out:
     decontam.guard_paths([gen / "actions/utterances.jsonl", gen / "router/router.jsonl", real / "train.jsonl",
                           real / "dev.jsonl"] + ([para] if para else []))
     held = heldout_keys(real)
-    dc = decontam.Decontaminator([real / "eval", BRITISH])   # exact normalised text, as decontam.py check does
+    eval_sources = [real / "eval"] + ([BRITISH] if BRITISH.is_file() else [])
+    dc = decontam.Decontaminator(eval_sources)   # exact normalised text, as decontam.py check does
     stats: dict[str, Any] = {"removed_template_heldout": 0}
 
     def leaks(text: str) -> bool:

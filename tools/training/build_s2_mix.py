@@ -63,7 +63,10 @@ import sys
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 from computer import planner as PL  # noqa: E402
 
 SOURCES = {

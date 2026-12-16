@@ -37,7 +37,11 @@ import sys
 from typing import Any, Callable
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 from computer import planner as PL  # noqa: E402  (the real prompt and schema: data and runtime never drift)
 
 NAMES = ["Sam", "Alex", "Priya", "Tom", "Maria", "Chen", "Fatima", "Jake", "Olivia", "Ben", "Aisha", "Lucas",
@@ -413,8 +417,9 @@ def make_goal(rng: random.Random) -> tuple[str, list[dict], str]:
 
 
 def to_row(goal: str, steps: list[dict]) -> dict[str, Any]:
+    user_msg = PL.user_message(goal) if hasattr(PL, "user_message") else f"Goal: {goal}"
     return {"messages": [{"role": "system", "content": PL.SYSTEM_PROMPT},
-                         {"role": "user", "content": PL.user_message(goal)},
+                         {"role": "user", "content": user_msg},
                          {"role": "assistant", "content": json.dumps({"steps": steps}, ensure_ascii=False)}],
             "goal": goal}
 

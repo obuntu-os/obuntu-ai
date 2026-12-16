@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train the Obuntu verifier heads (goal_done, step_worked) on TRAIN labels only; export one JSON file.
 
-    vtrain.py --labels /home/jordan/obuntu-models/verifier/labels-train.jsonl --out /home/jordan/obuntu-models/verifier/verifier-v1.json
+    vtrain.py --labels ~/obuntu-models/verifier/labels-train.jsonl --out ~/obuntu-models/verifier/verifier-v1.json
 
 Model: logistic regression or a one-hidden-layer MLP (16 units) on `verifier_model.featurize` features, picked per head
 by family-grouped 5-fold cross-validation on train. Calibration (Platt) and the decision threshold come from the
@@ -20,7 +20,10 @@ import numpy as np
 import torch
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 from computer import verifier_model as M  # noqa: E402
 
 TARGET = {"goal_done": 0.99, "step_worked": 0.95}

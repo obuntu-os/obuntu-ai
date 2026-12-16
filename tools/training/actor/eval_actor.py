@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Score the base model and the actor v0 adapter, same items, same prompts.
 
-    flock /home/jordan/obuntu-models/gpu.lock env CUDA_VISIBLE_DEVICES=0 \
+    flock ~/obuntu-models/gpu.lock env CUDA_VISIBLE_DEVICES=0 \
       /root/obuntu-models/venv/bin/python tools/training/actor/eval_actor.py --suite SUITE [--adapter DIR] --out FILE
 
 Suites
@@ -175,7 +175,7 @@ def main(argv=None) -> int:
                     choices=["obuntu-native", "obuntu-actor", "public-native", "public-elements", "gym-steps"])
     ap.add_argument("--adapter")
     ap.add_argument("--limit", type=int, default=300)
-    ap.add_argument("--data", type=pathlib.Path, default=pathlib.Path("/home/jordan/obuntu-models/actor-v0/data"))
+    ap.add_argument("--data", type=pathlib.Path, default=AD._paths.models_dir() / "actor-v0/data")
     ap.add_argument("--out", required=True, help="directory; one <suite>.json per suite")
     a = ap.parse_args(argv)
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
