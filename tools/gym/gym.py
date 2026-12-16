@@ -218,8 +218,12 @@ class VmBackend:
             self.agent = self.start_agent_link()
         V.ssh(self.vm_dir, self.clone, ["rm", "-rf", "gym"])
         V.push(self.vm_dir, self.clone, [str(HERE)], "gym")
-        V.push(self.vm_dir, self.clone, [str(_paths.vm_tools_dir() / "guest/obuntu_capture.py"),
-                                        str(REPO / "tools/datasets/gen_ui_grounding.py")], "gym/guest/")
+        guest_files = [str(_paths.vm_tools_dir() / "guest/obuntu_capture.py"),
+                       str(REPO / "tools/datasets/gen_ui_grounding.py")]
+        vm_guard = _paths.vm_tools_dir() / "guest/vm_guard.py"
+        if vm_guard.is_file():
+            guest_files.append(str(vm_guard))
+        V.push(self.vm_dir, self.clone, guest_files, "gym/guest/")
         r = V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "gym/guest/gym_guest.py",
                                            "mockweb-start"], check=False, timeout=60)
         if r.returncode != 0:
