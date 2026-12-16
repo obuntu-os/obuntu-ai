@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     global CUDA_LIB
     CUDA_LIB = a.cuda_lib
     a.out.mkdir(parents=True, exist_ok=True)
-    rep: dict = {"base": a.base, "adapter": a.adapter, "quant": a.quant}
+    rep: dict = {"name": a.name, "base": pathlib.Path(a.base).name, "quant": a.quant}
     merged = a.out / "merged"
     bf16 = a.out / f"{a.name}-bf16.gguf"
     q = a.out / f"{a.name}-{a.quant}.gguf"
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run(["nice", "-n", "19", str(a.llama / "build-cpu/bin/llama-quantize"), str(bf16), str(q), a.quant,
                         str(a.threads)], check=True)
     rep["export_seconds"] = round(time.time() - t0, 1)
-    rep["gguf"] = {"path": str(q), "bytes": q.stat().st_size, "mib": round(q.stat().st_size / 2**20, 1), "sha256": sha256(q)}
+    rep["gguf"] = {"file": q.name, "bytes": q.stat().st_size, "mib": round(q.stat().st_size / 2**20, 1), "sha256": sha256(q)}
     if bf16.exists():
         rep["bf16_mib"] = round(bf16.stat().st_size / 2**20, 1)
         if not a.keep_bf16:
