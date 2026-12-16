@@ -1,0 +1,56 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "terminal-filter-errors",
+ "family": "terminal-log-filter",
+ "goal": [
+  "Filter all ERROR lines from Documents/service.log and save them to Documents/errors.txt",
+  "Pull out only the ERROR lines in Documents/service.log into Documents/errors.txt",
+  "Copy just the ERROR entries from Documents/service.log into a new file called errors.txt in Documents"
+ ],
+ "setup": [
+  "rm -f \"$HOME/Documents/service.log\" \"$HOME/Documents/errors.txt\"",
+  "mkdir -p \"$HOME/Documents\"",
+  "printf 'INFO 08:00 boot ok NOISE-11\\nERROR 08:05 disk full ERR-402\\nINFO 08:09 ping ok NOISE-12\\nERROR 08:12 timeout ERR-509\\n' > \"$HOME/Documents/service.log\""
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {
+    "type": "file_contains",
+    "path": "~/Documents/errors.txt",
+    "regex": "ERR-402"
+   },
+   {
+    "type": "file_contains",
+    "path": "~/Documents/errors.txt",
+    "regex": "ERR-509"
+   },
+   {
+    "type": "not",
+    "check": {
+     "type": "file_contains",
+     "path": "~/Documents/errors.txt",
+     "regex": "NOISE-11"
+    }
+   },
+   {
+    "type": "file_exists",
+    "path": "~/Documents/service.log",
+    "guard": true
+   }
+  ]
+ },
+ "teardown": [
+  "rm -f \"$HOME/Documents/service.log\" \"$HOME/Documents/errors.txt\""
+ ],
+ "tags": [
+  "apps",
+  "files"
+ ],
+ "difficulty": 2,
+ "split": "train",
+ "max_steps": 25,
+ "oracle": [
+  "grep '^ERROR ' \"$HOME/Documents/service.log\" > \"$HOME/Documents/errors.txt\""
+ ]
+}

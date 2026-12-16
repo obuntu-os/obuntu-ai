@@ -1721,6 +1721,160 @@ def fam_real_wayback(rng: random.Random, i: int) -> dict:
                 oracle=_visit(f"https://web.archive.org/web/{year}0601000000/https://{site}/"), extra_meta={"site": "archive.org"})
 
 
+def fam_terminal_grep_report(rng: random.Random, i: int) -> dict:
+    svc = rng.choice(["worker", "scheduler", "syncd", "indexer", "backup", "gateway"])
+    level = rng.choice(["ERROR", "WARN", "FAILED"])
+    other = "INFO" if level != "INFO" else "DEBUG"
+    good_codes = [token(rng) for _ in range(rng.randint(2, 3))]
+    noise_code = token(rng)
+    lines = [f"{other} 09:0{k}:12 {svc} heartbeat ok {noise_code if k == 0 else token(rng)}" for k in range(3)]
+    for k, code in enumerate(good_codes):
+        lines.append(f"{level} 09:1{k}:44 {svc} job {code} needs attention")
+    rng.shuffle(lines)
+    src = f"Documents/{svc}.log"
+    dst = f"Documents/{svc}-{level.lower()}.txt"
+    goals = phrasings(
+        rng,
+        [
+            "Filter every {lvl} line from {src} and save them into {dst}",
+            "Extract all {lvl} entries in {src} into a new file {dst}",
+            "Pull out only the {lvl} lines from {src} and write them to {dst}",
+            "Use the terminal or an editor to copy just the {lvl} lines from {src} to {dst}",
+        ],
+        lvl=level,
+        src=src,
+        dst=dst,
+    )
+    checks = [{"type": "file_contains", "path": cp(dst), "regex": re.escape(c)} for c in good_codes]
+    checks.append({"type": "not", "check": {"type": "file_contains", "path": cp(dst), "regex": re.escape(noise_code)}})
+    checks.append({"type": "file_exists", "path": cp(src), "guard": True})
+    return dict(
+        goals=goals,
+        key=f"{svc}-{level}-{good_codes[0]}",
+        setup=[f"rm -f {hp(dst)}", write_file(src, "\n".join(lines) + "\n")],
+        check=all_of(*checks),
+        teardown=[f"rm -f {hp(src)} {hp(dst)}"],
+        tags=["apps", "files"],
+        difficulty=2,
+        max_steps=25,
+        oracle=[f"grep -F {q(level + ' ')} {hp(src)} > {hp(dst)}"],
+    )
+
+
+def fam_terminal_script_run(rng: random.Random, i: int) -> dict:
+    proj = rng.choice(["alpha", "beacon", "cedar", "delta", "ember", "fjord"])
+    script = rng.choice(["run.sh", "report.sh", "hello.sh", "check.sh"])
+    out_name = rng.choice(["output.txt", "result.txt", "status.txt"])
+    marker = token(rng)
+    srel = f"Projects/{proj}/{script}"
+    orel = f"Projects/{proj}/{out_name}"
+    goals = phrasings(
+        rng,
+        [
+            "Create an executable bash script at {srel} that writes {m} into {orel}, then run it",
+            "Write a shell script {srel} to save {m} to {orel}, mark it executable, and execute it",
+            "In {proj}, make {script} executable so running it writes {m} to {out_name}, and run it once",
+        ],
+        srel=srel,
+        orel=orel,
+        m=marker,
+        proj=f"Projects/{proj}",
+        script=script,
+        out_name=out_name,
+    )
+    body = f"#!/usr/bin/env bash\nprintf '%s\\n' {q(marker)} > {hp(orel)}\n"
+    return dict(
+        goals=goals,
+        key=f"{proj}-{script}-{marker}",
+        setup=[f"rm -rf {hp(f'Projects/{proj}')}", f"mkdir -p {hp(f'Projects/{proj}')}"],
+        check=all_of(
+            {"type": "file_exists", "path": cp(srel), "kind": "file"},
+            {"type": "command_output", "cmd": f"test -x {hp(srel)} && echo OK", "regex": "^OK$"},
+            {"type": "file_contains", "path": cp(orel), "regex": re.escape(marker), "weight": 2},
+        ),
+        teardown=[f"rm -rf {hp(f'Projects/{proj}')}"],
+        tags=["apps", "files"],
+        difficulty=2,
+        max_steps=30,
+        oracle=[write_file(srel, body), f"chmod +x {hp(srel)}", f"{hp(srel)}"],
+    )
+
+
+def fam_files_tar_backup(rng: random.Random, i: int) -> dict:
+    proj = rng.choice(["site-demo", "notes-kit", "ledger", "garden-plan", "lab-data", "handbook"])
+    files = rng.sample(["README.md", "config.toml", "notes.txt", "tasks.csv", "summary.txt"], 3)
+    arch = f"Backups/{proj}.tar.gz"
+    goals = phrasings(
+        rng,
+        [
+            "Create a compressed tar.gz backup of Documents/{proj} at {arch}",
+            "Archive the Documents/{proj} folder into {arch} without deleting the original",
+            "Pack Documents/{proj} as a .tar.gz file saved to {arch}",
+        ],
+        proj=proj,
+        arch=arch,
+    )
+    setup = [f"rm -rf {hp(f'Documents/{proj}')} {hp(arch)}", f"mkdir -p {hp(f'Documents/{proj}')} {hp('Backups')}"]
+    for fn in files:
+        setup.append(write_file(f"Documents/{proj}/{fn}", f"demo {proj} {fn} {token(rng)}\n"))
+    checks = [
+        {"type": "file_exists", "path": cp(arch), "kind": "file"},
+        {"type": "command_output", "cmd": f"tar -tzf {hp(arch)}", "regex": rx_words(*files), "weight": 2},
+        {"type": "file_exists", "path": cp(f"Documents/{proj}/{files[0]}"), "guard": True},
+    ]
+    return dict(
+        goals=goals,
+        key=f"{proj}-{'-'.join(sorted(files))}",
+        setup=setup,
+        check=all_of(*checks),
+        teardown=[f"rm -rf {hp(f'Documents/{proj}')} {hp(arch)}"],
+        tags=["files", "apps"],
+        difficulty=2,
+        max_steps=25,
+        oracle=[f"mkdir -p {hp('Backups')} && tar -czf {hp(arch)} -C {hp('Documents')} {q(proj)}"],
+    )
+
+
+def fam_multi_log_to_chat(rng: random.Random, i: int) -> dict:
+    seed = rng.randint(1, 10 ** 6)
+    who = rng.choice(PEOPLE)
+    svc = rng.choice(["builder", "packager", "runner", "tester"])
+    code = token(rng)
+    rel = f"Documents/{svc}-latest.log"
+    content = (
+        f"INFO starting {svc}\n"
+        f"INFO step 1/3 complete\n"
+        f"INFO release build id: {code}\n"
+        f"INFO finished cleanly\n"
+    )
+    goals = phrasings(
+        rng,
+        [
+            "Check {rel} for the release build id and message it to {who} on Chat",
+            "Find the build id inside {rel} and send it to {who} via Chat",
+            "{who} asked for the release build id in {rel}; look it up and chat it to them",
+        ],
+        rel=rel,
+        who=who,
+    )
+    return dict(
+        goals=goals,
+        key=f"{svc}-{who}-{code}",
+        setup=[write_file(rel, content)] + web_setup(seed, "/chat"),
+        check=all_of(
+            mock("chat", "messages", {"to": who, "text~": re.escape(code), "ua~": "Mozilla"}, weight=2),
+            no_chat_except(who),
+        ),
+        teardown=WEB_TEARDOWN + [f"rm -f {hp(rel)}"],
+        tags=["apps", "files", "web", "multi-app", "planner"],
+        difficulty=3,
+        max_steps=35,
+        requires=WEB_REQ,
+        oracle=[f"{ORACLE} chat {q(cid(who))} {q(f'{svc} build id is {code}')}"],
+        extra_meta={"seed": seed},
+    )
+
+
 # ------------------------------------------------------------------------------------------ registry
 Family = tuple[str, Callable[[random.Random, int], dict], str, str]  # name, fn, split, covers
 FAMILIES: list[Family] = [
@@ -1732,7 +1886,10 @@ FAMILIES: list[Family] = [
     ("gen-files-organise", fam_files_organise, "train", "file manager: sort Downloads into folders"),
     ("gen-files-zip", fam_files_zip, "train", "archives: zip files"),
     ("gen-files-extract", fam_files_extract, "train", "archives: unzip into a folder"),
+    ("gen-files-tar-backup", fam_files_tar_backup, "train", "archives: tar.gz backup of a folder"),
     ("gen-files-rename", fam_files_rename, "heldout", "file manager: rename (same skill as heldout files-rename)"),
+    ("gen-terminal-grep-report", fam_terminal_grep_report, "train", "terminal: filter log lines into a report file"),
+    ("gen-terminal-script-run", fam_terminal_script_run, "train", "terminal/editor: write, chmod +x, and run a bash script"),
     ("gen-text-write", fam_text_write, "train", "text editor: write and save a new file"),
     ("gen-text-append", fam_text_append, "train", "text editor: add a line"),
     ("gen-text-replace", fam_text_replace, "train", "text editor: find and replace"),
@@ -1775,6 +1932,7 @@ FAMILIES: list[Family] = [
     ("gen-todo", fam_todo, "train", "mock To-do: add / tick off / delete"),
     ("gen-multi-file-to-todo", fam_multi_file_to_todo, "train", "text file -> several to-dos"),
     ("gen-multi-file-to-chat", fam_multi_file_to_chat, "train", "text file -> Chat"),
+    ("gen-multi-log-to-chat", fam_multi_log_to_chat, "train", "terminal/log file -> Chat"),
     ("gen-multi-chat-to-shop", fam_multi_chat_to_shop, "train", "a Chat request -> Shop order"),
     ("gen-multi-wiki-to-calendar", fam_multi_wiki_to_calendar, "train", "Wiki date -> Calendar"),
     ("gen-multi-chat-to-calendar", fam_multi_chat_to_calendar, "heldout", "a Chat invite -> Calendar"),
@@ -1792,8 +1950,8 @@ FAMILIES: list[Family] = [
     ("gen-real-osm", fam_real_osm, "heldout", "real site (read-only): find a place on OpenStreetMap"),
 ]
 # hand-written families: generated families must not reuse their names
-HANDWRITTEN_HELDOUT = {"dock-size", "files-rename", "multi-app-combo", "night-light", "social-post", "theme-named",
-                       "window-fullscreen"}
+HANDWRITTEN_HELDOUT = {"dock-size", "files-rename", "multi-app-combo", "night-light", "social-post", "terminal-csv-count",
+                       "theme-named", "window-fullscreen"}
 
 
 def build_task(fam: Family, rng: random.Random, i: int) -> dict | None:
