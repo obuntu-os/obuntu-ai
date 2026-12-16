@@ -417,8 +417,9 @@ def make_goal(rng: random.Random) -> tuple[str, list[dict], str]:
 
 
 def to_row(goal: str, steps: list[dict]) -> dict[str, Any]:
+    user_msg = PL.user_message(goal) if hasattr(PL, "user_message") else f"Goal: {goal}"
     return {"messages": [{"role": "system", "content": PL.SYSTEM_PROMPT},
-                         {"role": "user", "content": PL.user_message(goal)},
+                         {"role": "user", "content": user_msg},
                          {"role": "assistant", "content": json.dumps({"steps": steps}, ensure_ascii=False)}],
             "goal": goal}
 

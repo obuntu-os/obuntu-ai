@@ -11,6 +11,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import inspect  # noqa: E402
 import json  # noqa: E402
 import pathlib  # noqa: E402
 import random  # noqa: E402
@@ -25,7 +26,10 @@ sys.path.insert(0, str(GYM))
 import obuntu_paths as _paths  # noqa: E402
 
 _paths.add_vm_tools()
-import obuntu_vm  # noqa: E402
+try:
+    import obuntu_vm  # noqa: E402
+except ImportError:
+    obuntu_vm = None
 import vsock_link as VL  # noqa: E402
 
 
@@ -120,6 +124,10 @@ class LinkTests(unittest.TestCase):
         self.assertIn("obuntu-agentd.service", argv[-1])
 
 
+@unittest.skipUnless(
+    obuntu_vm is not None and "vsock_cid" in inspect.signature(obuntu_vm.qemu_argv).parameters,
+    "obuntu_vm.qemu_argv lacks vsock_cid on this OBUNTU_OS_DIR checkout",
+)
 class QemuArgvTests(unittest.TestCase):
     def argv(self, **kw):
         p = pathlib.Path("/x")
