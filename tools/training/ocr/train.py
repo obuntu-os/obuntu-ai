@@ -157,6 +157,10 @@ def cmd_train(a):
     synval = [(*sv.sample(), "") for _ in range(2000)]
     print(json.dumps({"real": len(real), "val": len(val), "labels": len(labels), "vocab": len(vocab)}), flush=True)
     model = CRNN().to(dev)
+    if a.init:
+        ck = torch.load(a.init, map_location=dev)
+        model.load_state_dict(ck["model"])
+        print(json.dumps({"init_from": a.init, "prev_step": ck.get("step"), "prev_eval": ck.get("eval")}), flush=True)
     print("params", sum(p.numel() for p in model.parameters()), flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-2)
     ctc = torch.nn.CTCLoss(blank=0, zero_infinity=True)
@@ -216,6 +220,7 @@ if __name__ == "__main__":
     t.add_argument("--minutes", type=float, default=25); t.add_argument("--bs", type=int, default=256)
     t.add_argument("--lr", type=float, default=2e-3); t.add_argument("--p-real", type=float, default=0.55)
     t.add_argument("--device", default="cuda"); t.add_argument("--workers", type=int, default=16); t.add_argument("--eval-every", type=int, default=1000)
+    t.add_argument("--init", default="", help="optional checkpoint (best.pt) to continue fine-tuning from")
     e = sub.add_parser("export")
     e.add_argument("--ckpt", required=True); e.add_argument("--out", required=True)
     a = ap.parse_args()
