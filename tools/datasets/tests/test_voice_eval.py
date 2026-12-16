@@ -11,8 +11,11 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools/datasets"))
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 import gen_voice_eval as G  # noqa: E402
 from ai import cascade  # noqa: E402
 

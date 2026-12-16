@@ -50,7 +50,11 @@ from typing import Any, Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-LIB = REPO / "overlay/usr/local/lib/obuntu"
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+LIB = _paths.obuntu_lib_dir()
 FORMAT = "obuntu-eval/1"
 KINDS = ("intent", "router", "pilot_step", "grounding")
 LOCAL_POLICY = {"ai": {"mode": "local", "allow_cloud_providers": False, "allow_subscriptions": False,

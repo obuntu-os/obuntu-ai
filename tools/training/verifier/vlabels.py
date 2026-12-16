@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Obuntu verifier labels (`obuntu-verifier/1`) from Gym trajectories: no LLM, no benchmark data.
 
-    vlabels.py build --split train --out /home/jordan/obuntu-models/verifier/labels-train.jsonl
-    vlabels.py build --split eval  --out /home/jordan/obuntu-models/verifier/labels-eval.jsonl   # EVAL ONLY, never trained on
+    vlabels.py build --split train --out ~/obuntu-models/verifier/labels-train.jsonl
+    vlabels.py build --split eval  --out ~/obuntu-models/verifier/labels-eval.jsonl   # EVAL ONLY, never trained on
 
 Two heads (one row = one decision):
   goal_done    (goal, first view of the task, current view)  yes = final view of a checker-passed episode;
@@ -25,11 +25,14 @@ import random
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 from computer import verifier as V  # noqa: E402
 from computer import verifier_model as M  # noqa: E402
 
-TRAJ = pathlib.Path("/home/jordan/obuntu-models/gym/trajectories")
+TRAJ = _paths.models_dir() / "gym/trajectories"
 
 
 def flat(view):

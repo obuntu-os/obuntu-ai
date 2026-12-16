@@ -20,8 +20,11 @@ import unittest  # noqa: E402
 from unittest import mock  # noqa: E402
 
 GYM = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(GYM.parent))
 sys.path.insert(0, str(GYM))
-sys.path.insert(0, str(GYM.parent / "vm"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_vm_tools()
 import obuntu_vm  # noqa: E402
 import vsock_link as VL  # noqa: E402
 
@@ -197,7 +200,7 @@ class AgentdVsockGuardTests(unittest.TestCase):
     """The guest side refuses vsock on bare metal and answers only the host CID (fakes, no socket)."""
 
     def test_guards(self):
-        lib = GYM.parents[1] / "overlay/usr/local/lib/obuntu"
+        lib = _paths.obuntu_lib_dir()
         sys.path.insert(0, str(lib))
         try:
             from computer import agentd

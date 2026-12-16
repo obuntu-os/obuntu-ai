@@ -49,11 +49,13 @@ def load_sets(data: pathlib.Path, acts: dict[str, dict]) -> dict[str, list[dict]
     for name in ("slurp_test", "massive_heldout", "hwu64_test", "clinc_test"):
         sets[name] = [{"text": r["text"], "route": r["route"], "job": r.get("job", "none"), "argv": r.get("argv"),
                        "src": r.get("src_intent")} for r in read_jsonl(data / "real/eval" / f"{name}.jsonl")]
-    brit = []
-    for r in read_jsonl(HERE / "eval/british_eval.jsonl"):
-        argv = gen_actions.resolve_argv(acts[r["action"]], r["slots"]) if r["route"] == "act" else None
-        brit.append({"text": r["text"], "route": r["route"], "job": r.get("job", "none"), "argv": argv, "src": "british"})
-    sets["british_hand"] = brit
+    brit_path = HERE / "eval/british_eval.jsonl"
+    if brit_path.is_file():
+        brit = []
+        for r in read_jsonl(brit_path):
+            argv = gen_actions.resolve_argv(acts[r["action"]], r["slots"]) if r["route"] == "act" else None
+            brit.append({"text": r["text"], "route": r["route"], "job": r.get("job", "none"), "argv": argv, "src": "british"})
+        sets["british_hand"] = brit
     import train_s1 as T  # noqa: PLC0415  (torch import only needed here)
     ex, _, _ = T.load_examples(data)
     sets["template_test"] = [{"text": r["text"], "route": r["route"], "job": r["job"], "argv": r["argv"], "src": "template"}

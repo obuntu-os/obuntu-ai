@@ -228,6 +228,8 @@ class ParaphraseFilterTest(unittest.TestCase):
 
 
 class MiscTest(unittest.TestCase):
+    @unittest.skipUnless((ROOT / "real/eval/british_eval.jsonl").is_file(),
+                         "british_eval.jsonl is excluded from git (*.jsonl)")
     def test_british_set(self):
         rows = [json.loads(x) for x in (ROOT / "real/eval/british_eval.jsonl").read_text().splitlines()]
         self.assertGreaterEqual(len(rows), 40)

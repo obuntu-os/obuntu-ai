@@ -20,7 +20,10 @@ import sys
 import time
 import wave
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 
 COMPLETE = ["Turn the volume up a little.", "Open Firefox.", "What is the weather like tomorrow?", "Please lock the screen now.",
             "Switch to dark mode.", "Take a screenshot of this window.", "Play the next song.", "Can you dim the brightness a bit?",

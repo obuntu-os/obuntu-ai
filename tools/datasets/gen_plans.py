@@ -37,7 +37,11 @@ import sys
 from typing import Any, Callable
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "overlay/usr/local/lib/obuntu"))
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 from computer import planner as PL  # noqa: E402  (the real prompt and schema: data and runtime never drift)
 
 NAMES = ["Sam", "Alex", "Priya", "Tom", "Maria", "Chen", "Fatima", "Jake", "Olivia", "Ben", "Aisha", "Lucas",

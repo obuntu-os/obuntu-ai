@@ -24,8 +24,10 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LIB = ROOT / "overlay/usr/local/lib/obuntu"
-sys.path.insert(0, str(LIB))
+sys.path.insert(0, str(ROOT / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+LIB = _paths.add_obuntu_lib()
 
 PHRASES = ["turn the volume up", "set the brightness to 40", "open firefox", "mute the sound", "switch to dark mode",
            "search for cheap flights to rome", "open the settings", "turn wifi off"]
@@ -152,7 +154,7 @@ def bench_perception(runs: int) -> dict:
     proc = None
     if not agentd_client.available(refresh=True):
         tmp = tempfile.mkdtemp(prefix="agentd-bench-")
-        proc = subprocess.Popen([sys.executable, str(ROOT / "overlay/usr/local/bin/obuntu-agentd")],
+        proc = subprocess.Popen([sys.executable, str(_paths.overlay_dir() / "usr/local/bin/obuntu-agentd")],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=tmp)
         pid = proc.pid
         try:

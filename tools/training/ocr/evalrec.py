@@ -84,7 +84,12 @@ class ObuntuRec:
     def __init__(self, model: str):
         import importlib.util
         import pathlib
-        src = pathlib.Path(__file__).resolve().parents[3] / "overlay/usr/local/lib/obuntu/computer/screen_ocr.py"
+        import sys
+        tools_dir = str(pathlib.Path(__file__).resolve().parents[2])
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import obuntu_paths as _paths
+        src = _paths.obuntu_lib_dir() / "computer/screen_ocr.py"
         spec = importlib.util.spec_from_file_location("screen_ocr_rt", src)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
