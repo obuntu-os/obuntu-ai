@@ -23,12 +23,16 @@ import sys
 from typing import Any
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-OVERLAY = REPO / "overlay"
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+OVERLAY = _paths.overlay_dir()
 MENU_JSON = OVERLAY / "usr/share/obuntu/menu/obuntu-menu.json"
 BINDINGS = OVERLAY / "usr/share/obuntu/hypr/bindings.conf"
 BIN_DIR = OVERLAY / "usr/local/bin"
 THEMES_DIR = OVERLAY / "usr/share/obuntu/themes"
-LIB_DIR = OVERLAY / "usr/local/lib/obuntu"
+LIB_DIR = _paths.obuntu_lib_dir()
 
 SCHEMA_VERSION = 1
 

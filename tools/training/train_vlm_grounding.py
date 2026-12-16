@@ -77,7 +77,9 @@ def main(argv=None) -> int:
     if os.environ.get("CUDA_VISIBLE_DEVICES") != "0" or "NVIDIA" not in torch.cuda.get_device_name(0).upper():
         sys.exit("CUDA only on the NVIDIA card: set CUDA_VISIBLE_DEVICES=0")
     # the exact system prompt Pilot's LocalVisionPilot sends, so training and runtime match
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "overlay/usr/local/lib/obuntu"))
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    import obuntu_paths as _paths
+    _paths.add_obuntu_lib()
     from computer.providers.jsonplan import PIXELS_SYSTEM
     q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16) if a.qlora else None
     proc = AutoProcessor.from_pretrained(a.base)

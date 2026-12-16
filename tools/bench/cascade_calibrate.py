@@ -24,7 +24,10 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "overlay/usr/local/lib/obuntu"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import obuntu_paths as _paths  # noqa: E402
+
+_paths.add_obuntu_lib()
 import s1_compare as C  # noqa: E402
 from ai import cascade  # noqa: E402
 from voice import followup  # noqa: E402

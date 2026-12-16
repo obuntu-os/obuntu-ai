@@ -44,6 +44,9 @@ import pyarrow.parquet as pq
 from tokenizers import Tokenizer, decoders, models, normalizers, pre_tokenizers, processors, trainers
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
+import obuntu_paths as _paths  # noqa: E402
 FINEWEB_REV = "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9"
 SPECIALS = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"]   # ids 0..4
 VOCAB = 16384
@@ -124,9 +127,10 @@ def domain_text(data: pathlib.Path, s2: pathlib.Path) -> tuple[list[str], dict[s
     for p in sorted([REPO / "README.md", *(REPO / "docs").rglob("*.md")]):
         if p.name != "obuntu-enc.md":
             out["docs"].extend(md_lines(p))
-    for p in sorted((REPO / "overlay").rglob("*.py")):
+    overlay = _paths.overlay_dir()
+    for p in sorted(overlay.rglob("*.py")):
         out["overlay"].extend(" ".join(s.split()) for s in py_strings(p))
-    for p in sorted((REPO / "overlay").rglob("*.desktop")):
+    for p in sorted(overlay.rglob("*.desktop")):
         for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
             if re.match(r"(Name|GenericName|Comment|Keywords)=", ln):
                 out["overlay"].append(ln.split("=", 1)[1].replace(";", " ").strip())

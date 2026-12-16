@@ -50,7 +50,10 @@ from typing import Any, Callable, Iterable
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(HERE))
+import obuntu_paths as _paths  # noqa: E402
 import checkers as K  # noqa: E402
 import recorder as REC  # noqa: E402
 
@@ -186,7 +189,7 @@ class VmBackend:
     def __init__(self, vm_dir: pathlib.Path, *, cpus: int = 4, mem_mb: int = 8192, sync: bool = True,
                  keep: bool = False, host_model_port: int = 0, guest_model_port: int = 8080,
                  vsock: bool = False, vsock_port: int = 0) -> None:
-        sys.path.insert(0, str(REPO / "tools" / "vm"))
+        _paths.add_vm_tools()
         import obuntu_vm  # noqa: E402
         self.V = obuntu_vm
         self.vm_dir = vm_dir
@@ -215,7 +218,7 @@ class VmBackend:
             self.agent = self.start_agent_link()
         V.ssh(self.vm_dir, self.clone, ["rm", "-rf", "gym"])
         V.push(self.vm_dir, self.clone, [str(HERE)], "gym")
-        V.push(self.vm_dir, self.clone, [str(REPO / "tools/vm/guest/obuntu_capture.py"),
+        V.push(self.vm_dir, self.clone, [str(_paths.vm_tools_dir() / "guest/obuntu_capture.py"),
                                         str(REPO / "tools/datasets/gen_ui_grounding.py")], "gym/guest/")
         r = V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "gym/guest/gym_guest.py",
                                            "mockweb-start"], check=False, timeout=60)

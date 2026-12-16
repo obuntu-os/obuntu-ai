@@ -13,6 +13,14 @@ This repository contains **code and documentation only** — never training data
 - `docs/models/` — architecture, cascade policy, and evaluation notes.
 - `scripts/build-model-deb.sh` — builds `obuntu-model-*.deb` packages for the `obuntu.dev` APT repository.
 
+## Running tests
+
+Tools that read Obuntu's OS overlay or VM helper (`overlay/`, `tools/vm/`) look for a sibling `../obuntu` checkout or the `OBUNTU_OS_DIR` environment variable:
+
+```bash
+OBUNTU_OS_DIR=/path/to/obuntu python3 tools/datasets/tests/test_generators.py
+```
+
 ## Privacy rule
 
 Training pipelines must never include personal messages (such as Teams, email, or chat) or real desktop captures. Any opt-in local data capture is restricted strictly to Obuntu's own UI panels and stays local.

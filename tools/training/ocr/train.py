@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train Obuntu's text recogniser (CRNN+CTC) on teacher-checked real crops + synthetic UI text; export ONNX.
 
-    flock /home/jordan/obuntu-models/gpu.lock train.py train --real DIR --val DIR [--val-synth] --out DIR --minutes 25
+    flock ~/obuntu-models/gpu.lock train.py train --real DIR --val DIR [--val-synth] --out DIR --minutes 25
     train.py export --ckpt best.pt --out obuntu-ocr-rec-v1.onnx
 """
 from __future__ import annotations

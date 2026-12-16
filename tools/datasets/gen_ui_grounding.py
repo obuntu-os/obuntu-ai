@@ -61,9 +61,14 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-QS_DIR = REPO / "overlay/usr/share/obuntu/quickshell"
-MENU_JSON = REPO / "overlay/usr/share/obuntu/menu/obuntu-menu.json"
-THEMES_DIR = REPO / "overlay/usr/share/obuntu/themes"
+if str(REPO / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO / "tools"))
+import obuntu_paths as _paths  # noqa: E402
+
+OVERLAY = _paths.overlay_dir()
+QS_DIR = OVERLAY / "usr/share/obuntu/quickshell"
+MENU_JSON = OVERLAY / "usr/share/obuntu/menu/obuntu-menu.json"
+THEMES_DIR = OVERLAY / "usr/share/obuntu/themes"
 SWAY_PKGS = ("sway", "libwlroots-0.19", "libliftoff0", "libxcb-ewmh2")
 
 # Mount points inside the sandbox (under its own tmpfs /tmp, so the RO host root is never written)
