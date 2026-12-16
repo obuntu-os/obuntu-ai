@@ -21,6 +21,7 @@ data/
 runs/
 captures/
 models/
+!docs/models/
 build/
 __pycache__/
 *.pyc
