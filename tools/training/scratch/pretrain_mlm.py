@@ -50,7 +50,8 @@ def pick_device(want: str) -> torch.device:   # copied from train_s1.py: NVIDIA 
     if not torch.cuda.is_available():
         raise SystemExit("CUDA not available; use --device cpu")
     name = torch.cuda.get_device_name(0)
-    if "NVIDIA" not in name.upper() and "RTX" not in name.upper():
+    upper = name.upper()
+    if not any(tag in upper for tag in ("NVIDIA", "RTX", "TESLA", "QUADRO", "GEFORCE", "A100", "H100", "L4", "T4", "P100", "V100")):
         raise SystemExit(f"refusing non-NVIDIA device {name!r}")
     return torch.device("cuda:0")
 
@@ -200,8 +201,12 @@ def main(argv=None) -> int:
         data.rng = np.random.default_rng(a.seed + step)
         print(json.dumps({"event": "resumed", "step": step}), flush=True)
     fwd = torch.compile(model) if a.compile else model
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
     print(json.dumps({"event": "start", "params": n_params(model), "encoder_params": n_params(model.enc),
-                      "config": cfg.to_dict(), "steps": a.steps, "device": str(device)}), flush=True)
+                      "config": cfg.to_dict(), "steps": a.steps, "device": str(device),
+                      "amp": str(amp_dtype).split(".")[-1] if device.type == "cuda" else "fp32"}), flush=True)
 
     def save(final=False):
         st = {"model": model.state_dict(), "opt": opt.state_dict(), "step": step, "tokens": tokens_seen,
@@ -227,12 +232,22 @@ def main(argv=None) -> int:
                 if device.type == "cuda":     # pinned host memory -> async copy; no tokenising happens here
                     x, att, y = x.pin_memory(), att.pin_memory(), y.pin_memory()
                 x, att, y = x.to(device, non_blocking=True), att.to(device, non_blocking=True), y.to(device, non_blocking=True)
-                with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                with torch.autocast(device.type, dtype=amp_dtype, enabled=device.type == "cuda"):
                     loss, _, _ = fwd(x, att, y)
-                (loss / a.accum).backward()
+                scaled = loss / a.accum
+                if scaler.is_enabled():
+                    scaler.scale(scaled).backward()
+                else:
+                    scaled.backward()
                 n_tok += int(att.sum())
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            if scaler.is_enabled():
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
             opt.zero_grad(set_to_none=True)
         except torch.cuda.OutOfMemoryError:
             opt.zero_grad(set_to_none=True)
@@ -266,7 +281,7 @@ def main(argv=None) -> int:
             save()
             t_ck = time.time()
         if a.max_minutes and time.time() - t_start > a.max_minutes * 60:
-            save()
+            save(final=True)
             print(json.dumps({"event": "time_limit", "step": step}), flush=True)
             return 0
     save(final=True)
