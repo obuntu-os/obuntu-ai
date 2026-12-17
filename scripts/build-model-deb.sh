@@ -21,9 +21,23 @@ fi
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/share/obuntu/models/$SUB" "$OUT"
+mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/share/obuntu/models/$SUB" "$STAGE/usr/share/doc/$PKG" "$OUT"
 cp -a "$SRC/." "$STAGE/usr/share/obuntu/models/$SUB/"
-chmod -R a+rX,go-w "$STAGE/usr/share/obuntu/models/$SUB"
+# Install Debian-standard /usr/share/doc/<pkg>/copyright from bundled ATTRIBUTION + LICENSE files
+{
+  echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
+  echo "Upstream-Name: ${PKG}"
+  echo "Source: https://github.com/obuntu-os/obuntu-ai"
+  echo ""
+  for f in "$SRC"/ATTRIBUTION*.txt "$SRC"/NOTICE*.txt "$SRC"/LICENSE*.txt; do
+    if [[ -f "$f" ]]; then
+      echo "=== $(basename "$f") ==="
+      cat "$f"
+      echo ""
+    fi
+  done
+} > "$STAGE/usr/share/doc/$PKG/copyright"
+chmod -R a+rX,go-w "$STAGE/usr/share/obuntu/models/$SUB" "$STAGE/usr/share/doc/$PKG"
 SIZE="$(du -sk "$STAGE/usr" | awk '{print $1}')"
 
 cat > "$STAGE/DEBIAN/control" <<CTRL
