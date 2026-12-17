@@ -203,7 +203,7 @@ TXT
   "$BUILD_DEB" obuntu-model-actor "$VERSION" "$st" actor "$DEBS_DIR" "obuntu-model-actor-vision (= ${VERSION})" \
     "Obuntu on-device computer-use Actor model (GGUF ${quant_label})"
   # Keep only the latest Actor GGUF + mmproj in standalone release directory
-  rm -f "$REL_DIR"/obuntu-actor-*.gguf
+  rm -f "$REL_DIR"/obuntu-actor-Q*.gguf "$REL_DIR"/obuntu-actor-mmproj-*.gguf "$REL_DIR"/obuntu-actor-f16.gguf "$REL_DIR"/obuntu-actor-bf16.gguf
   cp -a "$gguf" "$REL_DIR/$gguf_base"
   cp -a "$mmproj" "$REL_DIR/$mmproj_base"
   cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor.Modelfile"
@@ -244,6 +244,7 @@ Training Dataset Attributions (train splits only; all eval/benchmark sets strict
   - Obuntu Gym synthetic trajectories: MIT (obuntu-os/obuntu-ai)
 TXT
   "$BUILD_DEB" obuntu-model-actor-lite "$VERSION" "$st" actor-lite "$DEBS_DIR" ""     "Obuntu lightweight English CPU computer-use Actor model (GGUF Q4_K_M)"
+  rm -f "$REL_DIR"/obuntu-actor-lite-*.gguf
   cp -a "$gguf" "$REL_DIR/obuntu-actor-lite-Q4_K_M.gguf"
   cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor-lite.Modelfile"
   echo "[ok] actor-lite packaged"
