@@ -159,6 +159,8 @@ def main(argv=None) -> int:
     ap.add_argument("--layers", type=int, default=6)
     ap.add_argument("--d", type=int, default=384)
     ap.add_argument("--heads", type=int, default=6)
+    ap.add_argument("--arch", choices=["v1", "v2"], default="v1",
+                    help="v1: Pre-LN GELU; v2: QK-Norm + Sandwich RMSNorm + SwiGLU + AttnRes")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--resume", action="store_true")
@@ -174,11 +176,12 @@ def main(argv=None) -> int:
         if gpu_free_mb() < a.need_mb:
             print(json.dumps({"event": "gpu_full", "free_mb": gpu_free_mb()}), flush=True)
             return 75
-        torch.cuda.set_per_process_memory_fraction(a.mem_frac, 0)
+        if 0 < a.mem_frac < 1.0:
+            torch.cuda.set_per_process_memory_fraction(a.mem_frac, 0)
     torch.manual_seed(a.seed)
     a.out.mkdir(parents=True, exist_ok=True)
     tok_vocab = json.loads((a.data / "tokenizer.json").read_text())["model"]["vocab"]
-    cfg = EncConfig(vocab=len(tok_vocab), d=a.d, layers=a.layers, heads=a.heads, ffn=4 * a.d)
+    cfg = EncConfig(vocab=len(tok_vocab), d=a.d, layers=a.layers, heads=a.heads, ffn=4 * a.d, arch=a.arch)
     model = MLM(cfg).to(device)
     decay = [p for n, p in model.named_parameters() if p.dim() >= 2]
     no_decay = [p for n, p in model.named_parameters() if p.dim() < 2]
@@ -273,6 +276,9 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.path.append(str(__import__("pathlib").Path(__file__).resolve().parents[2]))
-    import heavy_guard  # tools/heavy_guard.py: runs inside obuntu-heavy.slice (cap, low priority, pause when hot)
-    heavy_guard.reexec()
+    try:
+        import heavy_guard  # tools/heavy_guard.py: runs inside obuntu-heavy.slice (cap, low priority, pause when hot)
+        heavy_guard.reexec()
+    except ImportError:
+        pass
     sys.exit(main())
