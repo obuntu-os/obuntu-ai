@@ -8,7 +8,7 @@
 #
 # Usage:
 #   scripts/package-models.sh [--version 0.1.0] [--models-dir DIR] [--out DIR] [MODEL...]
-#   Models: s1 s2 actor actor-lite ocr screen-det verifier  (default: all available)
+#   Models: s1 s2 actor actor-lite actor-pointer ocr screen-det verifier  (default: all available)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +40,7 @@ REL_DIR="$OUT_DIR/release"
 mkdir -p "$DEBS_DIR" "$REL_DIR"
 
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
-  TARGETS=(s1 s2 actor actor-lite ocr screen-det verifier)
+  TARGETS=(s1 s2 actor actor-lite actor-pointer ocr screen-det verifier)
 fi
 
 STAGE_ROOT="$(mktemp -d)"
@@ -63,16 +63,49 @@ PY
 }
 
 pkg_s1() {
-  local src="$MODELS_DIR/s1v3-export/onnx"
+  local src="$MODELS_DIR/release/obuntu-s1"
+  local from_scratch=1
   if [[ ! -f "$src/s1.int8.onnx" ]]; then
-    echo "[skip] s1: $src/s1.int8.onnx not found"
+    src="$MODELS_DIR/s1v3-export/onnx"
+    from_scratch=0
+  fi
+  if [[ ! -f "$src/s1.int8.onnx" ]]; then
+    echo "[skip] s1: s1.int8.onnx not found in release/obuntu-s1 or s1v3-export/onnx"
     return 0
   fi
   local st="$STAGE_ROOT/s1"
   mkdir -p "$st"
   cp -a "$src/s1.int8.onnx" "$src/labels.json" "$src/tokenizer.json" "$st/"
-  cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
-  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+  if [[ -f "$src/export.json" ]]; then
+    sanitize_export_json "$src/export.json" "$st/export.json"
+  fi
+  if [[ "$from_scratch" -eq 1 ]]; then
+    cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-s1.txt"
+    cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu S1 Decision Router & Intent Model (Open Weights, 100% trained from scratch)
+License: MIT (see LICENSE-s1.txt)
+Format: ONNX int8 + HuggingFace tokenizer.json (16,384-token Obuntu BPE vocabulary)
+Architecture: 6-layer, d=384, 6-head from-scratch obuntu-enc encoder + multi-task S1 heads
+No pretrained third-party model weights.
+
+Pretraining Corpus Attributions (1.46B tokens; all evaluation sets strictly excluded):
+  - HuggingFaceFW/fineweb-edu: ODC-By 1.0 (https://opendatacommons.org/licenses/by/1-0/)
+  - GOV.UK Content API public guidance: UK Open Government Licence v3.0
+    (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/)
+  - UK Parliament Hansard: Open Parliament Licence v3.0
+    (https://www.parliament.uk/site-information/copyright-parliament/open-parliament-licence/)
+
+Fine-Tuning Dataset Attributions (train/dev splits only; evaluation sets strictly excluded):
+  - Obuntu OS action schema & synthetic templates: MIT (obuntu-os/obuntu-ai)
+  - SLURP: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
+  - Amazon MASSIVE: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
+  - HWU64: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
+  - CLINC150: CC-BY-3.0 (https://creativecommons.org/licenses/by/3.0/) — filtered train/dev only
+  - Snips NLU: CC0-1.0
+TXT
+  else
+    cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
+    cat > "$st/ATTRIBUTION.txt" <<'TXT'
 Obuntu S1 Decision Router & Intent Model (Open Weights)
 License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
 Format: ONNX int8 + HuggingFace tokenizer.json
@@ -82,19 +115,12 @@ Base Model & Modification Notice (Apache-2.0 Section 4):
   Modifications by Obuntu Contributors: added multi-task routing/intent classification heads,
   fine-tuned on decontaminated synthetic and public command datasets, exported to ONNX and
   quantised to dynamic int8.
-
-Training Dataset Attributions (train/dev splits only; evaluation sets excluded):
-  - Obuntu OS action schema & synthetic templates: MIT (obuntu-os/obuntu-ai)
-  - SLURP: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
-  - Amazon MASSIVE: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
-  - HWU64: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
-  - CLINC150: CC-BY-3.0 (https://creativecommons.org/licenses/by/3.0/) — filtered train/dev only
-  - Snips NLU: CC0-1.0
 TXT
+  fi
   "$BUILD_DEB" obuntu-model-s1 "$VERSION" "$st" s1 "$DEBS_DIR" "" \
     "Obuntu S1 on-device decision router and command intent model (ONNX int8)"
   tar -C "$st" -czf "$REL_DIR/obuntu-s1-onnx.tar.gz" .
-  echo "[ok] s1 packaged"
+  echo "[ok] s1 packaged (from_scratch=${from_scratch})"
 }
 
 pkg_s2() {
@@ -121,7 +147,8 @@ Format: GGUF (Q4_K_M) — compatible with llama.cpp, Ollama, LM Studio, and Obun
 Base Model & Modification Notice (Apache-2.0 Section 4):
   Derived from Qwen/Qwen3.5-2B (Apache-2.0).
   Modifications by Obuntu Contributors: LoRA fine-tuned for structured Obuntu task planning,
-  merged into base weights, converted to GGUF, and quantised to Q4_K_M.
+  merged into base weights, losslessly pruned of non-Latin multilingual vocabulary tokens for
+  English-only efficiency, converted to GGUF, and quantised to Q4_K_M.
 
 Training Dataset Attributions (train splits only; held-out eval sets excluded):
   - Obuntu synthetic planner data: MIT (obuntu-os/obuntu-ai)
@@ -227,13 +254,17 @@ FROM ./obuntu-actor-lite-Q4_K_M.gguf
 PARAMETER temperature 0
 PARAMETER num_ctx 4096
 MF
-  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+  local base_model="Qwen/Qwen2.5-0.5B-Instruct"
+  if [[ -f "$src/export.json" ]]; then
+    base_model="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_model","Qwen/Qwen2.5-0.5B-Instruct"))' "$src/export.json" 2>/dev/null || echo "Qwen/Qwen2.5-0.5B-Instruct")"
+  fi
+  cat > "$st/ATTRIBUTION.txt" <<TXT
 Obuntu Lightweight English Text-Element Actor (Open Weights)
 License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
 Format: GGUF (Q4_K_M) — compatible with llama.cpp, Ollama, LM Studio, and Obuntu Pilot TextOnlyPlanner
 
 Base Model & Modification Notice (Apache-2.0 Section 4):
-  Derived from Qwen/Qwen2.5-0.5B-Instruct (Apache-2.0).
+  Derived from ${base_model} (Apache-2.0).
   Modifications by Obuntu Contributors: LoRA fine-tuned for Obuntu Pilot text-only element
   selection and native Linux desktop actions, merged into base weights, losslessly pruned of
   non-Latin multilingual vocabulary tokens for English-only efficiency, converted to GGUF,
@@ -248,6 +279,41 @@ TXT
   cp -a "$gguf" "$REL_DIR/obuntu-actor-lite-Q4_K_M.gguf"
   cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor-lite.Modelfile"
   echo "[ok] actor-lite packaged"
+}
+
+pkg_actor_pointer() {
+  local src="$MODELS_DIR/release/obuntu-actor-pointer"
+  if [[ ! -f "$src/obuntu-actor-pointer.int8.onnx" || ! -f "$src/tokenizer.json" ]]; then
+    echo "[skip] actor-pointer: $src/obuntu-actor-pointer.int8.onnx not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/actor-pointer"
+  mkdir -p "$st"
+  cp -a "$src/obuntu-actor-pointer.int8.onnx" "$src/tokenizer.json" "$st/"
+  if [[ -f "$src/export.json" ]]; then
+    sanitize_export_json "$src/export.json" "$st/export.json"
+  fi
+  cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-actor-pointer.txt"
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu Fast UI Element Selector (obuntu-actor-pointer, Open Weights, 100% trained from scratch)
+License: MIT (see LICENSE-actor-pointer.txt)
+Format: ONNX int8 + HuggingFace tokenizer.json
+Architecture: Cross-encoder element scorer built on Obuntu's 100% from-scratch obuntu-enc encoder.
+No pretrained third-party model weights.
+
+Pretraining Corpus Attributions (1.46B tokens; all evaluation sets strictly excluded):
+  - HuggingFaceFW/fineweb-edu: ODC-By 1.0 (https://opendatacommons.org/licenses/by/1-0/)
+  - GOV.UK Content API public guidance: UK Open Government Licence v3.0
+  - UK Parliament Hansard: Open Parliament Licence v3.0
+
+Fine-Tuning Dataset Attributions (train splits only; held-out apps strictly excluded):
+  - ServiceNow/GroundCUA element screens: MIT (6 held-out apps excluded from training)
+  - Obuntu synthetic element screens: MIT (obuntu-os/obuntu-ai)
+TXT
+  "$BUILD_DEB" obuntu-model-actor-pointer "$VERSION" "$st" actor-pointer "$DEBS_DIR" "" \
+    "Obuntu fast 100% from-scratch CPU UI element selector (ONNX int8)"
+  tar -C "$st" -czf "$REL_DIR/obuntu-actor-pointer-onnx.tar.gz" .
+  echo "[ok] actor-pointer packaged"
 }
 
 pkg_ocr() {
@@ -326,6 +392,7 @@ for t in "${TARGETS[@]}"; do
     s2) pkg_s2 ;;
     actor) pkg_actor ;;
     actor-lite) pkg_actor_lite ;;
+    actor-pointer) pkg_actor_pointer ;;
     ocr) pkg_ocr ;;
     screen-det) pkg_screen_det ;;
     verifier) pkg_verifier ;;
