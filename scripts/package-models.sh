@@ -8,7 +8,7 @@
 #
 # Usage:
 #   scripts/package-models.sh [--version 0.1.0] [--models-dir DIR] [--out DIR] [MODEL...]
-#   Models: s1 s2 actor ocr screen-det verifier  (default: all available)
+#   Models: s1 s2 actor actor-lite ocr screen-det verifier  (default: all available)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +40,7 @@ REL_DIR="$OUT_DIR/release"
 mkdir -p "$DEBS_DIR" "$REL_DIR"
 
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
-  TARGETS=(s1 s2 actor ocr screen-det verifier)
+  TARGETS=(s1 s2 actor actor-lite ocr screen-det verifier)
 fi
 
 STAGE_ROOT="$(mktemp -d)"
@@ -196,6 +196,45 @@ TXT
   echo "[ok] actor + actor-vision packaged"
 }
 
+pkg_actor_lite() {
+  local src="$MODELS_DIR/release/obuntu-actor-text-lite"
+  local gguf="$src/obuntu-actor-lite-Q4_K_M.gguf"
+  if [[ ! -f "$gguf" ]]; then
+    echo "[skip] actor-lite: $gguf not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/actor-lite"
+  mkdir -p "$st"
+  cp -a "$gguf" "$st/obuntu-actor-lite-Q4_K_M.gguf"
+  sanitize_export_json "$src/export.json" "$st/export.json"
+  cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
+  cat > "$st/Modelfile" <<'MF'
+FROM ./obuntu-actor-lite-Q4_K_M.gguf
+PARAMETER temperature 0
+PARAMETER num_ctx 4096
+MF
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu Lightweight English Text-Element Actor (Open Weights)
+License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
+Format: GGUF (Q4_K_M) — compatible with llama.cpp, Ollama, LM Studio, and Obuntu Pilot TextOnlyPlanner
+
+Base Model & Modification Notice (Apache-2.0 Section 4):
+  Derived from Qwen/Qwen2.5-0.5B-Instruct (Apache-2.0).
+  Modifications by Obuntu Contributors: LoRA fine-tuned for Obuntu Pilot text-only element
+  selection and native Linux desktop actions, merged into base weights, losslessly pruned of
+  non-Latin multilingual vocabulary tokens for English-only efficiency, converted to GGUF,
+  and quantised to Q4_K_M.
+
+Training Dataset Attributions (train splits only; all eval/benchmark sets strictly excluded):
+  - ServiceNow/GroundCUA element lists: MIT (held-out apps excluded from training)
+  - Obuntu Gym synthetic trajectories: MIT (obuntu-os/obuntu-ai)
+TXT
+  "$BUILD_DEB" obuntu-model-actor-lite "$VERSION" "$st" actor-lite "$DEBS_DIR" ""     "Obuntu lightweight English CPU computer-use Actor model (GGUF Q4_K_M)"
+  cp -a "$gguf" "$REL_DIR/obuntu-actor-lite-Q4_K_M.gguf"
+  cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor-lite.Modelfile"
+  echo "[ok] actor-lite packaged"
+}
+
 pkg_ocr() {
   local src="$MODELS_DIR/ocr"
   if [[ ! -f "$src/obuntu-ocr-rec-v1.onnx" || ! -f "$src/obuntu-ocr-rec-v1.json" ]]; then
@@ -271,6 +310,7 @@ for t in "${TARGETS[@]}"; do
     s1) pkg_s1 ;;
     s2) pkg_s2 ;;
     actor) pkg_actor ;;
+    actor-lite) pkg_actor_lite ;;
     ocr) pkg_ocr ;;
     screen-det) pkg_screen_det ;;
     verifier) pkg_verifier ;;
