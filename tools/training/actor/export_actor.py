@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--name", default="obuntu-actor")
     ap.add_argument("--quant", default="Q8_0")
     ap.add_argument("--mmproj-type", choices=["f16", "bf16", "q8_0"], default="f16",
-                    help="vision projector GGUF precision (q8_0 cuts mmproj size ~45%)")
+                    help="vision projector GGUF precision (q8_0 cuts mmproj size ~45%%)")
     ap.add_argument("--prune-english", action="store_true",
                     help="losslessly prune non-Latin/multilingual tokens before GGUF conversion")
     ap.add_argument("--threads", type=int, default=4)
