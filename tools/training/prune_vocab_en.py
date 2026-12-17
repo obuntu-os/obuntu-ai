@@ -309,6 +309,62 @@ def prune_checkpoint(src: pathlib.Path, dst: pathlib.Path, *, max_vocab: int = 0
     }
 
 
+def convert_to_gguf(
+    llama_dir: pathlib.Path,
+    orig_model_dir: pathlib.Path | str,
+    pruned_model_dir: pathlib.Path,
+    outfile: pathlib.Path,
+    *,
+    outtype: str = "f16",
+    mmproj: bool = False,
+) -> str:
+    """Convert an English-pruned HF checkpoint to standard GGUF using the original tokenizer.ggml.pre.
+
+    Preserves the exact upstream BPE pre-tokenizer identifier (e.g. 'qwen2', 'qwen35') in GGUF
+    metadata without modifying llama.cpp, so standard llama-server / Ollama / LM Studio load it natively.
+    """
+    import subprocess
+
+    helper = (
+        "import pathlib, sys\n"
+        "llama = pathlib.Path(sys.argv[1])\n"
+        "orig = sys.argv[2]\n"
+        "pruned = sys.argv[3]\n"
+        "outfile = sys.argv[4]\n"
+        "outtype = sys.argv[5]\n"
+        "is_mmproj = sys.argv[6] == '1'\n"
+        "sys.path.insert(0, str(llama))\n"
+        "sys.path.insert(0, str(llama / 'gguf-py'))\n"
+        "import convert_hf_to_gguf as conv\n"
+        "from conversion.base import TextModel\n"
+        "from transformers import AutoTokenizer\n"
+        "orig_tok = AutoTokenizer.from_pretrained(orig)\n"
+        "orig_pre = TextModel.get_vocab_base_pre(None, orig_tok)\n"
+        "TextModel.get_vocab_base_pre = lambda self, tok: orig_pre\n"
+        "argv = ['convert_hf_to_gguf.py', pruned, '--outtype', outtype, '--outfile', outfile]\n"
+        "if is_mmproj:\n"
+        "    argv.insert(2, '--mmproj')\n"
+        "sys.argv = argv\n"
+        "conv.main()\n"
+        "print('OBUNTU_ORIG_PRE=' + orig_pre)\n"
+    )
+    import os
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONPATH=str(llama_dir / "gguf-py"))
+    res = subprocess.run(
+        [
+            "nice", "-n", "19", sys.executable, "-c", helper,
+            str(llama_dir), str(orig_model_dir), str(pruned_model_dir),
+            str(outfile), outtype, "1" if mmproj else "0",
+        ],
+        check=True, env=env, text=True, capture_output=True,
+    )
+    pre = ""
+    for ln in res.stdout.splitlines():
+        if ln.startswith("OBUNTU_ORIG_PRE="):
+            pre = ln.split("=", 1)[1].strip()
+    return pre
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", type=pathlib.Path, required=True, help="Source HuggingFace checkpoint directory")

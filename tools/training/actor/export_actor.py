@@ -88,11 +88,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if not q.exists():
         if not f16.exists():
-            subprocess.run(
-                ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
-                 str(export_src), "--outtype", "f16", "--outfile", str(f16)],
-                check=True, env=env,
-            )
+            if a.prune_english:
+                sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+                import prune_vocab_en
+                prune_vocab_en.convert_to_gguf(a.llama, a.base, export_src, f16, outtype="f16", mmproj=False)
+            else:
+                subprocess.run(
+                    ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
+                     str(export_src), "--outtype", "f16", "--outfile", str(f16)],
+                    check=True, env=env,
+                )
         subprocess.run(
             ["nice", "-n", "19", str(a.llama / "build-cpu/bin/llama-quantize"),
              str(f16), str(q), a.quant, str(a.threads)],
@@ -100,11 +105,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if not mmproj.exists():
-        subprocess.run(
-            ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
-             str(export_src), "--mmproj", "--outtype", a.mmproj_type, "--outfile", str(mmproj)],
-            check=True, env=env,
-        )
+        if a.prune_english:
+            sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+            import prune_vocab_en
+            prune_vocab_en.convert_to_gguf(a.llama, a.base, export_src, mmproj, outtype=a.mmproj_type, mmproj=True)
+        else:
+            subprocess.run(
+                ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
+                 str(export_src), "--mmproj", "--outtype", a.mmproj_type, "--outfile", str(mmproj)],
+                check=True, env=env,
+            )
 
     if f16.exists() and not a.keep_f16:
         f16.unlink()
