@@ -67,7 +67,15 @@ def main(argv=None) -> int:
     mo.ir_version = 8                      # what the system onnxruntime 1.23 + the MiniLM S1 use
     onnx.checker.check_model(mo)
     onnx.save(mo, str(fp32))
-    quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8)
+    # Exclude the 4 tiny classification output heads from int8 quantization to preserve logit precision
+    head_nodes = [
+        n.name for n in mo.graph.node
+        if n.op_type in ("Gemm", "MatMul") and any(
+            k in n.name.lower() or any(h in inp.lower() for inp in n.input for h in ("route", "perc", "job", "intent"))
+            for k in ("route", "perc", "job", "intent")
+        )
+    ]
+    quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8, nodes_to_exclude=head_nodes or None)
     mi = onnx.load(str(int8))
     if mi.ir_version != 8:
         mi.ir_version = 8
