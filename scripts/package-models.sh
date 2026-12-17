@@ -12,6 +12,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+LICENSES_DIR="$REPO_DIR/docs/models/licenses"
 BUILD_DEB="$SCRIPT_DIR/build-model-deb.sh"
 
 VERSION="0.1.0"
@@ -69,12 +71,25 @@ pkg_s1() {
   local st="$STAGE_ROOT/s1"
   mkdir -p "$st"
   cp -a "$src/s1.int8.onnx" "$src/labels.json" "$src/tokenizer.json" "$st/"
+  cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
   cat > "$st/ATTRIBUTION.txt" <<'TXT'
 Obuntu S1 Decision Router & Intent Model (Open Weights)
+License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
 Format: ONNX int8 + HuggingFace tokenizer.json
-Base encoder: all-MiniLM-L6-v2 (Apache-2.0)
-Training sources: synthetic Obuntu OS action schema (MIT), SLURP (CC-BY-4.0), MASSIVE (CC-BY-4.0),
-HWU64 (CC-BY-4.0), CLINC150 (CC-BY-3.0), Snips (CC0).
+
+Base Model & Modification Notice (Apache-2.0 Section 4):
+  Derived from sentence-transformers/all-MiniLM-L6-v2 (Apache-2.0).
+  Modifications by Obuntu Contributors: added multi-task routing/intent classification heads,
+  fine-tuned on decontaminated synthetic and public command datasets, exported to ONNX and
+  quantised to dynamic int8.
+
+Training Dataset Attributions (train/dev splits only; evaluation sets excluded):
+  - Obuntu OS action schema & synthetic templates: MIT (obuntu-os/obuntu-ai)
+  - SLURP: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
+  - Amazon MASSIVE: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
+  - HWU64: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — filtered train/dev only
+  - CLINC150: CC-BY-3.0 (https://creativecommons.org/licenses/by/3.0/) — filtered train/dev only
+  - Snips NLU: CC0-1.0
 TXT
   "$BUILD_DEB" obuntu-model-s1 "$VERSION" "$st" s1 "$DEBS_DIR" "" \
     "Obuntu S1 on-device decision router and command intent model (ONNX int8)"
@@ -100,11 +115,25 @@ PARAMETER num_ctx 4096
 MF
   cat > "$st/ATTRIBUTION.txt" <<'TXT'
 Obuntu S2 Task Planner (Open Weights)
+License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
 Format: GGUF (Q4_K_M) — compatible with llama.cpp, Ollama, LM Studio, and Obuntu Pilot
-Base model: Qwen3.5-2B (Apache-2.0)
-Training sources: synthetic Obuntu planner data (MIT), AndroidControl (Apache-2.0), Mind2Web (CC-BY-4.0),
-GUI-Odyssey (CC-BY-4.0), AgentNet (MIT), When2Call (CC-BY-4.0), ToolACE (Apache-2.0), Glaive (Apache-2.0).
+
+Base Model & Modification Notice (Apache-2.0 Section 4):
+  Derived from Qwen/Qwen3.5-2B (Apache-2.0).
+  Modifications by Obuntu Contributors: LoRA fine-tuned for structured Obuntu task planning,
+  merged into base weights, converted to GGUF, and quantised to Q4_K_M.
+
+Training Dataset Attributions (train splits only; held-out eval sets excluded):
+  - Obuntu synthetic planner data: MIT (obuntu-os/obuntu-ai)
+  - AndroidControl (Google Research): Apache-2.0
+  - Mind2Web (OSU NLP): CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — train split only
+  - GUI-Odyssey (OpenGVLab): CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — train split only
+  - AgentNet (XLANG Lab): MIT
+  - When2Call (NVIDIA): CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/) — train split only
+  - ToolACE (Team-ACE): Apache-2.0
+  - Glaive Function Calling v2: Apache-2.0
 TXT
+  cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
   "$BUILD_DEB" obuntu-model-s2 "$VERSION" "$st" s2 "$DEBS_DIR" "" \
     "Obuntu S2 on-device task planner model (GGUF Q4_K_M)"
   cp -a "$gguf" "$REL_DIR/obuntu-s2-Q4_K_M.gguf"
@@ -124,6 +153,13 @@ pkg_actor() {
   local st_vis="$STAGE_ROOT/actor-vision"
   mkdir -p "$st_vis"
   cp -a "$mmproj" "$st_vis/obuntu-actor-mmproj-f16.gguf"
+  cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st_vis/LICENSE-vision-APACHE-2.0.txt"
+  cat > "$st_vis/ATTRIBUTION-vision.txt" <<'TXT'
+Obuntu Computer-Use Actor Vision Projector (Open Weights)
+License: Apache License 2.0 (see LICENSE-vision-APACHE-2.0.txt)
+Format: GGUF mmproj (f16) — vision encoder and multimodal projector from GUI-Owl-1.5-2B (Apache-2.0)
+converted to GGUF mmproj format for llama.cpp / Ollama / Obuntu Pilot.
+TXT
   "$BUILD_DEB" obuntu-model-actor-vision "$VERSION" "$st_vis" actor "$DEBS_DIR" "" \
     "Obuntu computer-use Actor vision projector (GGUF mmproj f16)"
 
@@ -131,6 +167,7 @@ pkg_actor() {
   mkdir -p "$st"
   cp -a "$gguf" "$st/obuntu-actor-Q8_0.gguf"
   sanitize_export_json "$src/export.json" "$st/export.json"
+  cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
   cat > "$st/Modelfile" <<'MF'
 FROM ./obuntu-actor-Q8_0.gguf
 PARAMETER temperature 0
@@ -138,9 +175,18 @@ PARAMETER num_ctx 4096
 MF
   cat > "$st/ATTRIBUTION.txt" <<'TXT'
 Obuntu Computer-Use Actor (Open Weights)
+License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
 Format: GGUF (Q8_0 + mmproj f16) — compatible with llama.cpp (llama-server --mmproj), Ollama, and Obuntu Pilot
-Base model: GUI-Owl-1.5-2B (Apache-2.0)
-Training sources: ServiceNow/GroundCUA (MIT), OS-Atlas Linux (Apache-2.0), Obuntu Gym synthetic trajectories (MIT).
+
+Base Model & Modification Notice (Apache-2.0 Section 4):
+  Derived from mPLUG/GUI-Owl-1.5-2B (Apache-2.0, Qwen3-VL architecture).
+  Modifications by Obuntu Contributors: LoRA fine-tuned for Obuntu Pilot JSON actions and Linux
+  desktop grounding, merged into base weights, converted to GGUF, and quantised to Q8_0.
+
+Training Dataset Attributions (train splits only; all eval/benchmark sets strictly excluded):
+  - ServiceNow/GroundCUA: MIT (held-out apps excluded from training)
+  - OS-Atlas Linux Desktop subset: Apache-2.0
+  - Obuntu Gym synthetic trajectories: MIT (obuntu-os/obuntu-ai)
 TXT
   "$BUILD_DEB" obuntu-model-actor "$VERSION" "$st" actor "$DEBS_DIR" "obuntu-model-actor-vision (= ${VERSION})" \
     "Obuntu on-device computer-use Actor model (GGUF Q8_0)"
@@ -159,9 +205,13 @@ pkg_ocr() {
   local st="$STAGE_ROOT/ocr"
   mkdir -p "$st"
   cp -a "$src/obuntu-ocr-rec-v1.onnx" "$src/obuntu-ocr-rec-v1.json" "$st/"
+  cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-ocr.txt"
   cat > "$st/ATTRIBUTION-ocr.txt" <<'TXT'
-Obuntu Screen OCR Text Recogniser (Open Weights, trained from scratch, MIT)
+Obuntu Screen OCR Text Recogniser (Open Weights, 100% trained from scratch)
+License: MIT (see LICENSE-ocr.txt)
 Format: ONNX (CRNN + CTC)
+Training sources: synthetic Linux UI font renders (MIT), GroundCUA cropped UI labels (MIT),
+OS-Atlas Linux cropped UI labels (Apache-2.0). No pretrained third-party weights.
 TXT
   "$BUILD_DEB" obuntu-model-ocr "$VERSION" "$st" screen "$DEBS_DIR" "" \
     "Obuntu on-device screen text recogniser model (ONNX)"
@@ -179,9 +229,13 @@ pkg_screen_det() {
   local st="$STAGE_ROOT/screen-det"
   mkdir -p "$st"
   cp -a "$src/obuntu-screen-det-v1.onnx" "$src/obuntu-screen-det-v1.json" "$st/"
+  cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-screen-det.txt"
   cat > "$st/ATTRIBUTION-screen-det.txt" <<'TXT'
-Obuntu Screen UI Element Detector (Open Weights, trained from scratch, MIT)
+Obuntu Screen UI Element Detector (Open Weights, 100% trained from scratch)
+License: MIT (see LICENSE-screen-det.txt)
 Format: ONNX (CenterNet-style detector)
+Training sources: ServiceNow/GroundCUA bounding boxes (MIT), OS-Atlas Linux bounding boxes (Apache-2.0).
+No pretrained third-party weights.
 TXT
   "$BUILD_DEB" obuntu-model-screen-det "$VERSION" "$st" screen "$DEBS_DIR" "" \
     "Obuntu on-device UI element detector model (ONNX)"
@@ -199,9 +253,12 @@ pkg_verifier() {
   local st="$STAGE_ROOT/verifier"
   mkdir -p "$st"
   cp -a "$src/verifier-v1.json" "$st/"
+  cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-verifier.txt"
   cat > "$st/ATTRIBUTION.txt" <<'TXT'
-Obuntu Pilot Step & Goal Verifier (Open Weights, trained from scratch on synthetic Gym trajectories, MIT)
+Obuntu Pilot Step & Goal Verifier (Open Weights, 100% trained from scratch)
+License: MIT (see LICENSE-verifier.txt)
 Format: JSON linear/MLP weights
+Training sources: synthetic Obuntu Gym trajectories (MIT, train split only). No pretrained third-party weights.
 TXT
   "$BUILD_DEB" obuntu-model-verifier "$VERSION" "$st" verifier "$DEBS_DIR" "" \
     "Obuntu on-device computer-use step and goal verifier model"
