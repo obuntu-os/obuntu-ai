@@ -365,6 +365,9 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.path.append(str(__import__("pathlib").Path(__file__).resolve().parents[1]))
-    import heavy_guard  # tools/heavy_guard.py: runs inside obuntu-heavy.slice (cap, low priority, pause when hot)
-    heavy_guard.reexec()
+    try:
+        import heavy_guard  # tools/heavy_guard.py: runs inside obuntu-heavy.slice (cap, low priority, pause when hot)
+        heavy_guard.reexec()
+    except ImportError:
+        pass
     sys.exit(main())
