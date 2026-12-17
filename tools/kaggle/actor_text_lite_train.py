@@ -32,6 +32,7 @@ def find_dataset() -> pathlib.Path:
 
 
 def main() -> int:
+    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "-q", "transformers>=4.46", "peft>=0.13", "accelerate"],
         check=True,
