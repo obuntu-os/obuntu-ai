@@ -1,0 +1,15 @@
+{
+  "id": "REPLACE_WITH_KAGGLE_USERNAME/obuntu-enc-v2-pretrain",
+  "title": "Obuntu Enc v2 From-Scratch Pretrain",
+  "code_file": "obuntu_enc_v2_train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
