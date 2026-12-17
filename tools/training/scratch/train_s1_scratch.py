@@ -51,9 +51,80 @@ class S1Scratch(nn.Module):
         self.job = nn.Linear(h, len(T.JOBS))
         self.intent = nn.Linear(h, n_intent)
 
+    def encode(self, input_ids, attention_mask):
+        return mean_pool(self.enc(input_ids, attention_mask), attention_mask)
+
+    def forward_with_emb(self, input_ids, attention_mask):
+        emb = self.encode(input_ids, attention_mask)
+        z = self.drop(emb)
+        return (self.route(z), self.perc(z), self.job(z), self.intent(z)), emb
+
     def forward(self, input_ids, attention_mask):
-        z = self.drop(mean_pool(self.enc(input_ids, attention_mask), attention_mask))
+        z = self.drop(self.encode(input_ids, attention_mask))
         return self.route(z), self.perc(z), self.job(z), self.intent(z)
+
+
+def symmetric_kl(p_logits: torch.Tensor, q_logits: torch.Tensor) -> torch.Tensor:
+    """R-Drop symmetric KL divergence between two dropout passes."""
+    p_log = F.log_softmax(p_logits.float(), dim=-1)
+    q_log = F.log_softmax(q_logits.float(), dim=-1)
+    p = p_log.exp()
+    q = q_log.exp()
+    return 0.5 * (F.kl_div(p_log, q, reduction="batchmean") + F.kl_div(q_log, p, reduction="batchmean"))
+
+
+def supcon_loss(emb: torch.Tensor, labels: torch.Tensor, ignore_index: int = -1, tau: float = 0.07) -> torch.Tensor:
+    """Supervised contrastive InfoNCE loss pulling same-intent embeddings together."""
+    valid = labels != ignore_index
+    if int(valid.sum()) < 2:
+        return emb.new_tensor(0.0)
+    z = F.normalize(emb[valid].float(), p=2, dim=-1)
+    y = labels[valid]
+    n = z.size(0)
+    sim = (z @ z.t()) / tau
+    eye = torch.eye(n, dtype=torch.bool, device=z.device)
+    sim = sim.masked_fill(eye, -1e9)
+    pos = (y.unsqueeze(0) == y.unsqueeze(1)) & (~eye)
+    has_pos = pos.any(dim=1)
+    if not bool(has_pos.any()):
+        return emb.new_tensor(0.0)
+    log_prob = F.log_softmax(sim, dim=-1)
+    mean_pos = (log_prob * pos.float()).sum(dim=1) / pos.float().sum(dim=1).clamp(min=1.0)
+    return -mean_pos[has_pos].mean()
+
+
+def param_groups_llrd(model: S1Scratch, base_lr: float, head_mult: float, llrd: float) -> tuple[list[dict], list[float]]:
+    """Build AdamW parameter groups with layer-wise learning rate decay."""
+    if llrd >= 0.999:
+        head_params = [p for n, p in model.named_parameters() if not n.startswith("enc.")]
+        groups = [
+            {"params": list(model.enc.parameters()), "lr": base_lr},
+            {"params": head_params, "lr": base_lr * head_mult},
+        ]
+        return groups, [base_lr, base_lr * head_mult]
+    n_layers = len(model.enc.blocks)
+    buckets: dict[int, list[nn.Parameter]] = {}
+    head_params: list[nn.Parameter] = []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if not name.startswith("enc."):
+            head_params.append(p)
+        elif name.startswith("enc.tok") or name.startswith("enc.pos"):
+            buckets.setdefault(0, []).append(p)
+        elif name.startswith("enc.blocks.") or name.startswith("enc.attn_res."):
+            idx = int(name.split(".")[2]) + 1
+            buckets.setdefault(idx, []).append(p)
+        else:
+            buckets.setdefault(n_layers + 1, []).append(p)
+    groups, max_lrs = [], []
+    for depth in sorted(buckets):
+        lr = base_lr * (llrd ** (n_layers + 1 - depth))
+        groups.append({"params": buckets[depth], "lr": lr})
+        max_lrs.append(lr)
+    groups.append({"params": head_params, "lr": base_lr * head_mult})
+    max_lrs.append(base_lr * head_mult)
+    return groups, max_lrs
 
 
 def hf_tokenizer(path: pathlib.Path):
@@ -84,6 +155,12 @@ def main(argv=None) -> int:
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--head_mult", type=float, default=5.0)
     ap.add_argument("--non_act_weight", type=int, default=6)
+    ap.add_argument("--intent_none_weight", type=float, default=1.0,
+                    help="Weight on intent='none' rows in intent CE loss (e.g. 0.15 prevents non-act rows drowning act intents)")
+    ap.add_argument("--rdrop", type=float, default=0.0, help="R-Drop symmetric KL weight (e.g. 0.8)")
+    ap.add_argument("--supcon", type=float, default=0.0, help="Supervised contrastive loss weight on act intents (e.g. 0.2)")
+    ap.add_argument("--llrd", type=float, default=1.0, help="Layer-wise LR decay factor (e.g. 0.90)")
+    ap.add_argument("--ema", type=float, default=0.0, help="EMA weight decay (e.g. 0.997; 0 disables)")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--heldout", type=pathlib.Path, action="append", default=None,
                     help="EVAL_ONLY folder (decontam_sets.py; repeatable): training rows whose text appears there are dropped")
@@ -106,37 +183,80 @@ def main(argv=None) -> int:
     lab = {"route": {k: i for i, k in enumerate(T.ROUTES)}, "perception": {k: i for i, k in enumerate(T.PERCEPTION)},
            "job": {k: i for i, k in enumerate(T.JOBS)}, "intent": {k: i for i, k in enumerate(intents)}}
     inv = {k: {i: n for n, i in v.items()} for k, v in lab.items()}
+    none_intent_id = lab["intent"].get("none", -1)
+    intent_class_w = None
+    if a.intent_none_weight != 1.0 and none_intent_id >= 0:
+        intent_class_w = torch.ones(len(intents), device=device)
+        intent_class_w[none_intent_id] = a.intent_none_weight
     tok = hf_tokenizer(a.tokenizer)
     model, cfg = build(a.enc, len(intents), tok.vocab_size)
     model.to(device)
+    ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()} if a.ema > 0 else None
     train = [r for r in ex["train"] for _ in range(1 if r["route"] == "act" else a.non_act_weight)]
-    head_params = [p for n, p in model.named_parameters() if not n.startswith("enc.")]
-    opt = torch.optim.AdamW([{"params": model.enc.parameters(), "lr": a.lr},
-                             {"params": head_params, "lr": a.lr * a.head_mult}], weight_decay=0.01)
+    groups, max_lrs = param_groups_llrd(model, a.lr, a.head_mult, a.llrd)
+    opt = torch.optim.AdamW(groups, weight_decay=0.01)
     steps = a.epochs * ((len(train) + a.bs - 1) // a.bs)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[a.lr, a.lr * a.head_mult], total_steps=steps, pct_start=0.1)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=max_lrs, total_steps=steps, pct_start=0.1)
     t0 = time.time()
     best, best_state, log = -1.0, None, []
+
+    def _task_loss(logits, y):
+        lr_, lp, lj, li = logits
+        return (F.cross_entropy(lr_, y["route"]) + 0.5 * F.cross_entropy(lp, y["perception"])
+                + 0.3 * F.cross_entropy(lj, y["job"])
+                + F.cross_entropy(li, y["intent"], weight=intent_class_w, label_smoothing=0.05))
+
     for ep in range(a.epochs):
         model.train()
         tot = 0.0
         for _, enc, y in T.batches(train, tok, lab, a.bs, True, rng):
-            lr_, lp, lj, li = model(enc["input_ids"].to(device), enc["attention_mask"].to(device))
+            ids = enc["input_ids"].to(device)
+            mask = enc["attention_mask"].to(device)
             y = {k: v.to(device) for k, v in y.items()}
-            loss = (F.cross_entropy(lr_, y["route"]) + 0.5 * F.cross_entropy(lp, y["perception"])
-                    + 0.3 * F.cross_entropy(lj, y["job"]) + F.cross_entropy(li, y["intent"], label_smoothing=0.05))
+            if a.rdrop > 0:
+                out1, emb1 = model.forward_with_emb(ids, mask)
+                out2, emb2 = model.forward_with_emb(ids, mask)
+                loss = 0.5 * (_task_loss(out1, y) + _task_loss(out2, y))
+                loss = loss + a.rdrop * (symmetric_kl(out1[0], out2[0]) + symmetric_kl(out1[3], out2[3]))
+                if a.supcon > 0:
+                    loss = loss + a.supcon * supcon_loss(torch.cat([emb1, emb2], dim=0),
+                                                         torch.cat([y["intent"], y["intent"]], dim=0),
+                                                         ignore_index=none_intent_id)
+            else:
+                out1, emb1 = model.forward_with_emb(ids, mask)
+                loss = _task_loss(out1, y)
+                if a.supcon > 0:
+                    loss = loss + a.supcon * supcon_loss(emb1, y["intent"], ignore_index=none_intent_id)
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             sched.step()
+            if ema_state is not None:
+                d = a.ema
+                with torch.no_grad():
+                    for k, v in model.state_dict().items():
+                        if v.is_floating_point():
+                            ema_state[k].mul_(d).add_(v.detach(), alpha=1.0 - d)
+                        else:
+                            ema_state[k].copy_(v)
             tot += float(loss.detach())
         dev = T.evaluate(model, ex["dev"], tok, lab, inv, acts, device)
         score = dev["route_acc"] + dev["intent_acc"]
+        cand_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if ema_state is not None:
+            live_backup = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            model.load_state_dict(ema_state)
+            dev_ema = T.evaluate(model, ex["dev"], tok, lab, inv, acts, device)
+            score_ema = dev_ema["route_acc"] + dev_ema["intent_acc"]
+            if score_ema > score:
+                dev, score = dev_ema, score_ema
+                cand_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
+            model.load_state_dict(live_backup)
         log.append({"epoch": ep + 1, "loss": round(tot, 2), **{k: dev[k] for k in ("route_acc", "intent_acc", "argv_exact")}})
         print(json.dumps(log[-1]), flush=True)
         if score > best:
-            best, best_state = score, {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best, best_state = score, cand_state
     model.load_state_dict(best_state)
     test = T.evaluate(model, ex["test"], tok, lab, inv, acts, device)
     a.out.mkdir(parents=True, exist_ok=True)
@@ -147,7 +267,9 @@ def main(argv=None) -> int:
     metrics = {"device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu", "encoder": a.enc,
                "train_rows": len(train), "train_dropped_eval_overlap": dropped, "dev_rows": len(ex["dev"]), "test_rows": len(ex["test"]),
                "train_seconds": round(time.time() - t0, 1), "epochs": log, "test": test,
-               "hparams": {k: v for k, v in vars(a).items() if k in ("epochs", "bs", "lr", "head_mult", "non_act_weight", "seed")}, "heldout": [str(h) for h in a.heldout]}
+               "hparams": {k: v for k, v in vars(a).items() if k in ("epochs", "bs", "lr", "head_mult", "non_act_weight",
+                                                                      "intent_none_weight", "rdrop", "supcon", "llrd", "ema", "seed")},
+               "heldout": [str(h) for h in a.heldout]}
     (a.out / "metrics.json").write_text(json.dumps(metrics, indent=1))
     print(json.dumps({"test": test, "train_seconds": metrics["train_seconds"]}, indent=1))
     return 0

@@ -77,6 +77,29 @@ class ObuntuEncTests(unittest.TestCase):
             )
             self.assertGreater(out.stat().st_size, 1000)
 
+    def test_contrastive_rdrop_and_supcon_losses(self):
+        import pretrain_contrastive as PC
+        import train_s1_scratch as TS
+        torch.manual_seed(1)
+        z1 = torch.randn(8, 32, requires_grad=True)
+        z2 = z1 + 0.05 * torch.randn(8, 32)
+        loss_nce = PC.info_nce_loss(z1, z2, tau=0.05)
+        self.assertTrue(torch.isfinite(loss_nce))
+        loss_nce.backward()
+        self.assertIsNotNone(z1.grad)
+
+        p = torch.randn(6, 10, requires_grad=True)
+        q = torch.randn(6, 10, requires_grad=True)
+        kl = TS.symmetric_kl(p, q)
+        self.assertGreater(float(kl), 0.0)
+
+        emb = torch.randn(8, 32, requires_grad=True)
+        labels = torch.tensor([0, 0, 1, 1, 2, 2, -1, -1])
+        sc = TS.supcon_loss(emb, labels, ignore_index=-1)
+        self.assertTrue(torch.isfinite(sc))
+        self.assertGreater(float(sc), 0.0)
+
+
 
 if __name__ == "__main__":
     unittest.main()
