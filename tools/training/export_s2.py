@@ -147,12 +147,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--keep-bf16", action="store_true")
     ap.add_argument("--skip-smoke", action="store_true")
     ap.add_argument("--no-gpu", action="store_true", help="CPU only, even if a CUDA llama.cpp build exists (GPU in use)")
+    ap.add_argument("--prune-english", action="store_true", help="losslessly prune non-Latin/multilingual tokens before GGUF conversion")
     a = ap.parse_args(argv)
     global CUDA_LIB
     CUDA_LIB = a.cuda_lib
     a.out.mkdir(parents=True, exist_ok=True)
-    rep: dict = {"name": a.name, "base": pathlib.Path(a.base).name, "quant": a.quant}
+    rep: dict = {"name": a.name, "base": pathlib.Path(a.base).name, "quant": a.quant, "english_pruned": a.prune_english}
     merged = a.out / "merged"
+    export_src = a.out / "merged-en" if a.prune_english else merged
     bf16 = a.out / f"{a.name}-bf16.gguf"
     q = a.out / f"{a.name}-{a.quant}.gguf"
     t0 = time.time()
@@ -160,9 +162,15 @@ def main(argv: list[str] | None = None) -> int:
         if not bf16.exists():
             if not (merged / "config.json").exists():
                 merge(a.base, a.adapter, merged)
-            env = dict(os.environ, PYTHONPATH=str(a.llama / "gguf-py"), CUDA_VISIBLE_DEVICES="")
-            subprocess.run(["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"), str(merged),
-                            "--outtype", "bf16", "--outfile", str(bf16)], check=True, env=env)
+            if a.prune_english:
+                import prune_vocab_en
+                if not (export_src / "config.json").exists():
+                    rep["vocab_prune"] = prune_vocab_en.prune_checkpoint(merged, export_src)
+                prune_vocab_en.convert_to_gguf(a.llama, a.base, export_src, bf16, outtype="bf16", mmproj=False)
+            else:
+                env = dict(os.environ, PYTHONPATH=str(a.llama / "gguf-py"), CUDA_VISIBLE_DEVICES="")
+                subprocess.run(["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"), str(merged),
+                                "--outtype", "bf16", "--outfile", str(bf16)], check=True, env=env)
         subprocess.run(["nice", "-n", "19", str(a.llama / "build-cpu/bin/llama-quantize"), str(bf16), str(q), a.quant,
                         str(a.threads)], check=True)
     rep["export_seconds"] = round(time.time() - t0, 1)
@@ -171,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
         rep["bf16_mib"] = round(bf16.stat().st_size / 2**20, 1)
         if not a.keep_bf16:
             bf16.unlink()
+    if export_src != merged and export_src.exists() and not a.keep_merged:
+        shutil.rmtree(export_src)
     if merged.exists() and not a.keep_merged:
         shutil.rmtree(merged)
     rep["bench_cpu"] = bench(a.llama / "build-cpu/bin/llama-bench", q, a.threads, gpu=False)
