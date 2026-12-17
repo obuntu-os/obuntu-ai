@@ -143,45 +143,57 @@ TXT
 
 pkg_actor() {
   local src="$MODELS_DIR/release/obuntu-actor"
-  local gguf="$src/obuntu-actor-Q8_0.gguf"
-  local mmproj="$src/obuntu-actor-mmproj-f16.gguf"
-  if [[ ! -f "$gguf" || ! -f "$mmproj" ]]; then
-    echo "[skip] actor: $gguf or $mmproj not found (run tools/training/actor/export_actor.py first)"
+  local gguf="" mmproj=""
+  for cand in "$src/obuntu-actor-Q5_K_M.gguf" "$src/obuntu-actor-Q4_K_M.gguf" "$src/obuntu-actor-Q8_0.gguf"; do
+    [[ -f "$cand" ]] && { gguf="$cand"; break; }
+  done
+  for cand in "$src/obuntu-actor-mmproj-q8_0.gguf" "$src/obuntu-actor-mmproj-f16.gguf"; do
+    [[ -f "$cand" ]] && { mmproj="$cand"; break; }
+  done
+  if [[ -z "$gguf" || -z "$mmproj" ]]; then
+    echo "[skip] actor: GGUF or mmproj not found in $src (run tools/training/actor/export_actor.py first)"
     return 0
   fi
-  # Split language GGUF and vision mmproj into two .debs so every release asset stays under 2 GiB.
+  local gguf_base mmproj_base quant_label mm_label
+  gguf_base="$(basename "$gguf")"
+  mmproj_base="$(basename "$mmproj")"
+  quant_label="${gguf_base#obuntu-actor-}"; quant_label="${quant_label%.gguf}"
+  mm_label="${mmproj_base#obuntu-actor-mmproj-}"; mm_label="${mm_label%.gguf}"
+
+  # Split language GGUF and vision mmproj into two .debs so every release asset stays fast and well under 2 GiB.
   local st_vis="$STAGE_ROOT/actor-vision"
   mkdir -p "$st_vis"
-  cp -a "$mmproj" "$st_vis/obuntu-actor-mmproj-f16.gguf"
+  cp -a "$mmproj" "$st_vis/$mmproj_base"
   cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st_vis/LICENSE-vision-APACHE-2.0.txt"
-  cat > "$st_vis/ATTRIBUTION-vision.txt" <<'TXT'
+  cat > "$st_vis/ATTRIBUTION-vision.txt" <<TXT
 Obuntu Computer-Use Actor Vision Projector (Open Weights)
 License: Apache License 2.0 (see LICENSE-vision-APACHE-2.0.txt)
-Format: GGUF mmproj (f16) — vision encoder and multimodal projector from GUI-Owl-1.5-2B (Apache-2.0)
+Format: GGUF mmproj (${mm_label}) — vision encoder and multimodal projector from GUI-Owl-1.5-2B (Apache-2.0)
 converted to GGUF mmproj format for llama.cpp / Ollama / Obuntu Pilot.
 TXT
   "$BUILD_DEB" obuntu-model-actor-vision "$VERSION" "$st_vis" actor "$DEBS_DIR" "" \
-    "Obuntu computer-use Actor vision projector (GGUF mmproj f16)"
+    "Obuntu computer-use Actor vision projector (GGUF mmproj ${mm_label})"
 
   local st="$STAGE_ROOT/actor"
   mkdir -p "$st"
-  cp -a "$gguf" "$st/obuntu-actor-Q8_0.gguf"
+  cp -a "$gguf" "$st/$gguf_base"
   sanitize_export_json "$src/export.json" "$st/export.json"
   cp -a "$LICENSES_DIR/APACHE-2.0.txt" "$st/LICENSE-APACHE-2.0.txt"
-  cat > "$st/Modelfile" <<'MF'
-FROM ./obuntu-actor-Q8_0.gguf
+  cat > "$st/Modelfile" <<MF
+FROM ./${gguf_base}
 PARAMETER temperature 0
 PARAMETER num_ctx 4096
 MF
-  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+  cat > "$st/ATTRIBUTION.txt" <<TXT
 Obuntu Computer-Use Actor (Open Weights)
 License: Apache License 2.0 (see LICENSE-APACHE-2.0.txt)
-Format: GGUF (Q8_0 + mmproj f16) — compatible with llama.cpp (llama-server --mmproj), Ollama, and Obuntu Pilot
+Format: GGUF (${quant_label} + mmproj ${mm_label}) — compatible with llama.cpp (llama-server --mmproj), Ollama, and Obuntu Pilot
 
 Base Model & Modification Notice (Apache-2.0 Section 4):
   Derived from mPLUG/GUI-Owl-1.5-2B (Apache-2.0, Qwen3-VL architecture).
   Modifications by Obuntu Contributors: LoRA fine-tuned for Obuntu Pilot JSON actions and Linux
-  desktop grounding, merged into base weights, converted to GGUF, and quantised to Q8_0.
+  desktop grounding, merged into base weights, losslessly pruned of non-Latin multilingual
+  vocabulary tokens for English-only efficiency, converted to GGUF, and quantised to ${quant_label}.
 
 Training Dataset Attributions (train splits only; all eval/benchmark sets strictly excluded):
   - ServiceNow/GroundCUA: MIT (held-out apps excluded from training)
@@ -189,11 +201,13 @@ Training Dataset Attributions (train splits only; all eval/benchmark sets strict
   - Obuntu Gym synthetic trajectories: MIT (obuntu-os/obuntu-ai)
 TXT
   "$BUILD_DEB" obuntu-model-actor "$VERSION" "$st" actor "$DEBS_DIR" "obuntu-model-actor-vision (= ${VERSION})" \
-    "Obuntu on-device computer-use Actor model (GGUF Q8_0)"
-  cp -a "$gguf" "$REL_DIR/obuntu-actor-Q8_0.gguf"
-  cp -a "$mmproj" "$REL_DIR/obuntu-actor-mmproj-f16.gguf"
+    "Obuntu on-device computer-use Actor model (GGUF ${quant_label})"
+  # Keep only the latest Actor GGUF + mmproj in standalone release directory
+  rm -f "$REL_DIR"/obuntu-actor-*.gguf
+  cp -a "$gguf" "$REL_DIR/$gguf_base"
+  cp -a "$mmproj" "$REL_DIR/$mmproj_base"
   cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor.Modelfile"
-  echo "[ok] actor + actor-vision packaged"
+  echo "[ok] actor (${quant_label}) + actor-vision (${mm_label}) packaged"
 }
 
 pkg_actor_lite() {
