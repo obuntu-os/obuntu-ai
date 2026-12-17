@@ -58,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--name", default="obuntu-actor")
     ap.add_argument("--quant", default="Q8_0")
+    ap.add_argument("--mmproj-type", choices=["f16", "bf16", "q8_0"], default="f16",
+                    help="vision projector GGUF precision (q8_0 cuts mmproj size ~45%)")
+    ap.add_argument("--prune-english", action="store_true",
+                    help="losslessly prune non-Latin/multilingual tokens before GGUF conversion")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--keep-merged", action="store_true")
     ap.add_argument("--keep-f16", action="store_true")
@@ -65,9 +69,10 @@ def main(argv: list[str] | None = None) -> int:
 
     a.out.mkdir(parents=True, exist_ok=True)
     merged = a.out / "merged"
+    export_src = a.out / "merged-en" if a.prune_english else merged
     f16 = a.out / f"{a.name}-f16.gguf"
     q = a.out / f"{a.name}-{a.quant}.gguf"
-    mmproj = a.out / f"{a.name}-mmproj-f16.gguf"
+    mmproj = a.out / f"{a.name}-mmproj-{a.mmproj_type}.gguf"
 
     t0 = time.time()
     env = dict(os.environ, PYTHONPATH=str(a.llama / "gguf-py"), CUDA_VISIBLE_DEVICES="")
@@ -75,11 +80,17 @@ def main(argv: list[str] | None = None) -> int:
     if need_merged and not (merged / "config.json").exists():
         merge(a.base, a.adapter, merged)
 
+    prune_rep = None
+    if a.prune_english and need_merged and not (export_src / "config.json").exists():
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+        import prune_vocab_en
+        prune_rep = prune_vocab_en.prune_checkpoint(merged, export_src)
+
     if not q.exists():
         if not f16.exists():
             subprocess.run(
                 ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
-                 str(merged), "--outtype", "f16", "--outfile", str(f16)],
+                 str(export_src), "--outtype", "f16", "--outfile", str(f16)],
                 check=True, env=env,
             )
         subprocess.run(
@@ -91,24 +102,30 @@ def main(argv: list[str] | None = None) -> int:
     if not mmproj.exists():
         subprocess.run(
             ["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"),
-             str(merged), "--mmproj", "--outtype", "f16", "--outfile", str(mmproj)],
+             str(export_src), "--mmproj", "--outtype", a.mmproj_type, "--outfile", str(mmproj)],
             check=True, env=env,
         )
 
     if f16.exists() and not a.keep_f16:
         f16.unlink()
+    if export_src != merged and export_src.exists() and not a.keep_merged:
+        shutil.rmtree(export_src)
     if merged.exists() and not a.keep_merged:
         shutil.rmtree(merged)
 
     rep = {
         "name": a.name,
         "quant": a.quant,
+        "mmproj_type": a.mmproj_type,
+        "english_pruned": a.prune_english,
         "export_seconds": round(time.time() - t0, 1),
         "gguf": {"file": q.name, "bytes": q.stat().st_size, "mib": round(q.stat().st_size / 2**20, 1), "sha256": sha256(q)},
         "mmproj": {"file": mmproj.name, "bytes": mmproj.stat().st_size, "mib": round(mmproj.stat().st_size / 2**20, 1), "sha256": sha256(mmproj)},
         "recommended_llama_server_flags": ["--flash-attn", "on", "--ctx-size", "4096"],
         "recommended_image_long_edge_px": 1536,
     }
+    if prune_rep is not None:
+        rep["vocab_prune"] = prune_rep
     (a.out / "export.json").write_text(json.dumps(rep, indent=1) + "\n")
     print(json.dumps(rep, indent=1))
     return 0
