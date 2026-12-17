@@ -233,8 +233,21 @@ def loss_fn(out, hm, ind, wh, off, mask):
     return l_hm + 0.5 * l_wh + l_off, (l_hm.item(), l_wh.item(), l_off.item())
 
 
+def nms_boxes(boxes: torch.Tensor, scores: torch.Tensor, iou_max: float = 0.6) -> torch.Tensor:
+    """Class-agnostic greedy NMS matching runtime screen_det.py."""
+    if len(boxes) <= 1 or iou_max <= 0:
+        return torch.arange(len(boxes), device=boxes.device)
+    order = torch.argsort(scores, descending=True)
+    keep: list[int] = []
+    m = iou(boxes, boxes)
+    for idx in order.tolist():
+        if all(float(m[idx, k]) <= iou_max for k in keep):
+            keep.append(idx)
+    return torch.tensor(keep, dtype=torch.long, device=boxes.device)
+
+
 @torch.no_grad()
-def decode(out, k: int = 300, thresh: float = 0.25):
+def decode(out, k: int = 300, thresh: float = 0.25, nms_iou: float = 0.6):
     phm, pwh, poff = out
     heat = phm.sigmoid()
     keep = (F.max_pool2d(heat, 3, stride=1, padding=1) == heat).float()
@@ -254,7 +267,12 @@ def decode(out, k: int = 300, thresh: float = 0.25):
         cx = (xs[b][sel] + ofb[0]) * STRIDE
         cy = (ys[b][sel] + ofb[1]) * STRIDE
         boxes = torch.stack([cx - whb[0] / 2, cy - whb[1] / 2, cx + whb[0] / 2, cy + whb[1] / 2], -1)
-        res.append((boxes, cls[b][sel], s[sel]))
+        sc_b = s[sel]
+        cl_b = cls[b][sel]
+        if nms_iou > 0 and len(boxes) > 1:
+            ki = nms_boxes(boxes, sc_b, nms_iou)
+            boxes, cl_b, sc_b = boxes[ki], cl_b[ki], sc_b[ki]
+        res.append((boxes, cl_b, sc_b))
     return res
 
 
@@ -268,8 +286,8 @@ def iou(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def evaluate(model, rows, size, device, limit: int = 400, thresh: float = 0.25):
-    """Element recall/precision at IoU 0.5 (class-agnostic) + class accuracy on matched boxes."""
+def evaluate(model, rows, size, device, limit: int = 400, thresh: float = 0.34, nms_iou: float = 0.6):
+    """Element recall/precision at IoU 0.5 (class-agnostic, after runtime NMS) + class accuracy on matched boxes."""
     model.eval()
     ds = ScreenData(rows[:limit], size=size, train=False)
     tp = fp = fn = cls_ok = 0
@@ -278,7 +296,7 @@ def evaluate(model, rows, size, device, limit: int = 400, thresh: float = 0.25):
         x, hm, ind, wh, off, mask = ds[i]
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
             out = model(x.unsqueeze(0).to(device))
-        boxes, cls, _ = decode([o.float() for o in out], thresh=thresh)[0]
+        boxes, cls, _ = decode([o.float() for o in out], thresh=thresh, nms_iou=nms_iou)[0]
         r = ds.rows[i]
         sc = size / max(r["width"], r["height"])
         gt = torch.tensor([[b[0] * sc, b[1] * sc, b[2] * sc, b[3] * sc] for b in r["boxes"]], device=device)
@@ -315,6 +333,10 @@ def train(a):
     tr, va = split(rows)
     print(json.dumps({"train_screens": len(tr), "val_screens": len(va)}), flush=True)
     model = ScreenDet().to(device).to(memory_format=torch.channels_last)
+    if a.init:
+        ck0 = torch.load(a.init, map_location=device, weights_only=False)
+        model.load_state_dict(ck0["model"])
+        print(json.dumps({"init_from": a.init, "prev_step": ck0.get("step"), "prev_eval": ck0.get("eval")}), flush=True)
     print(json.dumps({"params_m": round(sum(p.numel() for p in model.parameters()) / 1e6, 2)}), flush=True)
     dl = torch.utils.data.DataLoader(ScreenData(tr, size=a.size), batch_size=a.batch, shuffle=True,
                                      num_workers=a.workers, drop_last=True, persistent_workers=a.workers > 0,
@@ -364,7 +386,8 @@ def cmd_eval(a):
     model.load_state_dict(ck["model"])
     model.to(device)
     rows = [json.loads(l) for p in a.data for l in open(p)]
-    print(json.dumps({"thresh": a.thresh, **evaluate(model, rows, ck["size"], device, limit=a.limit, thresh=a.thresh)}))
+    print(json.dumps({"thresh": a.thresh, "nms_iou": a.nms_iou,
+                      **evaluate(model, rows, ck["size"], device, limit=a.limit, thresh=a.thresh, nms_iou=a.nms_iou)}))
 
 
 def export(a):
@@ -394,12 +417,14 @@ def main(argv=None):
     t.add_argument("--lr", type=float, default=2e-3)
     t.add_argument("--workers", type=int, default=3)
     t.add_argument("--eval-every", type=int, default=2000)
+    t.add_argument("--init", default="", help="optional checkpoint (best.pt) to continue fine-tuning from")
     e = sub.add_parser("eval")
     e.add_argument("--ckpt", required=True)
     e.add_argument("--data", action="append", required=True)
     e.add_argument("--limit", type=int, default=400)
     e.add_argument("--cpu", action="store_true")
-    e.add_argument("--thresh", type=float, default=0.25)
+    e.add_argument("--thresh", type=float, default=0.34)
+    e.add_argument("--nms-iou", type=float, default=0.6)
     x = sub.add_parser("export")
     x.add_argument("--ckpt", required=True)
     x.add_argument("--out", required=True)
