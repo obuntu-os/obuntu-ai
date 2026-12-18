@@ -164,10 +164,13 @@ def main(argv=None) -> int:
             bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16,
         )
     base_model = AutoModelForImageTextToText.from_pretrained(
-        a.base, quantization_config=qcfg, dtype=torch.bfloat16, device_map="cuda:0",
+        a.base, quantization_config=qcfg, dtype=torch.bfloat16, device_map="cuda:0", use_kernels=False,
     )
     model = PeftModel.from_pretrained(base_model, a.adapter, is_trainable=True)
     model.config.use_cache = False
+    model.gradient_checkpointing_enable()
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0)
 
     t0 = time.monotonic()
