@@ -8,6 +8,7 @@
 //     -> 448px crosshair self-verification -> 2x2 overlapping 4K tile scan)
 //   - 100% compatible with standard GGUF + mmproj open-weight models.
 
+#include "ggml-backend.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -232,6 +233,12 @@ class ObuntuInferEngine {
 public:
     bool init(const std::string & model_path, const std::string & mmproj_path,
               int n_gpu_layers, int n_ctx, int n_threads, int image_min_tokens) {
+        ggml_backend_load_all();
+        if (const char * bdir = std::getenv("OBUNTU_BACKEND_DIR"); bdir && *bdir) {
+            ggml_backend_load_all_from_path(bdir);
+        } else {
+            ggml_backend_load_all_from_path(OBUNTU_DEFAULT_BACKEND_DIR);
+        }
         llama_backend_init();
 
         auto mparams = llama_model_default_params();
