@@ -1,0 +1,88 @@
+"""Unit tests for 100% from-scratch Obuntu Grounder and FastConformer-CTC STT."""
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import grounder_scratch_train as GS  # noqa: E402
+import stt_scratch_train as SS  # noqa: E402
+
+
+class ScratchGrounderTests(unittest.TestCase):
+    def test_held_out_app_filter(self) -> None:
+        self.assertTrue(GS.is_held_out_app("GIMP 2.10"))
+        self.assertTrue(GS.is_held_out_app("Visual Studio Code"))
+        self.assertTrue(GS.is_held_out_app("Mozilla Firefox"))
+        self.assertFalse(GS.is_held_out_app("Nautilus"))
+        self.assertFalse(GS.is_held_out_app("LibreOffice Writer"))
+
+    def test_encode_text_bytes_roundtrip_bounds(self) -> None:
+        ids = GS.encode_text_bytes("Click Save icon")
+        self.assertEqual(len(ids), GS.MAX_TEXT_LEN)
+        self.assertEqual(ids[0], 1)
+        self.assertIn(2, ids)
+        self.assertTrue(all(0 <= i < 260 for i in ids))
+
+    def test_gaussian_heatmap_and_decode_exact(self) -> None:
+        hm, ix, iy, dx, dy = GS.make_gaussian_heatmap(0.25, 0.75, hm_w=160, hm_h=96)
+        self.assertEqual(hm.shape, (96, 160))
+        self.assertEqual((ix, iy), (40, 72))
+        logits = (hm - 0.5) * 10.0
+        offs = np.zeros((2, 96, 160), dtype=np.float32)
+        offs[0, iy, ix] = dx
+        offs[1, iy, ix] = dy
+        px, py, conf = GS.decode_heatmap_point(logits, offs)
+        self.assertAlmostEqual(px, 0.25, places=3)
+        self.assertAlmostEqual(py, 0.75, places=3)
+        self.assertGreater(conf, 0.9)
+
+    def test_grounder_forward_if_torch_available(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        m = GS.build_model(d_text=64, vis_dims=(16, 32, 64, 96))
+        img = torch.randn(2, 3, 128, 160)
+        tok = torch.ones(2, GS.MAX_TEXT_LEN, dtype=torch.long)
+        hm, off, wh = m(img, tok)
+        self.assertEqual(tuple(hm.shape), (2, 32, 40))
+        self.assertEqual(tuple(off.shape), (2, 2, 32, 40))
+        self.assertEqual(tuple(wh.shape), (2, 2, 32, 40))
+        loss = GS.centernet_focal_loss(hm, torch.zeros_like(hm))
+        self.assertTrue(torch.isfinite(loss).item())
+
+
+class ScratchSttTests(unittest.TestCase):
+    def test_ctc_greedy_decode(self) -> None:
+        ids = SS.text_to_ids("Open Firefox now!")
+        # Simulate CTC repeated tokens + blanks
+        ctc_seq = [0, ids[0], ids[0], 0, ids[1], ids[2], ids[2], 0] + ids[3:]
+        self.assertEqual(SS.ctc_greedy_decode(ctc_seq), "open firefox now")
+
+    def test_compute_log_mel_shape_and_finite(self) -> None:
+        wav = np.sin(np.linspace(0, 440 * 2 * np.pi, 16000)).astype(np.float32)
+        mel = SS.compute_log_mel(wav)
+        self.assertEqual(mel.shape[1], 80)
+        self.assertGreater(mel.shape[0], 90)
+        self.assertTrue(np.isfinite(mel).all())
+
+    def test_fastconformer_forward_if_torch_available(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        m = SS.build_model(n_mels=80, d_model=64, n_layers=2, n_heads=4)
+        mel = torch.randn(2, 160, 80)
+        lens = torch.tensor([160, 120], dtype=torch.long)
+        logits, out_lens = m(mel, lens)
+        self.assertEqual(logits.shape[0], 2)
+        self.assertEqual(logits.shape[2], len(SS.VOCAB))
+        self.assertTrue((out_lens <= logits.shape[1]).all().item())
+
+
+if __name__ == "__main__":
+    unittest.main()
