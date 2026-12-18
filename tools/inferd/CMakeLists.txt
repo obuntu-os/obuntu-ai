@@ -66,6 +66,7 @@ if (OBUNTU_NATIVE_ARCH)
 endif()
 
 get_filename_component(LLAMA_RUNTIME_DIR "${LLAMA_LIBRARY}" DIRECTORY)
+target_compile_definitions(obuntu-inferd PRIVATE OBUNTU_DEFAULT_BACKEND_DIR="${LLAMA_RUNTIME_DIR}")
 set_target_properties(obuntu-inferd PROPERTIES
   BUILD_RPATH "${LLAMA_RUNTIME_DIR}"
   INSTALL_RPATH "${LLAMA_RUNTIME_DIR};/usr/local/lib/ollama"
