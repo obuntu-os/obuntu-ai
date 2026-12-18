@@ -8,7 +8,7 @@
 #
 # Usage:
 #   scripts/package-models.sh [--version 0.1.0] [--models-dir DIR] [--out DIR] [MODEL...]
-#   Models: s1 s2 actor actor-lite actor-pointer ocr screen-det verifier  (default: all available)
+#   Models: s1 s2 actor actor-pro actor-lite actor-pointer ocr screen-det verifier stt-en  (default: all available)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +40,7 @@ REL_DIR="$OUT_DIR/release"
 mkdir -p "$DEBS_DIR" "$REL_DIR"
 
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
-  TARGETS=(s1 s2 actor actor-lite actor-pointer ocr screen-det verifier)
+  TARGETS=(s1 s2 actor actor-pro actor-lite actor-pointer ocr screen-det verifier stt-en)
 fi
 
 STAGE_ROOT="$(mktemp -d)"
@@ -237,6 +237,76 @@ TXT
   echo "[ok] actor (${quant_label}) + actor-vision (${mm_label}) packaged"
 }
 
+pkg_actor_pro() {
+  local src="$MODELS_DIR/release/obuntu-actor-pro"
+  [[ -d "$src" ]] || src="$MODELS_DIR/actor-pro/gguf"
+  local gguf="" mmproj=""
+  for cand in "$src/obuntu-actor-pro-IQ4_XS.gguf" "$src/obuntu-actor-pro-Q4_K_M.gguf" "$src/obuntu-actor-pro-Q5_K_M.gguf"; do
+    [[ -f "$cand" ]] && { gguf="$cand"; break; }
+  done
+  for cand in "$src/obuntu-actor-pro-mmproj-q8_0.gguf" "$src/obuntu-actor-pro-mmproj-f16.gguf"; do
+    [[ -f "$cand" ]] && { mmproj="$cand"; break; }
+  done
+  if [[ -z "$gguf" || -z "$mmproj" ]]; then
+    echo "[skip] actor-pro: GGUF or mmproj not found in $src"
+    return 0
+  fi
+  local gguf_base mmproj_base quant_label mm_label
+  gguf_base="$(basename "$gguf")"
+  mmproj_base="$(basename "$mmproj")"
+  quant_label="${gguf_base#obuntu-actor-pro-}"; quant_label="${quant_label%.gguf}"
+  mm_label="${mmproj_base#obuntu-actor-pro-mmproj-}"; mm_label="${mm_label%.gguf}"
+
+  local st_vis="$STAGE_ROOT/actor-pro-vision"
+  mkdir -p "$st_vis"
+  cp -a "$mmproj" "$st_vis/$mmproj_base"
+  cp -a "$LICENSES_DIR/MIT.txt" "$st_vis/LICENSE-actor-pro-vision.txt"
+  cat > "$st_vis/ATTRIBUTION-vision.txt" <<TXT
+Obuntu Pro Computer-Use Actor Vision Projector (Open Weights)
+License: MIT (see LICENSE-actor-pro-vision.txt)
+Format: GGUF mmproj (${mm_label}) — vision encoder and multimodal projector from mPLUG/GUI-Owl-1.5-4B-Instruct (MIT)
+converted to GGUF mmproj format for llama.cpp / Ollama / Obuntu Pilot.
+TXT
+  "$BUILD_DEB" obuntu-model-actor-pro-vision "$VERSION" "$st_vis" actor-pro "$DEBS_DIR" "" \
+    "Obuntu Pro 4B computer-use Actor vision projector (GGUF mmproj ${mm_label})"
+
+  local st="$STAGE_ROOT/actor-pro"
+  mkdir -p "$st"
+  cp -a "$gguf" "$st/$gguf_base"
+  sanitize_export_json "$src/export.json" "$st/export.json"
+  cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-actor-pro.txt"
+  cat > "$st/Modelfile" <<MF
+FROM ./${gguf_base}
+PARAMETER temperature 0
+PARAMETER num_ctx 4096
+MF
+  cat > "$st/ATTRIBUTION.txt" <<TXT
+Obuntu Pro Computer-Use Actor (4B Open Weights)
+License: MIT (see LICENSE-actor-pro.txt)
+Format: GGUF (${quant_label} + mmproj ${mm_label}) — compatible with llama.cpp (llama-server --mmproj), Ollama, and Obuntu Pilot
+
+Base Model & Modifications:
+  Derived from mPLUG/GUI-Owl-1.5-4B-Instruct (MIT, Qwen3-VL architecture).
+  Modifications by Obuntu Contributors: 4-bit QLoRA fine-tuned for Obuntu Pilot JSON actions,
+  relative spatial reasoning, multi-scale zoomed crop grounding, and pro desktop components,
+  merged into base weights, losslessly pruned of non-Latin multilingual vocabulary tokens for
+  English-only efficiency, converted to GGUF, and quantised to ${quant_label}.
+
+Training Dataset Attributions (train splits only; all eval/benchmark sets strictly excluded):
+  - ServiceNow/GroundCUA: MIT (6 held-out apps excluded from training)
+  - xlangai/Jedi (component_v1_130k, doc_scroll, ethercalc, os_layout): Apache-2.0
+  - OS-Atlas Linux Desktop subset: Apache-2.0
+  - Obuntu Gym & synthetic spatial/crop generators: MIT (obuntu-os/obuntu-ai)
+TXT
+  "$BUILD_DEB" obuntu-model-actor-pro "$VERSION" "$st" actor-pro "$DEBS_DIR" "obuntu-model-actor-pro-vision (= ${VERSION})" \
+    "Obuntu Pro 4B on-device computer-use Actor model (GGUF ${quant_label})"
+  rm -f "$REL_DIR"/obuntu-actor-pro-Q*.gguf "$REL_DIR"/obuntu-actor-pro-IQ*.gguf "$REL_DIR"/obuntu-actor-pro-mmproj-*.gguf
+  cp -a "$gguf" "$REL_DIR/$gguf_base"
+  cp -a "$mmproj" "$REL_DIR/$mmproj_base"
+  cp -a "$st/Modelfile" "$REL_DIR/obuntu-actor-pro.Modelfile"
+  echo "[ok] actor-pro (${quant_label}) + actor-pro-vision (${mm_label}) packaged"
+}
+
 pkg_actor_lite() {
   local src="$MODELS_DIR/release/obuntu-actor-text-lite"
   local gguf="$src/obuntu-actor-lite-Q4_K_M.gguf"
@@ -386,16 +456,52 @@ TXT
   echo "[ok] verifier packaged"
 }
 
+pkg_stt_en() {
+  local src="$MODELS_DIR/stt-en"
+  if [[ ! -f "$src/model.bin" || ! -f "$src/config.json" ]]; then
+    echo "[skip] stt-en: $src/model.bin not found"
+    return 0
+  fi
+  local st="$STAGE_ROOT/stt-en"
+  mkdir -p "$st"
+  for f in config.json model.bin preprocessor_config.json tokenizer.json vocabulary.json; do
+    [[ -f "$src/$f" ]] && cp -a "$src/$f" "$st/"
+  done
+  cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-stt-en.txt"
+  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+Obuntu English Speech-to-Text Specialist (obuntu-stt-en, Open Weights)
+License: MIT (see LICENSE-stt-en.txt)
+Format: CTranslate2 int8 (drop-in compatible with faster-whisper and Obuntu Dictation)
+Modular per-language design: English-only specialist; additional language packs ship separately.
+
+Base Model & Modifications:
+  Derived from distil-whisper/distil-small.en (MIT).
+  Modifications by Obuntu Contributors: attention-only LoRA fine-tuned on decontaminated
+  English speech including British English voice-assistant phrasing, merged into base weights,
+  and converted to CTranslate2 int8.
+
+Training Dataset Attributions (train splits only; all eval/benchmark sets strictly excluded):
+  - OpenSLR LibriSpeech ASR (train-clean-100): CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+  - PolyAI MInDS-14 (en-GB / en-US / en-AU train split): CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+TXT
+  "$BUILD_DEB" obuntu-model-stt-en "$VERSION" "$st" stt-en "$DEBS_DIR" "" \
+    "Obuntu English on-device Speech-to-Text model (CTranslate2 int8, faster-whisper)"
+  tar -C "$st" -czf "$REL_DIR/obuntu-stt-en-ct2-int8.tar.gz" .
+  echo "[ok] stt-en packaged"
+}
+
 for t in "${TARGETS[@]}"; do
   case "$t" in
     s1) pkg_s1 ;;
     s2) pkg_s2 ;;
     actor) pkg_actor ;;
+    actor-pro) pkg_actor_pro ;;
     actor-lite) pkg_actor_lite ;;
     actor-pointer) pkg_actor_pointer ;;
     ocr) pkg_ocr ;;
     screen-det) pkg_screen_det ;;
     verifier) pkg_verifier ;;
+    stt-en) pkg_stt_en ;;
     *) echo "Unknown model target: $t" >&2; exit 2 ;;
   esac
 done
