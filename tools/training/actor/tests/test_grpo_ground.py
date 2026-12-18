@@ -36,6 +36,18 @@ class GrpoGroundTests(unittest.TestCase):
         self.assertGreater(adv[0], 0.0)
         self.assertLess(adv[-1], 0.0)
 
+    def test_parse_jedi_xywh_box(self) -> None:
+        b1 = GG.parse_jedi_xywh_box("640, 360, 128, 72", 1280, 720)
+        self.assertIsNotNone(b1)
+        assert b1 is not None
+        self.assertAlmostEqual(b1[0], 0.5, places=4)
+        self.assertAlmostEqual(b1[1], 0.5, places=4)
+        self.assertAlmostEqual(b1[2], 0.6, places=4)
+        self.assertAlmostEqual(b1[3], 0.6, places=4)
+        b2 = GG.parse_jedi_xywh_box("(100.0, 200.0, 50.0, 40.0)", 1000, 1000)
+        self.assertEqual(b2, (0.1, 0.2, 0.15, 0.24))
+        self.assertIsNone(GG.parse_jedi_xywh_box("invalid", 1280, 720))
+
 
 if __name__ == "__main__":
     unittest.main()

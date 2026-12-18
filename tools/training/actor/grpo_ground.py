@@ -70,6 +70,23 @@ def group_advantages(rewards: list[float], eps: float = 1e-4) -> list[float]:
     return [(r - mean) / (std + eps) for r in rewards]
 
 
+def parse_jedi_xywh_box(text: str, img_w: int, img_h: int) -> tuple[float, float, float, float] | None:
+    """Parse Jedi os_layout `(x, y, w, h)` pixel box into normalized `(x0, y0, x1, y1)`."""
+    nums = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", text or "")]
+    if len(nums) < 4 or img_w <= 0 or img_h <= 0:
+        return None
+    x, y, bw, bh = nums[0], nums[1], nums[2], nums[3]
+    if bw <= 0 or bh <= 0:
+        return None
+    x0 = max(0.0, min(1.0, x / img_w))
+    y0 = max(0.0, min(1.0, y / img_h))
+    x1 = max(0.0, min(1.0, (x + bw) / img_w))
+    y1 = max(0.0, min(1.0, (y + bh) / img_h))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0, y0, x1, y1)
+
+
 def load_jedi_os_layout_train(jedi_root: pathlib.Path, limit: int = 4000, seed: int = 42) -> list[dict[str, Any]]:
     """Load strictly non-eval Ubuntu Linux OS layout grounding rows from Apache-2.0 xlangai/Jedi."""
     if (jedi_root / ".EVAL_ONLY").exists():
@@ -78,8 +95,10 @@ def load_jedi_os_layout_train(jedi_root: pathlib.Path, limit: int = 4000, seed: 
     img_dir = jedi_root / "extracted" / "os_layout"
     if not jl.is_file() or not img_dir.is_dir():
         return []
+    from PIL import Image
+
     rows: list[dict[str, Any]] = []
-    pt_re = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
+    size_cache: dict[str, tuple[int, int]] = {}
     with jl.open("r", encoding="utf-8") as f:
         for line in f:
             if not line.strip():
@@ -89,31 +108,24 @@ def load_jedi_os_layout_train(jedi_root: pathlib.Path, limit: int = 4000, seed: 
             img_p = img_dir / img_name
             if not img_p.is_file():
                 continue
-            instr = str(r.get("instruction") or "").strip()
-            bb = r.get("bbox")
-            # Support both explicit bbox [x0,y0,x1,y1] and Qwen conversation format
-            if not instr and isinstance(r.get("conversations"), list) and len(r["conversations"]) >= 2:
-                u = str(r["conversations"][0].get("value") or "")
-                a = str(r["conversations"][1].get("value") or "")
-                instr = re.sub(r"<image>\s*", "", u).strip()
-                m = pt_re.search(a)
-                if m and not bb:
-                    x, y = float(m.group(1)), float(m.group(2))
-                    if x > 1.0 or y > 1.0:
-                        x, y = x / 1000.0, y / 1000.0
-                    # Small tight box around exact labeled point when only center point is stored
-                    bb = [max(0.0, x - 0.015), max(0.0, y - 0.015), min(1.0, x + 0.015), min(1.0, y + 0.015)]
-            if not instr or not bb or len(bb) != 4:
+            if img_name not in size_cache:
+                with Image.open(img_p) as im_hdr:
+                    size_cache[img_name] = im_hdr.size
+            w_img, h_img = size_cache[img_name]
+
+            convs = r.get("conversations") or []
+            human_msg = next((str(c.get("value") or "") for c in convs if c.get("from") in ("human", "user")), "")
+            gpt_msg = next((str(c.get("value") or "") for c in reversed(convs) if c.get("from") in ("gpt", "assistant")), "")
+            instr = re.sub(r"<image>\s*", "", human_msg).strip()
+            if not instr or not gpt_msg:
                 continue
-            x0, y0, x1, y1 = [float(v) for v in bb]
-            if max(x0, y0, x1, y1) > 1.5:
-                w_img = float(r.get("width") or 1920)
-                h_img = float(r.get("height") or 1080)
-                x0, x1 = x0 / w_img, x1 / w_img
-                y0, y1 = y0 / h_img, y1 / h_img
-            if x1 <= x0 or y1 <= y0 or x0 < 0 or y0 < 0 or x1 > 1.0 or y1 > 1.0:
+            # Keep instruction crisp (first ~320 chars preserves visual + functional cue without bloating context)
+            if len(instr) > 360:
+                instr = instr[:360].rsplit(" ", 1)[0]
+            bbox = parse_jedi_xywh_box(gpt_msg, w_img, h_img)
+            if bbox is None:
                 continue
-            rows.append({"image": img_p, "instruction": instr, "bbox": (x0, y0, x1, y1)})
+            rows.append({"image": img_p, "instruction": instr, "bbox": bbox})
     rng = random.Random(seed)
     rng.shuffle(rows)
     return rows[:limit]
