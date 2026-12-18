@@ -17,6 +17,7 @@ import base64
 import collections
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -90,6 +91,34 @@ def crop_box_around(pt: tuple[float, float], w: int, h: int, crop_w: int, crop_h
     x0 = max(0, min(w - cw, x0))
     y0 = max(0, min(h - ch, y0))
     return x0, y0, x0 + cw, y0 + ch
+
+
+def norm_distance(p1: tuple[float, float], p2: tuple[float, float], w: int, h: int) -> float:
+    """Normalized Euclidean distance between two image-pixel points."""
+    return math.hypot((p2[0] - p1[0]) / max(1, w), (p2[1] - p1[1]) / max(1, h))
+
+
+def needs_tight_refinement(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    crop_box: tuple[int, int, int, int],
+    w: int,
+    h: int,
+    agree_thresh: float = 0.03,
+    edge_margin: float = 0.15,
+) -> bool:
+    """Return True when Stage-2 disagrees with Stage-1 or lands near the Stage-2 crop border."""
+    if norm_distance(p1, p2, w, h) > agree_thresh:
+        return True
+    cx0, cy0, cx1, cy1 = crop_box
+    cw, ch = max(1, cx1 - cx0), max(1, cy1 - cy0)
+    rx = (p2[0] - cx0) / cw
+    ry = (p2[1] - cy0) / ch
+    near_left = rx < edge_margin and cx0 > 0
+    near_right = rx > (1.0 - edge_margin) and cx1 < w
+    near_top = ry < edge_margin and cy0 > 0
+    near_bottom = ry > (1.0 - edge_margin) and cy1 < h
+    return near_left or near_right or near_top or near_bottom
 
 
 def load_screenspot_v2(root: pathlib.Path) -> list[dict[str, Any]]:
@@ -269,9 +298,17 @@ class TorchBackend:
         return self.proc.decode(gen, skip_special_tokens=True).strip()
 
 
-def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: int = 100, crop_zoom: int = 0) -> dict[str, Any]:
+def run_suite(
+    name: str,
+    items: list[dict[str, Any]],
+    backend: Any,
+    log_every: int = 100,
+    crop_zoom: int = 0,
+    cascade_tight: int = 0,
+    cascade_agree_thresh: float = 0.03,
+) -> dict[str, Any]:
     t0 = time.monotonic()
-    ok = unparsed = 0
+    ok = unparsed = stage3_count = 0
     by_group: dict[str, list[int]] = collections.defaultdict(list)
     by_split: dict[str, list[int]] = collections.defaultdict(list)
     for i, item in enumerate(items, 1):
@@ -280,12 +317,24 @@ def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: i
         reply = backend.predict(im, item["instruction"])
         pt = parse_point_1000(reply, w, h)
         if pt is not None and crop_zoom > 0 and max(w, h) >= int(crop_zoom * 1.4):
-            cx0, cy0, cx1, cy1 = crop_box_around(pt, w, h, crop_zoom, int(crop_zoom * 0.65))
+            p1 = pt
+            cx0, cy0, cx1, cy1 = crop_box_around(p1, w, h, crop_zoom, int(crop_zoom * 0.65))
             crop_im = im.crop((cx0, cy0, cx1, cy1))
             reply2 = backend.predict(crop_im, item["instruction"])
             pt2 = parse_point_1000(reply2, cx1 - cx0, cy1 - cy0)
             if pt2 is not None:
-                pt = (cx0 + pt2[0], cy0 + pt2[1])
+                p2 = (cx0 + pt2[0], cy0 + pt2[1])
+                pt = p2
+                if cascade_tight > 0 and needs_tight_refinement(
+                    p1, p2, (cx0, cy0, cx1, cy1), w, h, agree_thresh=cascade_agree_thresh
+                ):
+                    stage3_count += 1
+                    tx0, ty0, tx1, ty1 = crop_box_around(p2, w, h, cascade_tight, int(cascade_tight * 0.65))
+                    tight_im = im.crop((tx0, ty0, tx1, ty1))
+                    reply3 = backend.predict(tight_im, item["instruction"])
+                    pt3 = parse_point_1000(reply3, tx1 - tx0, ty1 - ty0)
+                    if pt3 is not None:
+                        pt = (tx0 + pt3[0], ty0 + pt3[1])
         if pt is None:
             unparsed += 1
         hit = int(hit_target(pt, item))
@@ -297,7 +346,7 @@ def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: i
             by_split[item["category"]].append(hit)
         if i % log_every == 0 or i == len(items):
             el = time.monotonic() - t0
-            print(f"[{name}] {i}/{len(items)} acc={100*ok/i:.2f}% unparsed={unparsed} ({i/max(0.1,el):.2f} img/s)", flush=True)
+            print(f"[{name}] {i}/{len(items)} acc={100*ok/i:.2f}% unparsed={unparsed} s3={stage3_count} ({i/max(0.1,el):.2f} img/s)", flush=True)
     n = max(1, len(items))
     return {
         "benchmark": name,
@@ -305,6 +354,8 @@ def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: i
         "accuracy": round(ok / n, 4),
         "unparsed": unparsed,
         "crop_zoom": crop_zoom,
+        "cascade_tight": cascade_tight,
+        "stage3_triggered": stage3_count,
         "seconds": round(time.monotonic() - t0, 1),
         "by_split": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_split.items())},
         "by_group": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_group.items())},
@@ -322,6 +373,10 @@ def main(argv=None) -> int:
     ap.add_argument("--max-pixels", type=int, default=1536 * 1024)
     ap.add_argument("--crop-zoom", type=int, default=0,
                     help="Optional 2-stage native-res crop zoom width (e.g. 1024) for high-res screens")
+    ap.add_argument("--cascade-tight", type=int, default=0,
+                    help="Optional Stage-3 tight native-res crop width (e.g. 512) triggered on Stage-1/2 disagreement")
+    ap.add_argument("--cascade-agree-thresh", type=float, default=0.03,
+                    help="Normalized distance above which Stage-3 tight refinement triggers")
     ap.add_argument("--ui-vision-limit", type=int, default=300,
                     help="Per-split sample cap for UI-Vision (0 = full 5,479)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
@@ -352,7 +407,14 @@ def main(argv=None) -> int:
         if not items:
             print(f"[skip] {s}: 0 items found", flush=True)
             continue
-        res = run_suite(s, items, backend, crop_zoom=a.crop_zoom)
+        res = run_suite(
+            s,
+            items,
+            backend,
+            crop_zoom=a.crop_zoom,
+            cascade_tight=a.cascade_tight,
+            cascade_agree_thresh=a.cascade_agree_thresh,
+        )
         (a.out / f"{s}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
         summary["benchmarks"][s] = {
             "n": res["n"],
