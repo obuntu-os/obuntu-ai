@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""GRPO (Group Relative Policy Optimization) with Exact Pixel-in-BBox Reward for Obuntu Vision Actor.
+
+Instead of optimizing only next-token cross-entropy (SFT), this RLVR stage directly
+optimizes exact GUI click accuracy on strictly decontaminated training screenshots
+(e.g. Apache-2.0 xlangai/Jedi os_layout + component_v1_130k, MIT GroundCUA train apps):
+
+  For each (image, instruction, gt_bbox) training example:
+    1. Sample G candidate click responses `(x_i, y_i)` from the current LoRA policy.
+    2. Compute verifiable geometric reward R_i:
+         - +1.0 if (x_i, y_i) lies strictly inside gt_bbox
+         - +0.3 * exp(-4.0 * normalized_center_distance) smooth spatial shaping
+         - +0.2 valid (x, y) coordinate format (-0.5 if malformed/unparseable)
+    3. Compute group-normalized advantage A_i = (R_i - mean(R)) / (std(R) + eps).
+    4. Update LoRA parameters via REINFORCE/GRPO policy gradient with KL penalty against
+       the frozen SFT reference (adapter-disabled or initial checkpoint).
+
+Strictly refuses any directory carrying an `.EVAL_ONLY` marker.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import pathlib
+import random
+import re
+import sys
+import time
+from typing import Any
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import bench_industry as BI  # noqa: E402
+
+
+def compute_grounding_reward(
+    reply: str,
+    bbox_norm: tuple[float, float, float, float],
+    width: int = 1000,
+    height: int = 1000,
+) -> tuple[float, bool]:
+    """Compute verifiable geometric reward in [-0.5, 1.5] and exact inside-box hit flag.
+
+    `bbox_norm` is (x0, y0, x1, y1) normalized to [0, 1].
+    """
+    pt = BI.parse_point_1000(reply, width, height)
+    if pt is None:
+        return -0.5, False
+    px, py = pt[0] / max(1, width), pt[1] / max(1, height)
+    x0, y0, x1, y1 = bbox_norm
+    hit = (x0 <= px <= x1) and (y0 <= py <= y1)
+    cx = 0.5 * (x0 + x1)
+    cy = 0.5 * (y0 + y1)
+    dist = math.hypot(px - cx, py - cy)
+    prox = 0.3 * math.exp(-4.0 * dist)
+    reward = 0.2 + (1.0 if hit else 0.0) + prox
+    return round(reward, 5), hit
+
+
+def group_advantages(rewards: list[float], eps: float = 1e-4) -> list[float]:
+    """Normalize rewards within a GRPO rollout group; zero advantage if all rewards identical."""
+    if not rewards:
+        return []
+    mean = sum(rewards) / len(rewards)
+    var = sum((r - mean) ** 2 for r in rewards) / len(rewards)
+    std = math.sqrt(var)
+    if std < eps:
+        return [0.0 for _ in rewards]
+    return [(r - mean) / (std + eps) for r in rewards]
+
+
+def load_jedi_os_layout_train(jedi_root: pathlib.Path, limit: int = 4000, seed: int = 42) -> list[dict[str, Any]]:
+    """Load strictly non-eval Ubuntu Linux OS layout grounding rows from Apache-2.0 xlangai/Jedi."""
+    if (jedi_root / ".EVAL_ONLY").exists():
+        raise SystemExit(f"Refusing to load .EVAL_ONLY dir: {jedi_root}")
+    jl = jedi_root / "datasets" / "layout" / "os_layout_v1_grounding" / "os_layout_v1_grounding_training_data_qwen25_split.jsonl"
+    img_dir = jedi_root / "extracted" / "os_layout"
+    if not jl.is_file() or not img_dir.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    pt_re = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)")
+    with jl.open("r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            img_name = pathlib.Path(str(r.get("image") or r.get("img_filename") or "")).name
+            img_p = img_dir / img_name
+            if not img_p.is_file():
+                continue
+            instr = str(r.get("instruction") or "").strip()
+            bb = r.get("bbox")
+            # Support both explicit bbox [x0,y0,x1,y1] and Qwen conversation format
+            if not instr and isinstance(r.get("conversations"), list) and len(r["conversations"]) >= 2:
+                u = str(r["conversations"][0].get("value") or "")
+                a = str(r["conversations"][1].get("value") or "")
+                instr = re.sub(r"<image>\s*", "", u).strip()
+                m = pt_re.search(a)
+                if m and not bb:
+                    x, y = float(m.group(1)), float(m.group(2))
+                    if x > 1.0 or y > 1.0:
+                        x, y = x / 1000.0, y / 1000.0
+                    # Small tight box around exact labeled point when only center point is stored
+                    bb = [max(0.0, x - 0.015), max(0.0, y - 0.015), min(1.0, x + 0.015), min(1.0, y + 0.015)]
+            if not instr or not bb or len(bb) != 4:
+                continue
+            x0, y0, x1, y1 = [float(v) for v in bb]
+            if max(x0, y0, x1, y1) > 1.5:
+                w_img = float(r.get("width") or 1920)
+                h_img = float(r.get("height") or 1080)
+                x0, x1 = x0 / w_img, x1 / w_img
+                y0, y1 = y0 / h_img, y1 / h_img
+            if x1 <= x0 or y1 <= y0 or x0 < 0 or y0 < 0 or x1 > 1.0 or y1 > 1.0:
+                continue
+            rows.append({"image": img_p, "instruction": instr, "bbox": (x0, y0, x1, y1)})
+    rng = random.Random(seed)
+    rng.shuffle(rows)
+    return rows[:limit]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", default="mPLUG/GUI-Owl-1.5-4B-Instruct")
+    ap.add_argument("--adapter", required=True, help="Starting SFT LoRA adapter directory")
+    ap.add_argument("--jedi-dir", type=pathlib.Path, required=True, help="Local Apache-2.0 Jedi directory")
+    ap.add_argument("--out", type=pathlib.Path, required=True, help="Output GRPO LoRA adapter directory")
+    ap.add_argument("--steps", type=int, default=200)
+    ap.add_argument("--group-size", type=int, default=4)
+    ap.add_argument("--lr", type=float, default=5e-6)
+    ap.add_argument("--kl-beta", type=float, default=0.04)
+    ap.add_argument("--temp", type=float, default=0.75)
+    ap.add_argument("--qlora", action="store_true")
+    a = ap.parse_args(argv)
+
+    import torch
+    import torch.nn.functional as F
+    from PIL import Image
+    from peft import PeftModel
+    from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
+
+    train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=max(a.steps * 2, 2000))
+    if not train_rows:
+        raise SystemExit(f"No Jedi OS layout rows loaded from {a.jedi_dir}")
+    print(f"[grpo] loaded {len(train_rows)} clean Jedi Ubuntu OS layout rows", flush=True)
+
+    proc = AutoProcessor.from_pretrained(a.base, max_pixels=1280 * 720)
+    qcfg = None
+    if a.qlora:
+        qcfg = BitsAndBytesConfig(
+            load_in_4bit=True, bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16,
+        )
+    base_model = AutoModelForImageTextToText.from_pretrained(
+        a.base, quantization_config=qcfg, dtype=torch.bfloat16, device_map="cuda:0",
+    )
+    model = PeftModel.from_pretrained(base_model, a.adapter, is_trainable=True)
+    model.config.use_cache = False
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0)
+
+    t0 = time.monotonic()
+    hit_hist: list[int] = []
+    rew_hist: list[float] = []
+    updated = 0
+
+    for step in range(1, a.steps + 1):
+        row = train_rows[(step - 1) % len(train_rows)]
+        im = Image.open(row["image"]).convert("RGB")
+        im.thumbnail((1280, 1280))
+        msgs = [{
+            "role": "user",
+            "content": [
+                {"type": "image", "image": im},
+                {"type": "text", "text": BI.PROMPT_TMPL.format(instr=row["instruction"])},
+            ],
+        }]
+        prompt_txt = proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        inp = proc(text=[prompt_txt], images=[im], return_tensors="pt").to(model.device)
+        prompt_len = inp["input_ids"].shape[1]
+
+        # 1. Sample G rollouts
+        model.eval()
+        model.config.use_cache = True
+        with torch.no_grad():
+            gen = model.generate(
+                **inp,
+                do_sample=True,
+                temperature=a.temp,
+                top_p=0.95,
+                max_new_tokens=24,
+                num_return_sequences=a.group_size,
+            )
+        model.config.use_cache = False
+
+        rewards: list[float] = []
+        hits: list[int] = []
+        for gi in range(a.group_size):
+            rep = proc.decode(gen[gi, prompt_len:], skip_special_tokens=True).strip()
+            r_val, is_hit = compute_grounding_reward(rep, row["bbox"])
+            rewards.append(r_val)
+            hits.append(int(is_hit))
+        hit_hist.append(max(hits))
+        rew_hist.append(sum(rewards) / len(rewards))
+
+        advs = group_advantages(rewards)
+        if all(abs(x) < 1e-6 for x in advs):
+            continue
+
+        # 2. Policy gradient update over group completions with KL anchor to base (adapter disabled)
+        model.train()
+        opt.zero_grad(set_to_none=True)
+        total_loss = torch.tensor(0.0, device=model.device)
+        for gi in range(a.group_size):
+            if abs(advs[gi]) < 1e-6:
+                continue
+            seq = gen[gi : gi + 1]
+            attn = torch.ones_like(seq)
+            fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask")}
+            out_pi = model(input_ids=seq, attention_mask=attn, **fwd_kw)
+            logits_pi = out_pi.logits[:, prompt_len - 1 : -1, :]
+            tgt = seq[:, prompt_len:]
+            logp_pi = F.log_softmax(logits_pi.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)
+
+            with torch.no_grad(), model.disable_adapter():
+                out_ref = model(input_ids=seq, attention_mask=attn, **fwd_kw)
+                logits_ref = out_ref.logits[:, prompt_len - 1 : -1, :]
+                logp_ref = F.log_softmax(logits_ref.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)
+
+            kl = (torch.exp(logp_ref - logp_pi) - (logp_ref - logp_pi) - 1.0).mean()
+            pg_loss = -(advs[gi] * logp_pi.mean()) + a.kl_beta * kl
+            (pg_loss / a.group_size).backward()
+            total_loss = total_loss + pg_loss.detach() / a.group_size
+
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        updated += 1
+        torch.cuda.empty_cache()
+
+        if step % 20 == 0 or step == a.steps:
+            rec_hit = sum(hit_hist[-20:]) / max(1, len(hit_hist[-20:]))
+            rec_rew = sum(rew_hist[-20:]) / max(1, len(rew_hist[-20:]))
+            print(
+                f"[grpo] step={step}/{a.steps} updated={updated} pass@{a.group_size}={rec_hit*100:.1f}% "
+                f"mean_rew={rec_rew:.3f} ({(time.monotonic()-t0)/60:.1f}m)",
+                flush=True,
+            )
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(a.out)
+    proc.save_pretrained(a.out)
+    meta = {
+        "base": a.base,
+        "steps": a.steps,
+        "updated_steps": updated,
+        "group_size": a.group_size,
+        "mean_reward": round(sum(rew_hist) / max(1, len(rew_hist)), 4),
+        "minutes": round((time.monotonic() - t0) / 60.0, 1),
+    }
+    (a.out / "grpo_metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
+    print("[grpo] DONE:", json.dumps(meta, indent=2), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
