@@ -230,6 +230,7 @@ def main() -> int:
                     loss_acc = 0.0
                     micro = 0
 
+    model.config.use_cache = True
     ft_metrics = {
         "librispeech_test_clean_wer": eval_wer(model, eval_clean),
         "librispeech_test_other_wer": eval_wer(model, eval_other),

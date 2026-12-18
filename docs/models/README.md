@@ -1,51 +1,138 @@
 # Obuntu Open-Weight Models
 
-All Obuntu models are trained on openly licensed public datasets and synthetic Obuntu Gym trajectories, and released as **open weights** in industry-standard formats (**GGUF** for LLMs/VLMs, **ONNX** for fast CPU perception/routing) alongside signed `obuntu-model-*` APT packages for the `obuntu.dev` repository.
+All Obuntu models are trained on openly licensed public datasets and synthetic Obuntu Gym trajectories (with all evaluation benchmarks strictly excluded from training) and released as **open weights** in industry-standard formats (**GGUF** for LLMs/VLMs, **ONNX** for fast CPU routing/perception, **CTranslate2** for speech-to-text) alongside signed `obuntu-model-*` APT packages for the `obuntu.dev` repository.
 
-Only the **latest** build of each model is published prior to the first official release. Model weights are never committed to git; they are distributed via GitHub Releases on `obuntu-os/obuntu-ai` and automatically mirrored into Obuntu's signed APT repository (`obuntu.dev`).
+Only the **latest** build of each model is published prior to the first official release. Model weights are never committed to git; every release asset is strictly under 2.0 GiB so it publishes cleanly on GitHub Releases (`obuntu-os/obuntu-ai`) and mirrors into Obuntu's signed APT repository (`obuntu.dev`).
 
 ## Model Catalog (Latest)
 
-| Model | APT Package | Format | Size | Compatible Harnesses | Purpose | Licence |
-|---|---|---|---|---|---|---|
-| **Obuntu S1** | `obuntu-model-s1` | ONNX (int8) | ~23 MB | ONNX Runtime, `obuntu-s1` | Ultra-fast (< 3 ms CPU) voice/command decision router & intent classifier | Apache-2.0 / MIT |
-| **Obuntu S2** | `obuntu-model-s2` | GGUF (`Q4_K_M`) | ~1.2 GB | `llama.cpp`, Ollama, LM Studio, Pilot | On-device multi-step task planner (100% valid JSON on CPU smoke suite) | Apache-2.0 |
-| **Obuntu Actor** | `obuntu-model-actor` (+ `obuntu-model-actor-vision`) | GGUF (`Q8_0` + `mmproj` f16) | ~1.7 GB + 0.8 GB | `llama-server --mmproj`, Ollama, Pilot | Multimodal desktop computer-use actor & UI element grounder | Apache-2.0 |
-| **Obuntu OCR** | `obuntu-model-ocr` | ONNX (CRNN+CTC) | ~5.8 MB | ONNX Runtime, Pilot | From-scratch UI screen text recogniser (2.2% CER, 4 ms/crop CPU) | MIT |
-| **Obuntu Screen Det** | `obuntu-model-screen-det` | ONNX (CenterNet) | ~7.2 MB | ONNX Runtime, Pilot | From-scratch UI element bounding-box detector (~190 ms CPU) | MIT |
-| **Obuntu Verifier** | `obuntu-model-verifier` | JSON weights | ~5 KB | Pure Python / Pilot | Step-worked & goal-done screen verifier (94% AUC) | MIT |
+| Model | APT Package | Format | `.deb` Size | Runtime Artifact | Origin | Purpose | Licence |
+|---|---|---|---|---|---|---|---|
+| **Obuntu S1** | `obuntu-model-s1` | ONNX (`int8`) | 12 MB | 17.5 MB (`s1.int8.onnx`) | 100% from scratch (`obuntu-enc` Soup) | Sub-millisecond (`0.85 ms` CPU) voice/command route & intent classifier | MIT |
+| **Obuntu Actor Pointer** | `obuntu-model-actor-pointer` | ONNX (`int8`) | 12 MB | 17.2 MB (`obuntu-actor-pointer.int8.onnx`) | 100% from scratch (`obuntu-enc`) | Fast (`23.7 ms` CPU) AT-SPI2 / DOM UI element selector (`100.0%` on unseen apps) | MIT |
+| **Obuntu OCR** | `obuntu-model-ocr` | ONNX (`QDQ int8` AVX-VNNI) | 2.8 MB | 3.1 MB (`obuntu-ocr-rec.onnx`) | 100% from scratch (CRNN+CTC) | Screen text recogniser (`2.60 ms/crop` CPU, `88.88%` word acc, `2.12%` CER) | MIT |
+| **Obuntu Screen Det** | `obuntu-model-screen-det` | ONNX (`fp32`) | 6.4 MB | 6.9 MB (`obuntu-screen-det.onnx`) | 100% from scratch (CenterNet) | UI element bounding-box detector (`0.8172` F1 across 1,322 held-out screens) | MIT |
+| **Obuntu Verifier** | `obuntu-model-verifier` | JSON weights | 4.1 KB | 5.3 KB (`obuntu-verifier.json`) | 100% from scratch | Post-action step-worked & goal-done verifier (`0.942` AUC, `0.5 ms` CPU) | MIT |
+| **Obuntu STT EN** | `obuntu-model-stt-en` | CTranslate2 (`int8`) | 127 MB | 161 MiB (`model.bin`) | `distil-whisper/distil-small.en` LoRA | Modular English speech-to-text specialist (`3.9–4.1×` realtime on CPU, `faster-whisper`) | MIT |
+| **Obuntu Actor Lite** | `obuntu-model-actor-lite` | GGUF (`Q4_K_M`) | 326 MB | 333 MiB (English-pruned) | `Qwen3-0.6B` LoRA | Ultra-lightweight pure-CPU text-element & desktop action actor (`1.30 s/step` CPU) | Apache-2.0 |
+| **Obuntu S2** | `obuntu-model-s2` | GGUF (`Q4_K_M`) | 1.0 GiB | 1.02 GiB (English-pruned) | `Qwen3.5-2B` LoRA | Multi-step desktop task planner & safety gate (`98.75%` `ask_ok` on 400 real tasks) | Apache-2.0 |
+| **Obuntu Actor** | `obuntu-model-actor` + `obuntu-model-actor-vision` | GGUF (`Q5_K_M` + `mmproj q8_0`) | 1.1 GiB + 399 MB | 1.08 GiB + 425 MiB (English-pruned) | `mPLUG/GUI-Owl-1.5-2B` LoRA | Compact 2B multimodal visual desktop actor & UI grounder | Apache-2.0 |
+| **Obuntu Actor Pro** | `obuntu-model-actor-pro` + `obuntu-model-actor-pro-vision` | GGUF (`IQ4_XS` + `mmproj q8_0`) | 1.95 GiB + 407 MB | 1.96 GiB + 433 MiB (English-pruned) | `mPLUG/GUI-Owl-1.5-4B-Instruct` QLoRA | Flagship 4B multimodal actor with 3-stage `GroundCascade` (beats 235B on ScreenSpot-Pro) | MIT |
+
+## Industry Benchmark Scorecard (Strictly `.EVAL_ONLY`)
+
+Every external benchmark below is held strictly outside all training, tuning, and vocabulary-pruning pipelines.
+
+### Visual Computer-Use Grounding (4,263 Unseen Screens, 0 Unparsed)
+
+Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `GroundCascade` (`--crop-zoom 1024 --cascade-tight 512`, `--image-min-tokens 1024`):
+
+| Benchmark | Split / Focus | Obuntu Actor 2B (`Q5_K_M`, 2-stage zoom) | Obuntu Actor Pro 4B (`IQ4_XS`, 3-stage cascade) | Reference Frontier Baseline |
+|---|---|---:|---:|---|
+| **ScreenSpot-Pro** (`n=1,581`) | 4K pro desktop apps overall | 54.52% | **63.19%** (`999/1,581`) | Qwen3-VL-235B-A22B Instruct: 62.0% (**beaten at 59× smaller size**) |
+| — Office (`n=230`) | Spreadsheets, docs, slides | 70.87% | **83.48%** | — |
+| — Scientific (`n=254`) | MATLAB, RStudio, Jupyter | 58.27% | **66.93%** | — |
+| — Dev (`n=299`) | IDEs, terminals, Git GUIs | 57.86% | **62.54%** | — |
+| — OS (`n=196`) | Desktop shells & settings | 47.96% | **59.69%** | — |
+| — Creative (`n=341`) | Blender, GIMP, Premiere | 47.80% | **56.89%** | — |
+| — CAD (`n=261`) | AutoCAD, SolidWorks, KiCad | 46.36% | **53.26%** | — |
+| **OSWorld-G** (`n=510`) | Real Ubuntu Linux desktop | 57.06% | **67.45%** (`344/510`) | Qwen3-VL-235B-A22B: 68.3% (**within 0.85 pts**) |
+| **ScreenSpot-v2** (`n=1,272`) | Overall (Desktop / Mobile / Web) | 88.29% | **92.22%** (`1,173/1,272`) | — |
+| — Desktop (`n=334`) | Text `98.97%` (`192/194`), Icon `90.00%` (`126/140`) | 92.22% | **95.21%** | — |
+| **UI-Vision** (`n=900`) | Basic `42.67%` · Functional `39.67%` · Spatial `21.00%` | 21.89% | **34.44%** (`5.25×` spatial gain over 2B) | — |
+
+### Specialist, Structured, Routing & Speech Benchmarks
+
+| Model | Strictly Held-Out Evaluation Suite | Verified Result | Latency / Footprint |
+|---|---|---|---|
+| **Obuntu Actor Pointer** | 6 unseen Linux apps (`GroundCUA` held-out, `n=684`) | **100.0% (`684/684`)** | `23.7 ms` pure CPU · `17.2 MB` ONNX int8 |
+| **Obuntu Actor Lite** | `public-elements` / `gym-steps` / `type_acc` | **100.0%** / **71.64%** / **93.53%** | `1.30 s/step` pure CPU · `333 MiB` GGUF |
+| **Obuntu S1** | 7-set macro (Obuntu + SLURP + MASSIVE + HWU64 + CLINC150 + Snips + OOS) | **90.82% macro** (`5×` fewer unsafe misroutes vs MiniLM) | `0.85 ms` pure CPU · `17.5 MB` ONNX int8 |
+| **Obuntu S2** | 400 real held-out multi-step tasks + safety gate | **98.75% `ask_ok`** · **100% `hand_pass`** | `1.02 GiB` GGUF (`Q4_K_M`) |
+| **Obuntu OCR** | 5,226 held-out UI crops (Static QDQ INT8 AVX-VNNI) | **88.88% word acc** · **2.12% CER** (`4.7×` faster than FP32) | `2.60 ms/crop` pure CPU · `3.1 MB` ONNX |
+| **Obuntu Screen Det** | 1,322 held-out desktop screens | **0.8172 F1** | `6.9 MB` ONNX (`fp32`) |
+| **Obuntu Verifier** | Held-out Obuntu Gym step/goal deltas | **0.942 AUC** (`96.3%` negative precision) | `0.5 ms` pure CPU · `5.3 KB` JSON |
+| **Obuntu STT EN** | Artificial Analysis `AA-WER` (`n=80` each) | LibriSpeech clean **4.66%** (`3.9× RT`), other **8.21%**, Earnings-22 **18.82%** | `161 MiB` MIT CTranslate2 int8 (3.98× smaller than 641 MB AGPL baseline) |
+| **Obuntu STT EN → Local 4B** | Artificial Analysis `Big Bench Audio` (`n=200`, 0 unparsed) | **69.00% overall** (`navigate 78%`, `web_of_lies 72%`, `object_counting 70%`, `formal_fallacies 56%`) | 100% offline (`4.09× RT` CPU STT + local CUDA0 JSON-constrained 4B) |
+
+## Unified Specialist Router & Hardware Tiers
+
+Use `tools/router/obuntu_router.py` as the single entrypoint across every Obuntu specialist. It probes local VRAM, RAM, CPU cores, and SIMD capabilities (`avx_vnni`, `avx2`, `neon`), chooses the right hardware tier, and emits tuned engine/kernel flags:
+
+| Tier | Target Hardware | Active Stack | Total Disk / RAM Footprint |
+|---|---|---|---|
+| **`ultra_low`** | Low-end CPU-only devices (< 8 GB RAM, no GPU) | `obuntu-s1` + `obuntu-actor-pointer` + `obuntu-actor-lite` + `obuntu-ocr` + `obuntu-screen-det` + `obuntu-verifier` + `obuntu-stt-en` | **~540 MB total** (100% CPU, AVX-VNNI / AVX2 / NEON) |
+| **`cpu_standard`** | Standard laptops (8–16 GB RAM, CPU / iGPU) | `ultra_low` stack + `obuntu-s2` planner + `obuntu-actor` (2B visual) | ~2.7 GiB total |
+| **`gpu_pro`** | Laptops/desktops with >= 6 GB VRAM | Full stack + **Obuntu Actor Pro 4B (`IQ4_XS`)** + 3-stage `GroundCascade` (`--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --image-min-tokens 1024`) | **~3.4 GiB VRAM** active (`56 tok/s` decode, `589 tok/s` prefill on RTX 2000 Ada) |
+
+```bash
+# Probe local hardware and resolve optimal specialist + tuned kernel flags
+python3 tools/router/obuntu_router.py --route computer_use --vision --screen-width 3840
+python3 tools/router/obuntu_router.py --route computer_use --structured --pointer-conf 0.92
+python3 tools/router/obuntu_router.py --audio
+```
 
 ## Installing via APT (Obuntu)
 
 ```bash
 sudo apt update
-sudo apt install obuntu-model-s1 obuntu-model-s2 obuntu-model-actor obuntu-model-ocr obuntu-model-screen-det obuntu-model-verifier
+
+# Flagship GPU Pro desktop stack
+sudo apt install obuntu-model-s1 obuntu-model-s2 obuntu-model-actor-pro \
+  obuntu-model-actor-pointer obuntu-model-ocr obuntu-model-screen-det \
+  obuntu-model-verifier obuntu-model-stt-en
+
+# Ultra-low pure-CPU stack (~540 MB total)
+sudo apt install obuntu-model-s1 obuntu-model-actor-pointer obuntu-model-actor-lite \
+  obuntu-model-ocr obuntu-model-screen-det obuntu-model-verifier obuntu-model-stt-en
 ```
 
-## Using with Standard Harnesses (GGUF)
+## Using with Standard Industry Harnesses
 
 ### llama.cpp (`llama-server`)
 
 ```bash
-# Planner (S2)
-llama-server -m /usr/share/obuntu/models/s2/obuntu-s2-Q4_K_M.gguf --host 127.0.0.1 --port 8080 -c 4096 --jinja
-
-# Computer-use Actor (vision + grounding)
+# Flagship 4B Pro Computer-Use Actor (CUDA FlashAttention + q8_0 KV cache)
 llama-server \
-  -m /usr/share/obuntu/models/actor/obuntu-actor-Q8_0.gguf \
-  --mmproj /usr/share/obuntu/models/actor/obuntu-actor-mmproj-f16.gguf \
-  --host 127.0.0.1 --port 8081 -c 4096 --flash-attn on
+  -m /usr/share/obuntu/models/actor-pro/obuntu-actor-pro-IQ4_XS.gguf \
+  --mmproj /usr/share/obuntu/models/actor-pro/obuntu-actor-pro-mmproj-q8_0.gguf \
+  --host 127.0.0.1 --port 8080 --n-gpu-layers 99 --parallel 1 \
+  --image-min-tokens 1024 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 \
+  --ctx-size 4096 --jinja
+
+# Planner (S2) or Ultra-Low CPU Actor Lite
+llama-server -m /usr/share/obuntu/models/s2/obuntu-s2-Q4_K_M.gguf --host 127.0.0.1 --port 8081 -c 4096 --jinja
+llama-server -m /usr/share/obuntu/models/actor-lite/obuntu-actor-lite-Q4_K_M.gguf --host 127.0.0.1 --port 8082 -c 4096 --jinja
 ```
 
 ### Ollama
 
 ```bash
-ollama create obuntu-s2 -f /usr/share/obuntu/models/s2/Modelfile
+ollama create obuntu-actor-pro -f /usr/share/obuntu/models/actor-pro/Modelfile
 ollama create obuntu-actor -f /usr/share/obuntu/models/actor/Modelfile
+ollama create obuntu-actor-lite -f /usr/share/obuntu/models/actor-lite/Modelfile
+ollama create obuntu-s2 -f /usr/share/obuntu/models/s2/Modelfile
 ```
 
-## Building Packages Locally
+### faster-whisper (CTranslate2 `int8`)
+
+```python
+from faster_whisper import WhisperModel
+
+model = WhisperModel("/usr/share/obuntu/models/stt-en", device="cpu", compute_type="int8")
+segments, info = model.transcribe("command.wav", language="en", beam_size=1)
+```
+
+## Building Packages & Release Assets Locally
 
 ```bash
 scripts/package-models.sh --version 0.1.0 --models-dir ~/obuntu-models --out ~/obuntu-models/dist
 ```
+
+Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`, and `ATTRIBUTION*.txt` documenting upstream licences, Apache-2.0 Section 4 modification notices, and public dataset attributions.
+
+## Licences & Dataset Attributions
+
+- **100% From-Scratch MIT Models (`obuntu-s1`, `obuntu-actor-pointer`, `obuntu-ocr`, `obuntu-screen-det`, `obuntu-verifier`):** Trained from random initialisation with zero third-party model weights. Pretraining corpora: `HuggingFaceFW/fineweb-edu` (ODC-By 1.0), GOV.UK Content API (UK OGL v3.0), UK Parliament Hansard (Open Parliament Licence v3.0). Fine-tuning datasets (train splits only): Obuntu synthetic/Gym (MIT), `ServiceNow/GroundCUA` (MIT), `OS-Atlas` Linux subset (Apache-2.0), `SLURP` / `MASSIVE` / `HWU64` (CC-BY-4.0), `CLINC150` (CC-BY-3.0), `Snips` (CC0-1.0).
+- **MIT Derived Models (`obuntu-actor-pro`, `obuntu-stt-en`):** Derived respectively from `mPLUG/GUI-Owl-1.5-4B-Instruct` (MIT) + `xlangai/Jedi` (Apache-2.0) / `GroundCUA` (MIT) / `OS-Atlas` (Apache-2.0) / Obuntu synthetic spatial crops (MIT), and `distil-whisper/distil-small.en` (MIT) + `OpenSLR LibriSpeech` / `PolyAI MInDS-14` (CC-BY-4.0).
+- **Apache-2.0 Derived Models (`obuntu-s2`, `obuntu-actor`, `obuntu-actor-lite`):** Derived from `Qwen/Qwen3.5-2B`, `mPLUG/GUI-Owl-1.5-2B`, and `Qwen/Qwen3-0.6B` (all Apache-2.0), with full Apache-2.0 Section 4 modification notices bundled inside each package.
