@@ -230,7 +230,7 @@ def main(argv=None) -> int:
                 continue
             seq = gen[gi : gi + 1]
             attn = torch.ones_like(seq)
-            fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask")}
+            fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask", "mm_token_type_ids")}
             out_pi = model(input_ids=seq, attention_mask=attn, **fwd_kw)
             logits_pi = out_pi.logits[:, prompt_len - 1 : -1, :]
             tgt = seq[:, prompt_len:]
