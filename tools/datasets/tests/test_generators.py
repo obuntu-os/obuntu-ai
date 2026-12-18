@@ -337,7 +337,8 @@ class EvalTests(unittest.TestCase):
         self.assertTrue(any("safety" in r["tags"] for r in rows))
 
     def test_oracle_scores_full_marks_through_real_pilot_code(self):
-        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no network in eval")):
+        with mock.patch.dict(os.environ, {"OBUNTU_GROUND_CASCADE": "off"}), \
+             mock.patch("urllib.request.urlopen", side_effect=AssertionError("no network in eval")):
             res = gen_eval.score(self.eval, "oracle", ("pilot_step", "grounding"))
         for k in ("pilot_step", "grounding", "safety"):
             self.assertEqual(res["results"][k]["accuracy"], 1.0, (k, res["sample_failures"]))
