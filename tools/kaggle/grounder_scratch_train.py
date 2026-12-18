@@ -29,6 +29,7 @@ import pathlib
 import random
 import subprocess
 import sys
+import tarfile
 import time
 from typing import Any
 
@@ -255,6 +256,46 @@ def centernet_focal_loss(logits, target):
     return (pos_loss.sum() + neg_loss.sum()) / num_pos
 
 
+def load_from_tar_archive(
+    tar_path: pathlib.Path,
+    max_pairs_per_screen: int = 14,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Load pre-packed JPEG screens + (text, bbox) pairs from a local tar.gz archive."""
+    train_items: list[dict[str, Any]] = []
+    val_items: list[dict[str, Any]] = []
+    img_bytes: dict[str, bytes] = {}
+    manifest: dict[str, Any] = {}
+    with tarfile.open(tar_path, "r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            f = tf.extractfile(member)
+            if f is None:
+                continue
+            raw = f.read()
+            if member.name == "manifest.json":
+                manifest = json.loads(raw.decode("utf-8"))
+            else:
+                img_bytes[member.name] = raw
+    for rec in manifest.get("train", []):
+        jpg = img_bytes.get(rec["img"])
+        if not jpg:
+            continue
+        app = str(rec.get("app") or "")
+        if is_held_out_app(app):
+            continue
+        for txt, bb in (rec.get("pairs") or [])[:max_pairs_per_screen]:
+            train_items.append({"jpg": jpg, "text": str(txt), "bbox": tuple(float(v) for v in bb), "app": app})
+    for rec in manifest.get("val", []):
+        jpg = img_bytes.get(rec["img"])
+        if not jpg:
+            continue
+        app = str(rec.get("app") or "")
+        for txt, bb in (rec.get("pairs") or [])[:max_pairs_per_screen]:
+            val_items.append({"jpg": jpg, "text": str(txt), "bbox": tuple(float(v) for v in bb), "app": app})
+    return train_items, val_items, len(manifest.get("train", []))
+
+
 def main() -> int:
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "pillow", "onnx", "onnxscript", "onnxruntime"],
@@ -285,68 +326,78 @@ def main() -> int:
     rng = random.Random(42)
     train_items: list[dict[str, Any]] = []
     val_items: list[dict[str, Any]] = []
-
-    print(f"Streaming MIT ServiceNow/GroundCUA (up to {max_screens} screens, excluding 6 held-out apps)...", flush=True)
-    ds = load_dataset("ServiceNow/GroundCUA", split="train", streaming=True)
     seen_screens = 0
-    for row in ds:
-        app = str(row.get("application") or row.get("app") or "")
-        im = row.get("image")
-        if im is None:
-            continue
-        if isinstance(im, dict) and im.get("bytes"):
-            im = Image.open(io.BytesIO(im["bytes"])).convert("RGB")
-        elif not isinstance(im, Image.Image):
-            continue
-        else:
-            im = im.convert("RGB")
-        orig_w, orig_h = im.size
-        if orig_w < 320 or orig_h < 200:
-            continue
 
-        elems = row.get("elements") or row.get("annotations") or []
-        if isinstance(elems, str):
-            try:
-                elems = json.loads(elems)
-            except Exception:
-                elems = []
-        valid_pairs = []
-        for el in elems:
-            if not isinstance(el, dict):
-                continue
-            txt = str(el.get("instruction") or el.get("text") or el.get("name") or "").strip()
-            bb = el.get("bbox") or el.get("box")
-            if not txt or len(txt) < 2 or not bb or len(bb) != 4:
-                continue
-            x0, y0, x1, y1 = [float(v) for v in bb]
-            if max(x0, y0, x1, y1) > 1.5:
-                x0, x1 = x0 / orig_w, x1 / orig_w
-                y0, y1 = y0 / orig_h, y1 / orig_h
-            if x1 <= x0 or y1 <= y0 or x0 < 0 or y0 < 0 or x1 > 1.0 or y1 > 1.0:
-                continue
-            valid_pairs.append((txt, (x0, y0, x1, y1)))
-        if not valid_pairs:
-            continue
+    tar_env = os.environ.get("OBUNTU_GROUNDER_TAR", "").strip()
+    tar_cand: pathlib.Path | None = pathlib.Path(tar_env) if tar_env else None
+    if tar_cand is None or not tar_cand.is_file():
+        for cand in sorted(pathlib.Path("/kaggle/input").glob("*/obuntu_grounder_linux.tar.gz")):
+            tar_cand = cand
+            break
 
-        # Compress resized screen in RAM as JPEG (~35 KB) so 6,000+ screens fit in ~220 MB RAM!
-        small = im.resize((IMG_W, IMG_H), Image.Resampling.BILINEAR)
-        buf = io.BytesIO()
-        small.save(buf, format="JPEG", quality=88)
-        jpg = buf.getvalue()
+    if tar_cand is not None and tar_cand.is_file():
+        print(f"Loading pre-packed permissive Linux archive: {tar_cand}", flush=True)
+        train_items, val_items, seen_screens = load_from_tar_archive(tar_cand, max_pairs_per_screen=max_pairs_per_screen)
+    else:
+        print(f"Streaming MIT ServiceNow/GroundCUA (up to {max_screens} screens, excluding 6 held-out apps)...", flush=True)
+        ds = load_dataset("ServiceNow/GroundCUA", split="train", streaming=True)
+        for row in ds:
+            app = str(row.get("application") or row.get("app") or "")
+            im = row.get("image")
+            if im is None:
+                continue
+            if isinstance(im, dict) and im.get("bytes"):
+                im = Image.open(io.BytesIO(im["bytes"])).convert("RGB")
+            elif not isinstance(im, Image.Image):
+                continue
+            else:
+                im = im.convert("RGB")
+            orig_w, orig_h = im.size
+            if orig_w < 320 or orig_h < 200:
+                continue
 
-        rng.shuffle(valid_pairs)
-        picked = valid_pairs[:max_pairs_per_screen]
-        bucket = val_items if is_held_out_app(app) else train_items
-        if bucket is val_items and len(val_items) >= 1500:
-            continue
-        for txt, bb in picked:
-            bucket.append({"jpg": jpg, "text": txt, "bbox": bb, "app": app})
-        if bucket is train_items:
-            seen_screens += 1
-            if seen_screens % 500 == 0:
-                print(f"  loaded {seen_screens} train screens ({len(train_items)} pairs, {len(val_items)} unseen-app val pairs)", flush=True)
-            if seen_screens >= max_screens:
-                break
+            elems = row.get("elements") or row.get("annotations") or []
+            if isinstance(elems, str):
+                try:
+                    elems = json.loads(elems)
+                except Exception:
+                    elems = []
+            valid_pairs = []
+            for el in elems:
+                if not isinstance(el, dict):
+                    continue
+                txt = str(el.get("instruction") or el.get("text") or el.get("name") or "").strip()
+                bb = el.get("bbox") or el.get("box")
+                if not txt or len(txt) < 2 or not bb or len(bb) != 4:
+                    continue
+                x0, y0, x1, y1 = [float(v) for v in bb]
+                if max(x0, y0, x1, y1) > 1.5:
+                    x0, x1 = x0 / orig_w, x1 / orig_w
+                    y0, y1 = y0 / orig_h, y1 / orig_h
+                if x1 <= x0 or y1 <= y0 or x0 < 0 or y0 < 0 or x1 > 1.0 or y1 > 1.0:
+                    continue
+                valid_pairs.append((txt, (x0, y0, x1, y1)))
+            if not valid_pairs:
+                continue
+
+            small = im.resize((IMG_W, IMG_H), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            small.save(buf, format="JPEG", quality=88)
+            jpg = buf.getvalue()
+
+            rng.shuffle(valid_pairs)
+            picked = valid_pairs[:max_pairs_per_screen]
+            bucket = val_items if is_held_out_app(app) else train_items
+            if bucket is val_items and len(val_items) >= 1500:
+                continue
+            for txt, bb in picked:
+                bucket.append({"jpg": jpg, "text": txt, "bbox": bb, "app": app})
+            if bucket is train_items:
+                seen_screens += 1
+                if seen_screens % 500 == 0:
+                    print(f"  loaded {seen_screens} train screens ({len(train_items)} pairs, {len(val_items)} unseen-app val pairs)", flush=True)
+                if seen_screens >= max_screens:
+                    break
 
     print(f"Dataset ready: train_pairs={len(train_items)}, unseen_app_val_pairs={len(val_items)}", flush=True)
     if len(train_items) < 100:
