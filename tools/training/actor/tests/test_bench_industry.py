@@ -39,6 +39,24 @@ class BenchIndustryTests(unittest.TestCase):
         # Close to actual image edge (x=0) -> clamped, no spurious trigger when points agree
         self.assertFalse(BI.needs_tight_refinement((40.0, 50.0), (45.0, 52.0), (0, 0, 1024, 666), 3840, 2160))
 
+    def test_ground_cascade_v2_helpers(self):
+        from PIL import Image
+        self.assertIs(BI.parse_yes_no("YES."), True)
+        self.assertIs(BI.parse_yes_no("No, that is the wrong icon"), False)
+        self.assertIsNone(BI.parse_yes_no("maybe"))
+        tiles = BI.quadrant_tiles(3840, 2160, overlap=0.15)
+        self.assertEqual(len(tiles), 4)
+        # All 4 corners covered and tiles overlap at center
+        self.assertEqual(tiles[0][:2], (0, 0))
+        self.assertEqual(tiles[3][2:], (3840, 2160))
+        self.assertGreater(tiles[0][2], tiles[1][0])
+        self.assertGreater(tiles[0][3], tiles[2][1])
+        im = Image.new("RGB", (1920, 1080), (30, 30, 30))
+        crop = BI.draw_crosshair_crop(im, (960.0, 540.0), crop_size=448)
+        self.assertEqual(crop.size, (448, 448))
+        # Red crosshair ring pixels drawn near center
+        self.assertGreater(crop.getpixel((224 + 14, 224))[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

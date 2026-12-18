@@ -26,7 +26,7 @@ import time
 import urllib.request
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -34,6 +34,18 @@ sys.path.insert(0, str(HERE))
 PROMPT_TMPL = (
     "You are a GUI agent. Locate the screen element for this instruction and answer only "
     "with its click point as (x, y) in relative coordinates from 0 to 1000.\n"
+    "Instruction: {instr}"
+)
+VERIFY_PROMPT_TMPL = (
+    "Look at the red crosshair in this zoomed desktop screenshot. "
+    "Is the center of the red crosshair pointing directly at the UI element for: {instr}\n"
+    "Answer ONLY YES or NO."
+)
+TILE_PROMPT_TMPL = (
+    "You are a GUI agent inspecting one zoomed quadrant of a desktop screen. "
+    "If the UI element for the instruction below is clearly visible in this quadrant, "
+    "answer ONLY with its click point as (x, y) from 0 to 1000. "
+    "If the element is NOT in this quadrant, answer ONLY: NONE\n"
     "Instruction: {instr}"
 )
 PT_RE = re.compile(r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
@@ -119,6 +131,61 @@ def needs_tight_refinement(
     near_top = ry < edge_margin and cy0 > 0
     near_bottom = ry > (1.0 - edge_margin) and cy1 < h
     return near_left or near_right or near_top or near_bottom
+
+
+def parse_yes_no(text: str) -> bool | None:
+    """Parse YES/NO self-verification reply."""
+    low = (text or "").strip().lower()
+    if not low:
+        return None
+    head = re.split(r"[\s.,!?:;]+", low)[0]
+    if head in ("yes", "y", "true", "correct"):
+        return True
+    if head in ("no", "n", "false", "incorrect", "none"):
+        return False
+    if "yes" in low and "no" not in low:
+        return True
+    if "no" in low and "yes" not in low:
+        return False
+    return None
+
+
+def draw_crosshair_crop(
+    im: Image.Image,
+    pt: tuple[float, float],
+    crop_size: int = 448,
+) -> Image.Image:
+    """Return a native-res crop centered around `pt` with a high-contrast red crosshair."""
+    w, h = im.size
+    x0, y0, x1, y1 = crop_box_around(pt, w, h, crop_size, crop_size)
+    crop = im.crop((x0, y0, x1, y1)).convert("RGB")
+    lx = int(round(pt[0] - x0))
+    ly = int(round(pt[1] - y0))
+    draw = ImageDraw.Draw(crop)
+    r = 14
+    arm = 24
+    # White outer outline for visibility on dark themes, red inner stroke
+    for col, width in (((255, 255, 255), 4), ((255, 40, 40), 2)):
+        draw.ellipse((lx - r, ly - r, lx + r, ly + r), outline=col, width=width)
+        draw.line((lx - arm, ly, lx - 6, ly), fill=col, width=width)
+        draw.line((lx + 6, ly, lx + arm, ly), fill=col, width=width)
+        draw.line((lx, ly - arm, lx, ly - 6), fill=col, width=width)
+        draw.line((lx, ly + 6, lx, ly + arm), fill=col, width=width)
+    return crop
+
+
+def quadrant_tiles(w: int, h: int, overlap: float = 0.15) -> list[tuple[int, int, int, int]]:
+    """Compute 2x2 overlapping high-resolution quadrant tiles covering the full screen."""
+    ov_x = int(round(w * overlap * 0.5))
+    ov_y = int(round(h * overlap * 0.5))
+    mx = w // 2
+    my = h // 2
+    return [
+        (0, 0, min(w, mx + ov_x), min(h, my + ov_y)),
+        (max(0, mx - ov_x), 0, w, min(h, my + ov_y)),
+        (0, max(0, my - ov_y), min(w, mx + ov_x), h),
+        (max(0, mx - ov_x), max(0, my - ov_y), w, h),
+    ]
 
 
 def load_screenspot_v2(root: pathlib.Path) -> list[dict[str, Any]]:
@@ -243,7 +310,7 @@ class ServerBackend:
         self.max_edge = max_edge
         self.model = model
 
-    def predict(self, im: Image.Image, instruction: str) -> str:
+    def predict(self, im: Image.Image, instruction: str, prompt_tmpl: str = PROMPT_TMPL) -> str:
         work = im.copy()
         work.thumbnail((self.max_edge, self.max_edge))
         buf = io.BytesIO()
@@ -257,7 +324,7 @@ class ServerBackend:
                 "role": "user",
                 "content": [
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                    {"type": "text", "text": PROMPT_TMPL.format(instr=instruction)},
+                    {"type": "text", "text": prompt_tmpl.format(instr=instruction)},
                 ],
             }],
         }).encode()
@@ -282,12 +349,12 @@ class TorchBackend:
             self.model = PeftModel.from_pretrained(self.model, adapter)
         self.model.eval()
 
-    def predict(self, im: Image.Image, instruction: str) -> str:
+    def predict(self, im: Image.Image, instruction: str, prompt_tmpl: str = PROMPT_TMPL) -> str:
         msgs = [{
             "role": "user",
             "content": [
                 {"type": "image", "image": im},
-                {"type": "text", "text": PROMPT_TMPL.format(instr=instruction)},
+                {"type": "text", "text": prompt_tmpl.format(instr=instruction)},
             ],
         }]
         txt = self.proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
@@ -306,21 +373,24 @@ def run_suite(
     crop_zoom: int = 0,
     cascade_tight: int = 0,
     cascade_agree_thresh: float = 0.03,
+    verify_crosshair: bool = False,
+    tile_scan: bool = False,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
-    ok = unparsed = stage3_count = 0
+    ok = unparsed = stage3_count = tile_count = verify_rescued = 0
     by_group: dict[str, list[int]] = collections.defaultdict(list)
     by_split: dict[str, list[int]] = collections.defaultdict(list)
     for i, item in enumerate(items, 1):
         im = open_item_image(item)
         w, h = im.size
-        reply = backend.predict(im, item["instruction"])
+        instr = item["instruction"]
+        reply = backend.predict(im, instr)
         pt = parse_point_1000(reply, w, h)
         if pt is not None and crop_zoom > 0 and max(w, h) >= int(crop_zoom * 1.4):
             p1 = pt
             cx0, cy0, cx1, cy1 = crop_box_around(p1, w, h, crop_zoom, int(crop_zoom * 0.65))
             crop_im = im.crop((cx0, cy0, cx1, cy1))
-            reply2 = backend.predict(crop_im, item["instruction"])
+            reply2 = backend.predict(crop_im, instr)
             pt2 = parse_point_1000(reply2, cx1 - cx0, cy1 - cy0)
             if pt2 is not None:
                 p2 = (cx0 + pt2[0], cy0 + pt2[1])
@@ -331,10 +401,41 @@ def run_suite(
                     stage3_count += 1
                     tx0, ty0, tx1, ty1 = crop_box_around(p2, w, h, cascade_tight, int(cascade_tight * 0.65))
                     tight_im = im.crop((tx0, ty0, tx1, ty1))
-                    reply3 = backend.predict(tight_im, item["instruction"])
+                    reply3 = backend.predict(tight_im, instr)
                     pt3 = parse_point_1000(reply3, tx1 - tx0, ty1 - ty0)
                     if pt3 is not None:
                         pt = (tx0 + pt3[0], ty0 + pt3[1])
+
+        # GroundCascade v2: Crosshair visual self-verification + adaptive 2x2 high-res tile scan
+        if verify_crosshair and tile_scan and pt is not None and max(w, h) >= 1600:
+            v_im = draw_crosshair_crop(im, pt, crop_size=448)
+            v_reply = backend.predict(v_im, instr, prompt_tmpl=VERIFY_PROMPT_TMPL)
+            if parse_yes_no(v_reply) is False:
+                tile_count += 1
+                best_pt = pt
+                for qx0, qy0, qx1, qy1 in quadrant_tiles(w, h, overlap=0.15):
+                    q_im = im.crop((qx0, qy0, qx1, qy1))
+                    q_reply = backend.predict(q_im, instr, prompt_tmpl=TILE_PROMPT_TMPL)
+                    if "none" in (q_reply or "").lower():
+                        continue
+                    q_pt = parse_point_1000(q_reply, qx1 - qx0, qy1 - qy0)
+                    if q_pt is None:
+                        continue
+                    cand = (qx0 + q_pt[0], qy0 + q_pt[1])
+                    # Verify zoomed candidate with crosshair before adopting
+                    cv_im = draw_crosshair_crop(im, cand, crop_size=448)
+                    cv_reply = backend.predict(cv_im, instr, prompt_tmpl=VERIFY_PROMPT_TMPL)
+                    if parse_yes_no(cv_reply) is True:
+                        # Refine verified tile hit with tight native-res crop
+                        rf_w = cascade_tight if cascade_tight > 0 else 512
+                        rx0, ry0, rx1, ry1 = crop_box_around(cand, w, h, rf_w, int(rf_w * 0.65))
+                        r_reply = backend.predict(im.crop((rx0, ry0, rx1, ry1)), instr)
+                        r_pt = parse_point_1000(r_reply, rx1 - rx0, ry1 - ry0)
+                        best_pt = (rx0 + r_pt[0], ry0 + r_pt[1]) if r_pt is not None else cand
+                        verify_rescued += 1
+                        break
+                pt = best_pt
+
         if pt is None:
             unparsed += 1
         hit = int(hit_target(pt, item))
@@ -346,7 +447,11 @@ def run_suite(
             by_split[item["category"]].append(hit)
         if i % log_every == 0 or i == len(items):
             el = time.monotonic() - t0
-            print(f"[{name}] {i}/{len(items)} acc={100*ok/i:.2f}% unparsed={unparsed} s3={stage3_count} ({i/max(0.1,el):.2f} img/s)", flush=True)
+            print(
+                f"[{name}] {i}/{len(items)} acc={100*ok/i:.2f}% unparsed={unparsed} "
+                f"s3={stage3_count} tiles={tile_count} rescued={verify_rescued} ({i/max(0.1,el):.2f} img/s)",
+                flush=True,
+            )
     n = max(1, len(items))
     return {
         "benchmark": name,
@@ -355,7 +460,11 @@ def run_suite(
         "unparsed": unparsed,
         "crop_zoom": crop_zoom,
         "cascade_tight": cascade_tight,
+        "verify_crosshair": verify_crosshair,
+        "tile_scan": tile_scan,
         "stage3_triggered": stage3_count,
+        "tile_scan_triggered": tile_count,
+        "verify_rescued": verify_rescued,
         "seconds": round(time.monotonic() - t0, 1),
         "by_split": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_split.items())},
         "by_group": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_group.items())},
@@ -377,6 +486,12 @@ def main(argv=None) -> int:
                     help="Optional Stage-3 tight native-res crop width (e.g. 512) triggered on Stage-1/2 disagreement")
     ap.add_argument("--cascade-agree-thresh", type=float, default=0.03,
                     help="Normalized distance above which Stage-3 tight refinement triggers")
+    ap.add_argument("--verify-crosshair", action="store_true",
+                    help="GroundCascade v2: self-verify predicted click point on a 448px red-crosshair crop")
+    ap.add_argument("--tile-scan", action="store_true",
+                    help="GroundCascade v2: fall back to 2x2 overlapping 4K quadrant search when verification rejects")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="Optional stratified cap per suite for rapid A/B ablations (0 = full suite)")
     ap.add_argument("--ui-vision-limit", type=int, default=300,
                     help="Per-split sample cap for UI-Vision (0 = full 5,479)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
@@ -407,6 +522,9 @@ def main(argv=None) -> int:
         if not items:
             print(f"[skip] {s}: 0 items found", flush=True)
             continue
+        if a.limit > 0 and len(items) > a.limit:
+            step = max(1, len(items) // a.limit)
+            items = items[::step][: a.limit]
         res = run_suite(
             s,
             items,
@@ -414,6 +532,8 @@ def main(argv=None) -> int:
             crop_zoom=a.crop_zoom,
             cascade_tight=a.cascade_tight,
             cascade_agree_thresh=a.cascade_agree_thresh,
+            verify_crosshair=a.verify_crosshair,
+            tile_scan=a.tile_scan,
         )
         (a.out / f"{s}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
         summary["benchmarks"][s] = {
