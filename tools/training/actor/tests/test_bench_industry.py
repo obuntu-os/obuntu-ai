@@ -28,6 +28,17 @@ class BenchIndustryTests(unittest.TestCase):
         x0, y0, x1, y1 = BI.crop_box_around((1920.0, 1080.0), 3840, 2160, 1024, 666)
         self.assertEqual((x1 - x0, y1 - y0), (1024, 666))
 
+    def test_needs_tight_refinement(self):
+        box = (1000, 600, 2024, 1266)
+        # Tight agreement near center of crop -> no Stage-3 needed
+        self.assertFalse(BI.needs_tight_refinement((1500.0, 900.0), (1510.0, 905.0), box, 3840, 2160))
+        # Large shift between Stage-1 and Stage-2 -> trigger Stage-3
+        self.assertTrue(BI.needs_tight_refinement((1500.0, 900.0), (1700.0, 900.0), box, 3840, 2160))
+        # Close to crop border (not image border) -> trigger Stage-3 re-centering
+        self.assertTrue(BI.needs_tight_refinement((1050.0, 900.0), (1040.0, 900.0), box, 3840, 2160))
+        # Close to actual image edge (x=0) -> clamped, no spurious trigger when points agree
+        self.assertFalse(BI.needs_tight_refinement((40.0, 50.0), (45.0, 52.0), (0, 0, 1024, 666), 3840, 2160))
+
 
 if __name__ == "__main__":
     unittest.main()
