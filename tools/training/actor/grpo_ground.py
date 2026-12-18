@@ -231,6 +231,12 @@ def main(argv=None) -> int:
             seq = gen[gi : gi + 1]
             attn = torch.ones_like(seq)
             fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask", "mm_token_type_ids")}
+            if "mm_token_type_ids" in inp:
+                mm_t = inp["mm_token_type_ids"]
+                pad_n = seq.shape[1] - mm_t.shape[1]
+                if pad_n > 0:
+                    mm_t = torch.cat([mm_t, torch.zeros((1, pad_n), dtype=mm_t.dtype, device=mm_t.device)], dim=1)
+                fwd_kw["mm_token_type_ids"] = mm_t
             out_pi = model(input_ids=seq, attention_mask=attn, **fwd_kw)
             logits_pi = out_pi.logits[:, prompt_len - 1 : -1, :]
             tgt = seq[:, prompt_len:]
