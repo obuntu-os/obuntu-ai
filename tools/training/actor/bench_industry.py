@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Evaluate Obuntu Vision Actor on industry-standard GUI grounding benchmarks (EVAL_ONLY).
+
+Supported benchmarks (strictly read-only; directories must carry an `.EVAL_ONLY` marker):
+  - screenspot-v2  : OS-Copilot/ScreenSpot-v2 (Desktop / Web / Mobile, Text & Icon, n=1,272)
+  - osworld-g      : MMInstruction/OSWorld-G (Ubuntu Linux OSWorld grounding, n=510)
+  - screenspot-pro : likaixin/ScreenSpot-Pro (High-res pro desktop apps, n=1,581)
+  - ui-vision      : ServiceNow/ui-vision (Element grounding: basic / functional / spatial)
+
+Supports evaluating either a local HF+LoRA checkpoint on GPU (`--adapter` or base) or a running
+OpenAI-compatible `llama-server` GGUF endpoint (`--server http://127.0.0.1:8080/v1`).
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import collections
+import io
+import json
+import os
+import pathlib
+import re
+import sys
+import time
+import urllib.request
+from typing import Any
+
+from PIL import Image
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+PROMPT_TMPL = (
+    "You are a GUI agent. Locate the screen element for this instruction and answer only "
+    "with its click point as (x, y) in relative coordinates from 0 to 1000.\n"
+    "Instruction: {instr}"
+)
+PT_RE = re.compile(r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+XY_RE = re.compile(r"['\"]?x['\"]?\s*[:=]\s*(-?\d+(?:\.\d+)?).*?['\"]?y['\"]?\s*[:=]\s*(-?\d+(?:\.\d+)?)", re.S)
+
+
+def parse_point_1000(text: str, width: int, height: int) -> tuple[float, float] | None:
+    """Parse a (x, y) point in 0..1000 normalized space and map it to image pixel coords."""
+    m = PT_RE.search(text or "") or XY_RE.search(text or "")
+    if not m:
+        return None
+    x, y = float(m.group(1)), float(m.group(2))
+    if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+        return x * width, y * height
+    return (x / 1000.0) * width, (y / 1000.0) * height
+
+
+def point_in_bbox(pt: tuple[float, float] | None, bbox: list[float]) -> bool:
+    if pt is None or len(bbox) != 4:
+        return False
+    x, y = pt
+    x0, y0, x1, y1 = bbox
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def point_in_polygon(pt: tuple[float, float] | None, poly: list[float]) -> bool:
+    """Ray-casting check for flat [x0, y0, x1, y1, ...] polygon coordinates."""
+    if pt is None or len(poly) < 6 or len(poly) % 2 != 0:
+        return False
+    x, y = pt
+    pts = [(poly[i], poly[i + 1]) for i in range(0, len(poly), 2)]
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) + 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def hit_target(pt: tuple[float, float] | None, item: dict[str, Any]) -> bool:
+    if item.get("polygon"):
+        return point_in_polygon(pt, item["polygon"])
+    return point_in_bbox(pt, item["bbox"])
+
+
+def load_screenspot_v2(root: pathlib.Path) -> list[dict[str, Any]]:
+    img_root = root / "images" / "screenspotv2_image"
+    if not img_root.is_dir():
+        img_root = root / "images"
+    items: list[dict[str, Any]] = []
+    for split in ("desktop", "web", "mobile"):
+        jp = root / f"screenspot_{split}_v2.json"
+        if not jp.is_file():
+            continue
+        for r in json.loads(jp.read_text(encoding="utf-8")):
+            x, y, w, h = r["bbox"]
+            dtype = str(r.get("data_type", "text")).lower()
+            items.append({
+                "image": img_root / r["img_filename"],
+                "instruction": str(r["instruction"]),
+                "bbox": [float(x), float(y), float(x + w), float(y + h)],
+                "group": f"{split}/{dtype}",
+                "split": split,
+                "ui_type": dtype,
+            })
+    return items
+
+
+def load_osworld_g(root: pathlib.Path) -> list[dict[str, Any]]:
+    import pyarrow.parquet as pq
+    pf = root / "data" / "test-00000-of-00001.parquet"
+    table = pq.read_table(pf)
+    items: list[dict[str, Any]] = []
+    for idx in range(len(table)):
+        row = {c: table[c][idx].as_py() for c in table.column_names}
+        btype = str(row.get("box_type") or "bbox").lower()
+        if btype == "refusal":
+            continue
+        mb = row.get("mimo_bbox")
+        bc = row.get("box_coordinates")
+        bbox: list[float] | None = None
+        poly: list[float] | None = None
+        if mb and len(mb) == 4:
+            bbox = [float(v) for v in mb]
+        elif btype == "polygon" and bc and len(bc) >= 6:
+            poly = [float(v) for v in bc]
+        elif bc and len(bc) == 4:
+            x, y, w, h = [float(v) for v in bc]
+            bbox = [x, y, x + w, y + h]
+        else:
+            continue
+        gtypes = row.get("GUI_types") or ["other"]
+        grp = str(gtypes[0]) if isinstance(gtypes, list) and gtypes else str(gtypes)
+        img_obj = row.get("image") or {}
+        img_bytes = img_obj.get("bytes") if isinstance(img_obj, dict) else None
+        if not img_bytes:
+            continue
+        items.append({
+            "image_bytes": img_bytes,
+            "instruction": str(row["instruction"]),
+            "bbox": bbox or [0.0, 0.0, 0.0, 0.0],
+            "polygon": poly,
+            "group": grp,
+        })
+    return items
+
+
+def load_screenspot_pro(root: pathlib.Path) -> list[dict[str, Any]]:
+    ann_dir = root / "annotations"
+    img_root = root / "images"
+    items: list[dict[str, Any]] = []
+    for jp in sorted(ann_dir.glob("*.json")):
+        for r in json.loads(jp.read_text(encoding="utf-8")):
+            img_p = img_root / r["img_filename"]
+            if not img_p.is_file():
+                continue
+            grp = str(r.get("group") or "Other")
+            utype = str(r.get("ui_type") or "text").lower()
+            items.append({
+                "image": img_p,
+                "instruction": str(r["instruction"]),
+                "bbox": [float(v) for v in r["bbox"]],
+                "group": f"{grp}/{utype}",
+                "category": grp,
+                "ui_type": utype,
+            })
+    return items
+
+
+def load_ui_vision(root: pathlib.Path, limit_per_split: int = 0) -> list[dict[str, Any]]:
+    ann_dir = root / "annotations" / "element_grounding"
+    img_root = root / "images"
+    items: list[dict[str, Any]] = []
+    for split in ("basic", "functional", "spatial"):
+        jp = ann_dir / f"element_grounding_{split}.json"
+        if not jp.is_file():
+            continue
+        rows = json.loads(jp.read_text(encoding="utf-8"))
+        if limit_per_split > 0:
+            step = max(1, len(rows) // limit_per_split)
+            rows = rows[::step][:limit_per_split]
+        for r in rows:
+            img_p = img_root / r["image_path"]
+            if not img_p.is_file():
+                continue
+            items.append({
+                "image": img_p,
+                "instruction": str(r["prompt_to_evaluate"]),
+                "bbox": [float(v) for v in r["bbox"]],
+                "group": split,
+                "ui_type": str(r.get("element_type") or "other").lower(),
+            })
+    return items
+
+
+def open_item_image(item: dict[str, Any]) -> Image.Image:
+    if "image_bytes" in item:
+        return Image.open(io.BytesIO(item["image_bytes"])).convert("RGB")
+    return Image.open(item["image"]).convert("RGB")
+
+
+class ServerBackend:
+    def __init__(self, base_url: str, max_edge: int = 1536, model: str = "obuntu-actor"):
+        self.url = base_url.rstrip("/") + "/chat/completions"
+        self.max_edge = max_edge
+        self.model = model
+
+    def predict(self, im: Image.Image, instruction: str) -> str:
+        work = im.copy()
+        work.thumbnail((self.max_edge, self.max_edge))
+        buf = io.BytesIO()
+        work.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        body = json.dumps({
+            "model": self.model,
+            "temperature": 0.0,
+            "max_tokens": 48,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                    {"type": "text", "text": PROMPT_TMPL.format(instr=instruction)},
+                ],
+            }],
+        }).encode()
+        req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = json.loads(r.read())
+        return str(data["choices"][0]["message"]["content"] or "")
+
+
+class TorchBackend:
+    def __init__(self, base: str, adapter: str | None, max_pixels: int = 1536 * 1024):
+        import torch
+        from peft import PeftModel
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
+        self.torch = torch
+        self.proc = AutoProcessor.from_pretrained(base, max_pixels=max_pixels)
+        self.model = AutoModelForImageTextToText.from_pretrained(
+            base, dtype=torch.bfloat16, device_map="cuda:0"
+        )
+        if adapter:
+            self.model = PeftModel.from_pretrained(self.model, adapter)
+        self.model.eval()
+
+    def predict(self, im: Image.Image, instruction: str) -> str:
+        msgs = [{
+            "role": "user",
+            "content": [
+                {"type": "image", "image": im},
+                {"type": "text", "text": PROMPT_TMPL.format(instr=instruction)},
+            ],
+        }]
+        txt = self.proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        inp = self.proc(text=[txt], images=[im], return_tensors="pt").to(self.model.device)
+        with self.torch.no_grad():
+            out = self.model.generate(**inp, max_new_tokens=40, do_sample=False)
+        gen = out[0, inp["input_ids"].shape[1]:]
+        return self.proc.decode(gen, skip_special_tokens=True).strip()
+
+
+def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: int = 100) -> dict[str, Any]:
+    t0 = time.monotonic()
+    ok = unparsed = 0
+    by_group: dict[str, list[int]] = collections.defaultdict(list)
+    by_split: dict[str, list[int]] = collections.defaultdict(list)
+    for i, item in enumerate(items, 1):
+        im = open_item_image(item)
+        w, h = im.size
+        reply = backend.predict(im, item["instruction"])
+        pt = parse_point_1000(reply, w, h)
+        if pt is None:
+            unparsed += 1
+        hit = int(hit_target(pt, item))
+        ok += hit
+        by_group[item["group"]].append(hit)
+        if "split" in item:
+            by_split[item["split"]].append(hit)
+        elif "category" in item:
+            by_split[item["category"]].append(hit)
+        if i % log_every == 0 or i == len(items):
+            el = time.monotonic() - t0
+            print(f"[{name}] {i}/{len(items)} acc={100*ok/i:.2f}% unparsed={unparsed} ({i/max(0.1,el):.2f} img/s)", flush=True)
+    n = max(1, len(items))
+    return {
+        "benchmark": name,
+        "n": len(items),
+        "accuracy": round(ok / n, 4),
+        "unparsed": unparsed,
+        "seconds": round(time.monotonic() - t0, 1),
+        "by_split": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_split.items())},
+        "by_group": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_group.items())},
+    }
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--bench-dir", type=pathlib.Path, required=True, help="Directory with .EVAL_ONLY marker")
+    ap.add_argument("--suites", nargs="+", default=["screenspot-v2", "osworld-g", "screenspot-pro", "ui-vision"],
+                    choices=["screenspot-v2", "osworld-g", "screenspot-pro", "ui-vision"])
+    ap.add_argument("--base", default="mPLUG/GUI-Owl-1.5-2B-Instruct")
+    ap.add_argument("--adapter", default=None, help="LoRA adapter path (omit for base model eval)")
+    ap.add_argument("--server", default=None, help="OpenAI-compatible server base URL instead of PyTorch GPU")
+    ap.add_argument("--max-pixels", type=int, default=1536 * 1024)
+    ap.add_argument("--ui-vision-limit", type=int, default=300,
+                    help="Per-split sample cap for UI-Vision (0 = full 5,479)")
+    ap.add_argument("--out", type=pathlib.Path, required=True)
+    a = ap.parse_args(argv)
+
+    if not (a.bench_dir / ".EVAL_ONLY").exists():
+        raise SystemExit(f"Refusing to run: {a.bench_dir} is missing .EVAL_ONLY marker")
+
+    if a.server:
+        backend: Any = ServerBackend(a.server)
+        label = f"server:{a.server}"
+    else:
+        os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+        backend = TorchBackend(a.base, a.adapter, max_pixels=a.max_pixels)
+        label = "obuntu-actor" if a.adapter else f"base:{a.base}"
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {"model": label, "benchmarks": {}}
+
+    loaders = {
+        "screenspot-v2": lambda: load_screenspot_v2(a.bench_dir / "screenspot-v2"),
+        "osworld-g": lambda: load_osworld_g(a.bench_dir / "osworld-g"),
+        "screenspot-pro": lambda: load_screenspot_pro(a.bench_dir / "screenspot-pro"),
+        "ui-vision": lambda: load_ui_vision(a.bench_dir / "ui-vision", limit_per_split=a.ui_vision_limit),
+    }
+    for s in a.suites:
+        items = loaders[s]()
+        if not items:
+            print(f"[skip] {s}: 0 items found", flush=True)
+            continue
+        res = run_suite(s, items, backend)
+        (a.out / f"{s}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+        summary["benchmarks"][s] = {
+            "n": res["n"],
+            "accuracy": res["accuracy"],
+            "unparsed": res["unparsed"],
+            "by_split": res["by_split"],
+        }
+
+    (a.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print("SUMMARY:", json.dumps(summary, indent=2), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
