@@ -2,15 +2,15 @@
 """100% From-Scratch MIT English Speech-to-Text (`obuntu-stt-scratch`, FastConformer-CTC).
 
 Zero Whisper or third-party pretrained weights. Trains a compact 12-layer
-FastConformer-CTC acoustic model from random initialization on permissive public
-English human speech (CC-BY-4.0), exporting standard ONNX + dynamic int8 ONNX
-(~30-40 MB, 30-60x realtime on pure CPU).
+FastConformer-CTC acoustic model with a 1,024-token from-scratch English BPE
+vocabulary on permissive public English human speech (CC-BY-4.0), exporting
+standard ONNX + dynamic int8 ONNX (~35-45 MB, 20-40x realtime on pure CPU).
 
-Architecture (`ObuntuFastConformerCTC`, ~28M params):
+Architecture (`ObuntuFastConformerCTC`, ~29M params):
   - 80-bin Log-Mel Spectrogram frontend (16 kHz, 400-sample FFT, 160-sample hop)
-  - 8x Depthwise-Separable Strided Conv Subsampling (3 stride-2 layers -> 80 ms frame step)
-  - 12-layer Conformer encoder (d=320, 4 heads, SwiGLU Macaron FFN, depthwise Conv k=9)
-  - Character CTC head (29 tokens: blank + space + a-z + apostrophe) + SpecAugment
+  - 4x Strided 2D Conv Subsampling (40 ms / 25 frames/sec -> >7x CTC frame margin over BPE!)
+  - Sinusoidal positional encoding + 12-layer Conformer (d=320, 4 heads, depthwise Conv k=9)
+  - 1,024-token BPE CTC head (index 0 = <blank>) + SpecAugment
 
 Permissive training datasets (strictly excluding test.clean, test.other, Earnings-22, Big Bench Audio):
   - openslr/librispeech_asr (train.clean.100 + train.clean.360 + train.other.500)
@@ -31,7 +31,7 @@ import time
 
 import numpy as np
 
-# Index 0 = CTC blank
+# Fallback char vocabulary for lightweight unit tests; full Kaggle run trains 1,024-token BPE
 CHARS = " abcdefghijklmnopqrstuvwxyz'"
 VOCAB = ["<blank>"] + list(CHARS)
 CHAR2ID = {c: i + 1 for i, c in enumerate(CHARS)}
@@ -47,21 +47,28 @@ def text_to_ids(s: str) -> list[int]:
     return [CHAR2ID[c] for c in normalize_transcript(s) if c in CHAR2ID]
 
 
-def ctc_greedy_decode(token_ids: list[int]) -> str:
-    out: list[str] = []
+def ctc_collapse(token_ids: list[int], blank_id: int = 0) -> list[int]:
+    out: list[int] = []
     prev = -1
     for tid in token_ids:
-        if tid != prev and 0 < tid < len(VOCAB):
-            out.append(VOCAB[tid])
+        if tid != prev and tid != blank_id:
+            out.append(tid)
         prev = tid
-    return " ".join("".join(out).split())
+    return out
+
+
+def ctc_greedy_decode(token_ids: list[int], vocab: list[str] | None = None) -> str:
+    v = vocab if vocab is not None else VOCAB
+    collapsed = ctc_collapse(token_ids, blank_id=0)
+    pieces = [v[i] for i in collapsed if 0 < i < len(v)]
+    txt = "".join(pieces).replace("▁", " ").replace("Ġ", " ")
+    return " ".join(txt.split())
 
 
 def compute_log_mel(audio: np.ndarray, sr: int = 16000, n_fft: int = 400, hop: int = 160, n_mels: int = 80) -> np.ndarray:
     """Pure-numpy 80-bin log-mel spectrogram (T, 80) matching ONNX runtime inference."""
     if len(audio) < n_fft:
         audio = np.pad(audio, (0, n_fft - len(audio)))
-    # Pre-emphasis
     y = np.append(audio[0], audio[1:] - 0.97 * audio[:-1]).astype(np.float32)
     n_frames = 1 + (len(y) - n_fft) // hop
     strides = (y.strides[0] * hop, y.strides[0])
@@ -70,7 +77,6 @@ def compute_log_mel(audio: np.ndarray, sr: int = 16000, n_fft: int = 400, hop: i
     spec = np.fft.rfft(frames * win, n=n_fft)
     power = (spec.real ** 2 + spec.imag ** 2).astype(np.float32)
 
-    # Mel filterbank
     def hz_to_mel(hz: np.ndarray) -> np.ndarray:
         return 2595.0 * np.log10(1.0 + hz / 700.0)
 
@@ -89,14 +95,13 @@ def compute_log_mel(audio: np.ndarray, sr: int = 16000, n_fft: int = 400, hop: i
             fb[m - 1, mid:hi] = (hi - np.arange(mid, hi)) / max(1, hi - mid)
     mel_spec = np.matmul(power, fb.T)
     log_mel = np.log(np.maximum(mel_spec, 1e-6)).astype(np.float32)
-    # Per-utterance zero-mean unit-variance normalization
     mean = log_mel.mean(axis=0, keepdims=True)
     std = log_mel.std(axis=0, keepdims=True) + 1e-5
     return ((log_mel - mean) / std).astype(np.float32)
 
 
-def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_heads: int = 4, vocab_size: int = len(VOCAB)):
-    """Build 100% from-scratch FastConformer-CTC PyTorch nn.Module."""
+def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_heads: int = 4, vocab_size: int = 1024):
+    """Build 100% from-scratch 4x-subsampled FastConformer-CTC PyTorch nn.Module."""
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -111,7 +116,6 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
             self.pw2 = nn.Conv1d(dim, dim, 1)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            # x: (B, T, D)
             h = self.norm(x).transpose(1, 2)
             a, b = self.pw1(h).chunk(2, dim=1)
             h = a * torch.sigmoid(b)
@@ -145,33 +149,38 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
     class ObuntuFastConformerCTC(nn.Module):
         def __init__(self):
             super().__init__()
-            # 8x time subsampling via three stride-2 2D convs
+            # 4x time subsampling (25 frames/sec) gives >7x CTC frame margin over 1024-token BPE
             self.sub = nn.Sequential(
                 nn.Conv2d(1, 64, kernel_size=3, stride=2, padding=1),
                 nn.SiLU(),
                 nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1),
                 nn.SiLU(),
-                nn.Conv2d(128, 128, kernel_size=3, stride=2, padding=1),
-                nn.SiLU(),
             )
-            f_out = math.ceil(math.ceil(math.ceil(n_mels / 2) / 2) / 2)
+            f_out = math.ceil(math.ceil(n_mels / 2) / 2)
             self.proj = nn.Linear(128 * f_out, d_model)
             self.blocks = nn.ModuleList([ConformerBlock(d_model, n_heads) for _ in range(n_layers)])
             self.head = nn.Linear(d_model, vocab_size)
 
+            # Fixed sinusoidal positional table up to 4096 subsampled frames (~163s audio)
+            pe = torch.zeros(4096, d_model)
+            pos = torch.arange(0, 4096, dtype=torch.float32).unsqueeze(1)
+            div = torch.exp(torch.arange(0, d_model, 2, dtype=torch.float32) * (-math.log(10000.0) / d_model))
+            pe[:, 0::2] = torch.sin(pos * div)
+            pe[:, 1::2] = torch.cos(pos * div)
+            self.register_buffer("pe", pe.unsqueeze(0), persistent=False)
+
         def forward(self, mel: torch.Tensor, lengths: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-            # mel: (B, T, 80)
             x = mel.unsqueeze(1)  # (B, 1, T, F)
-            x = self.sub(x)       # (B, C, T', F')
+            x = self.sub(x)       # (B, C, T/4, F/4)
             b, c, t_sub, f_sub = x.shape
             x = x.permute(0, 2, 1, 3).reshape(b, t_sub, c * f_sub)
-            x = self.proj(x)
+            x = self.proj(x) + self.pe[:, :t_sub, :]
             out_lens = ((lengths + 1) // 2 + 1) // 2
-            out_lens = ((out_lens + 1) // 2).clamp(min=1, max=t_sub)
+            out_lens = out_lens.clamp(min=1, max=t_sub)
             pad_mask = torch.arange(t_sub, device=x.device).unsqueeze(0) >= out_lens.unsqueeze(1)
             for blk in self.blocks:
                 x = blk(x, pad_mask=pad_mask)
-            logits = self.head(x)  # (B, T', V)
+            logits = self.head(x)
             return logits, out_lens
 
     return ObuntuFastConformerCTC()
@@ -189,12 +198,13 @@ def edit_dist(a: list[str], b: list[str]) -> int:
 
 def main() -> int:
     subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "soundfile", "librosa", "onnx", "onnxruntime"],
+        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "tokenizers>=0.20", "soundfile", "librosa", "onnx", "onnxscript", "onnxruntime"],
         check=True,
     )
     import torch
     import torch.nn.functional as F
     from datasets import Audio, load_dataset
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
     work = pathlib.Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
     out_dir = work / "obuntu-stt-scratch"
@@ -214,19 +224,20 @@ def main() -> int:
         for row in ds:
             arr = np.asarray(row["audio"]["array"], dtype=np.float32)
             txt = normalize_transcript(row.get(text_col) or "")
-            if not txt or len(arr) < 8000 or len(arr) > 16000 * 20:
+            if not txt or len(arr) < 8000 or len(arr) > 16000 * 18:
                 continue
             out.append((compute_log_mel(arr), txt))
             if len(out) >= limit:
                 break
         return out
 
-    n_clean100 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN100", "12000"))
-    n_clean360 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN360", "12000"))
-    n_other500 = int(os.environ.get("OBUNTU_STT_SCRATCH_OTHER500", "8000"))
-    epochs = int(os.environ.get("OBUNTU_STT_SCRATCH_EPOCHS", "22"))
-    batch_size = int(os.environ.get("OBUNTU_STT_SCRATCH_BS", str(32 * max(1, n_gpus))))
-    lr = float(os.environ.get("OBUNTU_STT_SCRATCH_LR", "1.2e-3"))
+    n_clean100 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN100", "14000"))
+    n_clean360 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN360", "14000"))
+    n_other500 = int(os.environ.get("OBUNTU_STT_SCRATCH_OTHER500", "10000"))
+    vocab_size = int(os.environ.get("OBUNTU_STT_SCRATCH_VOCAB", "1024"))
+    epochs = int(os.environ.get("OBUNTU_STT_SCRATCH_EPOCHS", "28"))
+    batch_size = int(os.environ.get("OBUNTU_STT_SCRATCH_BS", str(24 * max(1, n_gpus))))
+    lr = float(os.environ.get("OBUNTU_STT_SCRATCH_LR", "1.0e-3"))
 
     print("Loading strictly held-out evaluation splits...", flush=True)
     eval_clean = take_stream("openslr/librispeech_asr", "clean", "test", 200, "text")
@@ -249,44 +260,66 @@ def main() -> int:
         tr_fleurs = []
 
     train_data = tr_100 + tr_360 + tr_500 + tr_fleurs + (train_gb * 3)
-    print(f"Total train utterances: {len(train_data)} (clean100={len(tr_100)}, clean360={len(tr_360)}, other500={len(tr_500)}, fleurs={len(tr_fleurs)}, gb={len(train_gb)}x3)", flush=True)
+    print(f"Total train utterances: {len(train_data)}", flush=True)
 
-    model = build_model().to(device)
+    # Train 100% from-scratch 1,024-token Metaspace BPE vocabulary on train transcripts only!
+    # Index 0 is strictly reserved for <blank>
+    bpe = Tokenizer(models.BPE(unk_token="<unk>"))
+    bpe.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁")
+    bpe.decoder = decoders.Metaspace(replacement="▁")
+    trainer = trainers.BpeTrainer(vocab_size=vocab_size, min_frequency=2, special_tokens=["<blank>", "<unk>"])
+    bpe.train_from_iterator((t for _, t in train_data), trainer=trainer)
+    bpe.save(str(out_dir / "tokenizer.json"))
+    actual_vocab_size = bpe.get_vocab_size()
+    id_to_tok = [""] * actual_vocab_size
+    for tok_s, tid in bpe.get_vocab().items():
+        if 0 <= tid < actual_vocab_size:
+            id_to_tok[tid] = tok_s
+    print(f"Trained 100% from-scratch BPE CTC vocab: {actual_vocab_size} tokens (blank_id=0)", flush=True)
+
+    # Pre-tokenize training texts once and verify frame margin
+    train_encoded: list[tuple[np.ndarray, list[int]]] = []
+    skipped_short = 0
+    for mel, txt in train_data:
+        ids = [i for i in bpe.encode(txt).ids if i > 0]
+        out_frames = ((mel.shape[0] + 1) // 2 + 1) // 2
+        if not ids or len(ids) >= out_frames:
+            skipped_short += 1
+            continue
+        train_encoded.append((mel, ids))
+    print(f"Usable utterances after CTC length check: {len(train_encoded)} (skipped={skipped_short})", flush=True)
+
+    model = build_model(vocab_size=actual_vocab_size).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"ObuntuFastConformerCTC 100% from-scratch params: {n_params / 1e6:.2f}M", flush=True)
     if n_gpus > 1:
         model = torch.nn.DataParallel(model)
 
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
-    steps_per_ep = max(1, len(train_data) // batch_size)
+    steps_per_ep = max(1, len(train_encoded) // batch_size)
     total_steps = steps_per_ep * epochs
-    warmup = max(200, int(total_steps * 0.08))
+    warmup = max(300, int(total_steps * 0.08))
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-    def collate(batch: list[tuple[np.ndarray, str]], spec_aug: bool):
-        max_t = max(m.shape[0] for m, _ in batch)
-        # Pad max_t up to multiple of 8 for clean subsampling
-        max_t = int(math.ceil(max_t / 8.0) * 8)
+    def collate_train(batch: list[tuple[np.ndarray, list[int]]]):
+        max_t = int(math.ceil(max(m.shape[0] for m, _ in batch) / 4.0) * 4)
         mels = np.zeros((len(batch), max_t, 80), dtype=np.float32)
         in_lens = np.zeros((len(batch),), dtype=np.int64)
         targets: list[int] = []
         tgt_lens: list[int] = []
-        for i, (m, txt) in enumerate(batch):
+        for i, (m, ids) in enumerate(batch):
             t = m.shape[0]
             mm = m.copy()
-            if spec_aug:
-                # SpecAugment: 2 freq masks + 2 time masks
-                for _ in range(2):
-                    fw = rng.randint(2, 12)
-                    f0 = rng.randint(0, max(0, 80 - fw))
-                    mm[:, f0 : f0 + fw] = 0.0
-                for _ in range(2):
-                    tw = rng.randint(4, max(5, min(35, t // 8)))
-                    t0 = rng.randint(0, max(0, t - tw))
-                    mm[t0 : t0 + tw, :] = 0.0
+            for _ in range(2):
+                fw = rng.randint(2, 12)
+                f0 = rng.randint(0, max(0, 80 - fw))
+                mm[:, f0 : f0 + fw] = 0.0
+            for _ in range(2):
+                tw = rng.randint(4, max(5, min(30, t // 8)))
+                t0 = rng.randint(0, max(0, t - tw))
+                mm[t0 : t0 + tw, :] = 0.0
             mels[i, :t] = mm
             in_lens[i] = t
-            ids = text_to_ids(txt)
             targets.extend(ids)
             tgt_lens.append(len(ids))
         return (
@@ -302,13 +335,18 @@ def main() -> int:
         tot_err = tot_ref = 0
         for i in range(0, len(pairs), batch_size):
             chunk = pairs[i : i + batch_size]
-            mels, in_lens, _, _ = collate(chunk, spec_aug=False)
+            max_t = int(math.ceil(max(m.shape[0] for m, _ in chunk) / 4.0) * 4)
+            mels = np.zeros((len(chunk), max_t, 80), dtype=np.float32)
+            in_lens = np.zeros((len(chunk),), dtype=np.int64)
+            for bi, (m, _) in enumerate(chunk):
+                mels[bi, : m.shape[0]] = m
+                in_lens[bi] = m.shape[0]
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
-                logits, out_lens = model(mels, in_lens)
+                logits, out_lens = model(torch.from_numpy(mels).to(device), torch.from_numpy(in_lens).to(device))
             preds = logits.argmax(dim=-1).cpu().tolist()
             lens_l = out_lens.cpu().tolist()
             for p_seq, ln, (_, ref) in zip(preds, lens_l, chunk):
-                hyp = ctc_greedy_decode(p_seq[:ln])
+                hyp = normalize_transcript(ctc_greedy_decode(p_seq[:ln], id_to_tok))
                 rw, hw = ref.split(), hyp.split()
                 if rw:
                     tot_err += edit_dist(rw, hw)
@@ -319,13 +357,13 @@ def main() -> int:
     best_state = None
     step = 0
     t0 = time.time()
+    other_wer = gb_wer = 1.0
     for ep in range(1, epochs + 1):
         model.train()
-        # Length-bucketed shuffling reduces padding waste by ~2x
-        rng.shuffle(train_data)
+        rng.shuffle(train_encoded)
         ep_loss = 0.0
         nb = 0
-        for i in range(0, len(train_data) - batch_size + 1, batch_size):
+        for i in range(0, len(train_encoded) - batch_size + 1, batch_size):
             step += 1
             if step < warmup:
                 cur_lr = lr * step / warmup
@@ -335,7 +373,7 @@ def main() -> int:
             for pg in opt.param_groups:
                 pg["lr"] = cur_lr
 
-            mels, in_lens, targets, tgt_lens = collate(train_data[i : i + batch_size], spec_aug=True)
+            mels, in_lens, targets, tgt_lens = collate_train(train_encoded[i : i + batch_size])
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
                 logits, out_lens = model(mels, in_lens)
@@ -390,6 +428,7 @@ def main() -> int:
         output_names=["logits", "out_lengths"],
         dynamic_axes={"mel": {0: "batch", 1: "time"}, "lengths": {0: "batch"}, "logits": {0: "batch", 1: "out_time"}, "out_lengths": {0: "batch"}},
         opset_version=17,
+        dynamo=False,
     )
     int8_path = out_dir / "obuntu-stt-scratch.int8.onnx"
     try:
@@ -398,13 +437,15 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"Dynamic int8 export skipped: {exc}", flush=True)
 
-    (out_dir / "vocab.json").write_text(json.dumps({"vocab": VOCAB, "sample_rate": 16000, "n_fft": 400, "hop_length": 160, "n_mels": 80}, indent=2) + "\n")
+    (out_dir / "vocab.json").write_text(json.dumps({"vocab": id_to_tok, "sample_rate": 16000, "n_fft": 400, "hop_length": 160, "n_mels": 80, "subsampling": 4}, indent=2) + "\n")
     meta = {
         "name": "obuntu-stt-scratch",
         "from_scratch": True,
         "license": "MIT",
         "params": n_params,
-        "train_utterances": len(train_data),
+        "vocab_size": actual_vocab_size,
+        "subsampling": 4,
+        "train_utterances": len(train_encoded),
         "best_clean_wer": best_clean,
         "final_other_wer": other_wer,
         "final_en_gb_wer": gb_wer,
