@@ -164,10 +164,13 @@ def main(argv=None) -> int:
             bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16,
         )
     base_model = AutoModelForImageTextToText.from_pretrained(
-        a.base, quantization_config=qcfg, dtype=torch.bfloat16, device_map="cuda:0",
+        a.base, quantization_config=qcfg, dtype=torch.bfloat16, device_map="cuda:0", use_kernels=False,
     )
     model = PeftModel.from_pretrained(base_model, a.adapter, is_trainable=True)
     model.config.use_cache = False
+    model.gradient_checkpointing_enable()
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0)
 
     t0 = time.monotonic()
@@ -227,7 +230,13 @@ def main(argv=None) -> int:
                 continue
             seq = gen[gi : gi + 1]
             attn = torch.ones_like(seq)
-            fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask")}
+            fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask", "mm_token_type_ids")}
+            if "mm_token_type_ids" in inp:
+                mm_t = inp["mm_token_type_ids"]
+                pad_n = seq.shape[1] - mm_t.shape[1]
+                if pad_n > 0:
+                    mm_t = torch.cat([mm_t, torch.zeros((1, pad_n), dtype=mm_t.dtype, device=mm_t.device)], dim=1)
+                fwd_kw["mm_token_type_ids"] = mm_t
             out_pi = model(input_ids=seq, attention_mask=attn, **fwd_kw)
             logits_pi = out_pi.logits[:, prompt_len - 1 : -1, :]
             tgt = seq[:, prompt_len:]
