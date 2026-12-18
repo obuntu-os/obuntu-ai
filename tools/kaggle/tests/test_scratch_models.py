@@ -75,12 +75,13 @@ class ScratchSttTests(unittest.TestCase):
             import torch
         except ImportError:
             self.skipTest("torch not installed")
-        m = SS.build_model(n_mels=80, d_model=64, n_layers=2, n_heads=4)
+        m = SS.build_model(n_mels=80, d_model=64, n_layers=2, n_heads=4, vocab_size=128)
         mel = torch.randn(2, 160, 80)
         lens = torch.tensor([160, 120], dtype=torch.long)
         logits, out_lens = m(mel, lens)
         self.assertEqual(logits.shape[0], 2)
-        self.assertEqual(logits.shape[2], len(SS.VOCAB))
+        self.assertEqual(logits.shape[1], 40)  # 4x time subsampling
+        self.assertEqual(logits.shape[2], 128)
         self.assertTrue((out_lens <= logits.shape[1]).all().item())
 
 
