@@ -22,6 +22,12 @@ class BenchIndustryTests(unittest.TestCase):
         self.assertTrue(BI.point_in_polygon((50.0, 50.0), sq))
         self.assertFalse(BI.point_in_polygon((150.0, 50.0), sq))
 
+    def test_crop_box_around(self):
+        self.assertEqual(BI.crop_box_around((100.0, 50.0), 3840, 2160, 1024, 666), (0, 0, 1024, 666))
+        self.assertEqual(BI.crop_box_around((3800.0, 2100.0), 3840, 2160, 1024, 666), (2816, 1494, 3840, 2160))
+        x0, y0, x1, y1 = BI.crop_box_around((1920.0, 1080.0), 3840, 2160, 1024, 666)
+        self.assertEqual((x1 - x0, y1 - y0), (1024, 666))
+
 
 if __name__ == "__main__":
     unittest.main()

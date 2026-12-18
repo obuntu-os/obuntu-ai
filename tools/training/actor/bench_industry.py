@@ -81,6 +81,17 @@ def hit_target(pt: tuple[float, float] | None, item: dict[str, Any]) -> bool:
     return point_in_bbox(pt, item["bbox"])
 
 
+def crop_box_around(pt: tuple[float, float], w: int, h: int, crop_w: int, crop_h: int) -> tuple[int, int, int, int]:
+    """Compute a clamped (x0, y0, x1, y1) native-resolution crop window centered on `pt`."""
+    cw = min(w, crop_w)
+    ch = min(h, crop_h)
+    x0 = int(round(pt[0] - cw / 2.0))
+    y0 = int(round(pt[1] - ch / 2.0))
+    x0 = max(0, min(w - cw, x0))
+    y0 = max(0, min(h - ch, y0))
+    return x0, y0, x0 + cw, y0 + ch
+
+
 def load_screenspot_v2(root: pathlib.Path) -> list[dict[str, Any]]:
     img_root = root / "images" / "screenspotv2_image"
     if not img_root.is_dir():
@@ -258,7 +269,7 @@ class TorchBackend:
         return self.proc.decode(gen, skip_special_tokens=True).strip()
 
 
-def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: int = 100) -> dict[str, Any]:
+def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: int = 100, crop_zoom: int = 0) -> dict[str, Any]:
     t0 = time.monotonic()
     ok = unparsed = 0
     by_group: dict[str, list[int]] = collections.defaultdict(list)
@@ -268,6 +279,13 @@ def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: i
         w, h = im.size
         reply = backend.predict(im, item["instruction"])
         pt = parse_point_1000(reply, w, h)
+        if pt is not None and crop_zoom > 0 and max(w, h) >= int(crop_zoom * 1.4):
+            cx0, cy0, cx1, cy1 = crop_box_around(pt, w, h, crop_zoom, int(crop_zoom * 0.65))
+            crop_im = im.crop((cx0, cy0, cx1, cy1))
+            reply2 = backend.predict(crop_im, item["instruction"])
+            pt2 = parse_point_1000(reply2, cx1 - cx0, cy1 - cy0)
+            if pt2 is not None:
+                pt = (cx0 + pt2[0], cy0 + pt2[1])
         if pt is None:
             unparsed += 1
         hit = int(hit_target(pt, item))
@@ -286,6 +304,7 @@ def run_suite(name: str, items: list[dict[str, Any]], backend: Any, log_every: i
         "n": len(items),
         "accuracy": round(ok / n, 4),
         "unparsed": unparsed,
+        "crop_zoom": crop_zoom,
         "seconds": round(time.monotonic() - t0, 1),
         "by_split": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_split.items())},
         "by_group": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_group.items())},
@@ -301,6 +320,8 @@ def main(argv=None) -> int:
     ap.add_argument("--adapter", default=None, help="LoRA adapter path (omit for base model eval)")
     ap.add_argument("--server", default=None, help="OpenAI-compatible server base URL instead of PyTorch GPU")
     ap.add_argument("--max-pixels", type=int, default=1536 * 1024)
+    ap.add_argument("--crop-zoom", type=int, default=0,
+                    help="Optional 2-stage native-res crop zoom width (e.g. 1024) for high-res screens")
     ap.add_argument("--ui-vision-limit", type=int, default=300,
                     help="Per-split sample cap for UI-Vision (0 = full 5,479)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
@@ -331,7 +352,7 @@ def main(argv=None) -> int:
         if not items:
             print(f"[skip] {s}: 0 items found", flush=True)
             continue
-        res = run_suite(s, items, backend)
+        res = run_suite(s, items, backend, crop_zoom=a.crop_zoom)
         (a.out / f"{s}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
         summary["benchmarks"][s] = {
             "n": res["n"],
