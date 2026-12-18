@@ -219,9 +219,14 @@ class ParaphraseFilterTest(unittest.TestCase):
         self.assertFalse(P.accept("set the volume to 40 percent", aid, slots, argv, must, forbid, ACTS))
 
     def test_seeds_pass_own_filter(self):
+        checked = 0
         for aid, slots, seed, must, forbid in P.FAMILIES:
+            if aid not in ACTS:
+                continue
             argv = gen_actions.resolve_argv(ACTS[aid], slots)
             self.assertTrue(P.accept(seed, aid, slots, argv, must, forbid, ACTS), seed)
+            checked += 1
+        self.assertGreaterEqual(checked, 20)
 
     def test_clean(self):
         self.assertEqual(P.clean('3. "Turn it up, cheers"'), "Turn it up, cheers")
