@@ -113,7 +113,9 @@ def main() -> int:
     print(f"Total train clips: {len(train_pairs)} (clean={len(train_clean)}, other={len(train_other)}, fleurs={len(train_fleurs)}, gb={len(train_gb)}x3)", flush=True)
 
     @torch.no_grad()
-    def eval_wer(m, pairs: list[tuple[np.ndarray, str]], batch_size: int = 8) -> float:
+    def eval_wer(m, pairs: list[tuple[np.ndarray, str]], batch_size: int = 0) -> float:
+        if batch_size <= 0:
+            batch_size = int(os.environ.get("OBUNTU_STT_EVAL_BS", "4"))
         m.eval()
         refs, hyps = [], []
         for i in range(0, len(pairs), batch_size):
@@ -128,6 +130,7 @@ def main() -> int:
                 if r_n:
                     refs.append(r_n)
                     hyps.append(h_n)
+        torch.cuda.empty_cache()
         return round(float(jiwer.wer(refs, hyps)), 4)
 
     base_metrics = {
@@ -148,11 +151,14 @@ def main() -> int:
     model.print_trainable_parameters()
 
     model.config.use_cache = False
+    model.gradient_checkpointing_enable()
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
     torch.cuda.empty_cache()
-    bs = 4
-    accum = 8
+    bs = int(os.environ.get("OBUNTU_STT_BATCH", "2"))
+    accum = int(os.environ.get("OBUNTU_STT_ACCUM", "16"))
     epochs = 1
-    lr = 2e-5
+    lr = float(os.environ.get("OBUNTU_STT_LR", "2e-5"))
     total_steps = max(1, (len(train_pairs) * epochs) // (bs * accum))
     warmup = max(20, int(total_steps * 0.08))
 
