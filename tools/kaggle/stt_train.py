@@ -111,7 +111,7 @@ def main() -> int:
     print(f"Total train clips: {len(train_pairs)} (clean={len(train_clean)}, other={len(train_other)}, fleurs={len(train_fleurs)}, gb={len(train_gb)}x3)", flush=True)
 
     @torch.no_grad()
-    def eval_wer(m, pairs: list[tuple[np.ndarray, str]], batch_size: int = 16) -> float:
+    def eval_wer(m, pairs: list[tuple[np.ndarray, str]], batch_size: int = 8) -> float:
         m.eval()
         refs, hyps = [], []
         for i in range(0, len(pairs), batch_size):
@@ -145,8 +145,10 @@ def main() -> int:
     model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
 
-    bs = 16
-    accum = 2
+    model.config.use_cache = False
+    torch.cuda.empty_cache()
+    bs = 4
+    accum = 8
     epochs = 2
     lr = 1.5e-4
     total_steps = max(1, (len(train_pairs) * epochs) // (bs * accum))
