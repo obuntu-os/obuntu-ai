@@ -27,6 +27,7 @@ def main(argv=None) -> int:
     ap.add_argument("--data", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--base", default=BASE)
+    ap.add_argument("--qlora", action="store_true", help="Load base model in 4-bit NF4 QLoRA (fits 4B/8B on 8-16 GB GPU)")
     ap.add_argument("--init-adapter", default="", help="optional LoRA adapter to resume/continue training from")
     ap.add_argument("--epochs", type=float, default=1.0)
     ap.add_argument("--lr", type=float, default=6e-5)
@@ -60,7 +61,18 @@ def main(argv=None) -> int:
     plan = [rows[i % len(rows)] for i in range(n_total)]
 
     proc = AutoProcessor.from_pretrained(a.base)
-    model = AutoModelForImageTextToText.from_pretrained(a.base, dtype=torch.bfloat16, device_map={"": 0})
+    load_kw: dict[str, object] = {"device_map": {"": 0}}
+    if a.qlora:
+        from transformers import BitsAndBytesConfig
+        load_kw["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+        )
+    else:
+        load_kw["dtype"] = torch.bfloat16
+    model = AutoModelForImageTextToText.from_pretrained(a.base, **load_kw)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
     if a.init_adapter:
