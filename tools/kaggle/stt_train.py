@@ -78,6 +78,8 @@ def main() -> int:
                 continue
             arr = np.asarray(row["audio"]["array"], dtype=np.float32)
             txt = str(row.get(text_col) or "").strip()
+            if txt.isupper():
+                txt = txt.capitalize()
             if not txt or len(arr) < 4000 or len(arr) > 16000 * 28:
                 continue
             out.append((arr, txt))
@@ -139,7 +141,7 @@ def main() -> int:
         r=16,
         lora_alpha=32,
         lora_dropout=0.05,
-        target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"],
+        target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],
         bias="none",
     )
     model = get_peft_model(model, lora_cfg)
@@ -149,8 +151,8 @@ def main() -> int:
     torch.cuda.empty_cache()
     bs = 4
     accum = 8
-    epochs = 2
-    lr = 1.5e-4
+    epochs = 1
+    lr = 2e-5
     total_steps = max(1, (len(train_pairs) * epochs) // (bs * accum))
     warmup = max(20, int(total_steps * 0.08))
 
@@ -176,8 +178,19 @@ def main() -> int:
             auds = [c[0] for c in chunk]
             txts = [c[1] for c in chunk]
             feats = proc.feature_extractor(auds, sampling_rate=16000, return_tensors="pt").input_features.to(device)
-            tok = proc.tokenizer(txts, padding=True, truncation=True, max_length=128, return_tensors="pt")
-            labels = tok["input_ids"].masked_fill(tok["attention_mask"].ne(1), -100).to(device)
+            notts = proc.tokenizer.convert_tokens_to_ids("<|notimestamps|>")
+            sot = proc.tokenizer.convert_tokens_to_ids("<|startoftranscript|>")
+            eot = proc.tokenizer.eos_token_id
+            seqs = []
+            for t in txts:
+                body = proc.tokenizer.encode(t, add_special_tokens=False)[:110]
+                seqs.append([sot, notts] + body + [eot])
+            max_l = max(len(q) for q in seqs)
+            pad_id = proc.tokenizer.pad_token_id if proc.tokenizer.pad_token_id is not None else eot
+            lab_t = torch.full((len(seqs), max_l), -100, dtype=torch.long)
+            for bi, q in enumerate(seqs):
+                lab_t[bi, :len(q)] = torch.tensor(q, dtype=torch.long)
+            labels = lab_t.to(device)
 
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
                 loss = model(input_features=feats, labels=labels).loss / accum
@@ -222,23 +235,27 @@ def main() -> int:
     merged_dir = pathlib.Path("/tmp/obuntu-stt-merged")
     if merged_dir.exists():
         shutil.rmtree(merged_dir)
-    merged = model.merge_and_unload()
+    adopted = (
+        ft_metrics["librispeech_test_clean_wer"] <= base_metrics["librispeech_test_clean_wer"] + 0.006
+        and ft_metrics["minds14_en_gb_wer"] < base_metrics["minds14_en_gb_wer"]
+    )
+    print(f"LoRA adopted={adopted}", flush=True)
+    if adopted:
+        merged = model.merge_and_unload()
+    else:
+        merged = WhisperForConditionalGeneration.from_pretrained(BASE_MODEL)
     merged.save_pretrained(merged_dir)
     proc.save_pretrained(merged_dir)
+    proc.feature_extractor.save_pretrained(merged_dir)
 
     ct2_dir = OUT_DIR / "ct2-int8"
     if ct2_dir.exists():
         shutil.rmtree(ct2_dir)
-    subprocess.run(
-        [
-            "ct2-transformers-converter",
-            "--model", str(merged_dir),
-            "--output_dir", str(ct2_dir),
-            "--copy_files", "tokenizer.json", "preprocessor_config.json",
-            "--quantization", "int8",
-        ],
-        check=True,
-    )
+    copy_files = [fn for fn in ("tokenizer.json", "preprocessor_config.json") if (merged_dir / fn).is_file()]
+    cmd = ["ct2-transformers-converter", "--model", str(merged_dir), "--output_dir", str(ct2_dir), "--quantization", "int8"]
+    if copy_files:
+        cmd += ["--copy_files"] + copy_files
+    subprocess.run(cmd, check=True)
     shutil.rmtree(merged_dir, ignore_errors=True)
 
     report = {
@@ -249,6 +266,7 @@ def main() -> int:
         "train_minutes": round((time.time() - t0) / 60, 1),
         "base_wer": base_metrics,
         "finetuned_wer": ft_metrics,
+        "adopted_lora": adopted,
         "ct2_files": {p.name: p.stat().st_size for p in sorted(ct2_dir.iterdir()) if p.is_file()},
     }
     (OUT_DIR / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
