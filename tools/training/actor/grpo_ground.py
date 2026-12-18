@@ -114,18 +114,20 @@ def load_jedi_os_layout_train(jedi_root: pathlib.Path, limit: int = 4000, seed: 
             w_img, h_img = size_cache[img_name]
 
             convs = r.get("conversations") or []
-            human_msg = next((str(c.get("value") or "") for c in convs if c.get("from") in ("human", "user")), "")
-            gpt_msg = next((str(c.get("value") or "") for c in reversed(convs) if c.get("from") in ("gpt", "assistant")), "")
-            instr = re.sub(r"<image>\s*", "", human_msg).strip()
-            if not instr or not gpt_msg:
-                continue
-            # Keep instruction crisp (first ~320 chars preserves visual + functional cue without bloating context)
-            if len(instr) > 360:
-                instr = instr[:360].rsplit(" ", 1)[0]
-            bbox = parse_jedi_xywh_box(gpt_msg, w_img, h_img)
-            if bbox is None:
-                continue
-            rows.append({"image": img_p, "instruction": instr, "bbox": bbox})
+            for ci in range(len(convs) - 1):
+                c_h, c_g = convs[ci], convs[ci + 1]
+                if c_h.get("from") not in ("human", "user") or c_g.get("from") not in ("gpt", "assistant"):
+                    continue
+                instr = re.sub(r"<image>\s*", "", str(c_h.get("value") or "")).strip()
+                gpt_msg = str(c_g.get("value") or "").strip()
+                if not instr or not gpt_msg:
+                    continue
+                if len(instr) > 360:
+                    instr = instr[:360].rsplit(" ", 1)[0]
+                bbox = parse_jedi_xywh_box(gpt_msg, w_img, h_img)
+                if bbox is None:
+                    continue
+                rows.append({"image": img_p, "instruction": instr, "bbox": bbox})
     rng = random.Random(seed)
     rng.shuffle(rows)
     return rows[:limit]
@@ -156,7 +158,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"No Jedi OS layout rows loaded from {a.jedi_dir}")
     print(f"[grpo] loaded {len(train_rows)} clean Jedi Ubuntu OS layout rows", flush=True)
 
-    proc = AutoProcessor.from_pretrained(a.base, max_pixels=1280 * 720)
+    proc = AutoProcessor.from_pretrained(a.base, max_pixels=960 * 540)
     qcfg = None
     if a.qlora:
         qcfg = BitsAndBytesConfig(
@@ -193,24 +195,33 @@ def main(argv=None) -> int:
         inp = proc(text=[prompt_txt], images=[im], return_tensors="pt").to(model.device)
         prompt_len = inp["input_ids"].shape[1]
 
-        # 1. Sample G rollouts
+        # 1. Sample G rollouts in micro-batches of 2 to keep peak VRAM < 6.5 GB on 8 GB GPUs
         model.eval()
+        model.gradient_checkpointing_disable()
         model.config.use_cache = True
+        seqs: list[Any] = []
+        rem = a.group_size
         with torch.no_grad():
-            gen = model.generate(
-                **inp,
-                do_sample=True,
-                temperature=a.temp,
-                top_p=0.95,
-                max_new_tokens=24,
-                num_return_sequences=a.group_size,
-            )
+            while rem > 0:
+                mb = min(2, rem)
+                g_out = model.generate(
+                    **inp,
+                    do_sample=True,
+                    temperature=a.temp,
+                    top_p=0.95,
+                    max_new_tokens=20,
+                    num_return_sequences=mb,
+                )
+                for gi in range(mb):
+                    seqs.append(g_out[gi : gi + 1])
+                rem -= mb
         model.config.use_cache = False
+        model.gradient_checkpointing_enable()
 
         rewards: list[float] = []
         hits: list[int] = []
-        for gi in range(a.group_size):
-            rep = proc.decode(gen[gi, prompt_len:], skip_special_tokens=True).strip()
+        for seq in seqs:
+            rep = proc.decode(seq[0, prompt_len:], skip_special_tokens=True).strip()
             r_val, is_hit = compute_grounding_reward(rep, row["bbox"])
             rewards.append(r_val)
             hits.append(int(is_hit))
@@ -225,10 +236,9 @@ def main(argv=None) -> int:
         model.train()
         opt.zero_grad(set_to_none=True)
         total_loss = torch.tensor(0.0, device=model.device)
-        for gi in range(a.group_size):
+        for gi, seq in enumerate(seqs):
             if abs(advs[gi]) < 1e-6:
                 continue
-            seq = gen[gi : gi + 1]
             attn = torch.ones_like(seq)
             fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask", "mm_token_type_ids")}
             if "mm_token_type_ids" in inp:
