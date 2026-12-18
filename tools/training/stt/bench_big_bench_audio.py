@@ -14,6 +14,7 @@ import collections
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -103,6 +104,18 @@ def load_metadata(bench_dir: pathlib.Path, limit_per_cat: int = 0) -> list[dict[
     return rows
 
 
+def decode_pcm16k(audio_path: pathlib.Path) -> tuple[Any, float]:
+    """Decode any audio file (MP3/WAV/FLAC) to 16 kHz mono float32 via ffmpeg (avoids PyAV kwarg drift)."""
+    import numpy as np
+
+    pcm = subprocess.check_output([
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", str(audio_path), "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
+    ])
+    arr = np.frombuffer(pcm, dtype=np.float32)
+    return arr, len(arr) / 16000.0
+
+
 def transcribe_all(
     model_path: str,
     bench_dir: pathlib.Path,
@@ -119,11 +132,11 @@ def transcribe_all(
     tot_audio = tot_wall = 0.0
     for i, r in enumerate(rows, 1):
         audio_p = bench_dir / r["file_name"]
+        arr, dur = decode_pcm16k(audio_p)
         t0 = time.monotonic()
-        segs, info = wm.transcribe(str(audio_p), language="en", beam_size=beam_size, vad_filter=False)
+        segs, _ = wm.transcribe(arr, language="en", beam_size=beam_size, vad_filter=False)
         text = " ".join(s.text.strip() for s in segs).strip()
         dt = time.monotonic() - t0
-        dur = float(getattr(info, "duration", 0.0) or 0.0)
         tot_audio += dur
         tot_wall += dt
         lat_ms.append(dt * 1000.0)
