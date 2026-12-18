@@ -257,7 +257,7 @@ def centernet_focal_loss(logits, target):
 
 def main() -> int:
     subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "pillow", "onnx", "onnxruntime"],
+        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "pillow", "onnx", "onnxscript", "onnxruntime"],
         check=True,
     )
     import torch
@@ -522,6 +522,7 @@ def main() -> int:
         output_names=["heatmap_logits", "offsets", "box_wh"],
         dynamic_axes={"image": {0: "batch"}, "token_ids": {0: "batch"}, "heatmap_logits": {0: "batch"}, "offsets": {0: "batch"}, "box_wh": {0: "batch"}},
         opset_version=17,
+        dynamo=False,
     )
     int8_path = out_dir / "obuntu-grounder.int8.onnx"
     try:
