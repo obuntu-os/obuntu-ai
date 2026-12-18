@@ -468,14 +468,18 @@ pkg_stt_en() {
     [[ -f "$src/$f" ]] && cp -a "$src/$f" "$st/"
   done
   cp -a "$LICENSES_DIR/MIT.txt" "$st/LICENSE-stt-en.txt"
-  cat > "$st/ATTRIBUTION.txt" <<'TXT'
+  local stt_base="distil-whisper/distil-small.en"
+  if [[ -f "$src/metrics.json" ]]; then
+    stt_base="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_model","distil-whisper/distil-small.en"))' "$src/metrics.json" 2>/dev/null || echo "distil-whisper/distil-small.en")"
+  fi
+  cat > "$st/ATTRIBUTION.txt" <<TXT
 Obuntu English Speech-to-Text Specialist (obuntu-stt-en, Open Weights)
 License: MIT (see LICENSE-stt-en.txt)
 Format: CTranslate2 int8 (drop-in compatible with faster-whisper and Obuntu Dictation)
 Modular per-language design: English-only specialist; additional language packs ship separately.
 
 Base Model & Modifications:
-  Derived from distil-whisper/distil-small.en (MIT).
+  Derived from ${stt_base} (MIT).
   Modifications by Obuntu Contributors: attention-only LoRA fine-tuned on decontaminated
   English speech including British English voice-assistant phrasing, merged into base weights,
   and converted to CTranslate2 int8.
