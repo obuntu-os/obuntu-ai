@@ -40,6 +40,36 @@ class ScratchGrounderTests(unittest.TestCase):
         self.assertAlmostEqual(py, 0.75, places=3)
         self.assertGreater(conf, 0.9)
 
+    def test_packed_dataset_tar_and_extracted_dir_agree(self) -> None:
+        import io
+        import json
+        import tarfile
+        import tempfile
+        manifest = {
+            "train": [{"img": "imgs/000001.jpg", "app": "Nautilus", "pairs": [["Open", [1, 2, 3, 4]]]},
+                      {"img": "imgs/000002.jpg", "app": "GIMP", "pairs": [["Brush", [5, 6, 7, 8]]]}],
+            "val": [{"img": "imgs/000002.jpg", "app": "GIMP", "pairs": [["Brush", [5, 6, 7, 8]]]}],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "input" / "ds"
+            (root / "imgs").mkdir(parents=True)
+            (root / "manifest.json").write_text(json.dumps(manifest))
+            for name in ("000001.jpg", "000002.jpg"):
+                (root / "imgs" / name).write_bytes(b"JPG" + name.encode())
+            tar_path = pathlib.Path(td) / "packed.tar.gz"
+            with tarfile.open(tar_path, "w:gz") as tf:
+                for rel in ("manifest.json", "imgs/000001.jpg", "imgs/000002.jpg"):
+                    data = (root / rel).read_bytes()
+                    info = tarfile.TarInfo(rel); info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            from_tar = GS.load_from_tar_archive(tar_path)
+            from_dir = GS.load_from_extracted_dir(root)
+            self.assertEqual(from_tar, from_dir)
+            train, val, n = from_dir
+            self.assertEqual([x["app"] for x in train], ["Nautilus"])  # held-out GIMP never trains
+            self.assertEqual([x["app"] for x in val], ["GIMP"])
+            self.assertEqual(GS.find_packed_dataset(pathlib.Path(td) / "input"), ("dir", root))
+
     def test_grounder_forward_if_torch_available(self) -> None:
         try:
             import torch

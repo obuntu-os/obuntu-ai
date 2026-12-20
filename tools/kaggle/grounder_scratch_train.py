@@ -256,13 +256,31 @@ def centernet_focal_loss(logits, target):
     return (pos_loss.sum() + neg_loss.sum()) / num_pos
 
 
+def _items_from_manifest(
+    manifest: dict[str, Any],
+    get_jpg: Any,
+    max_pairs_per_screen: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    train_items: list[dict[str, Any]] = []
+    val_items: list[dict[str, Any]] = []
+    for split, out, drop_held_out in (("train", train_items, True), ("val", val_items, False)):
+        for rec in manifest.get(split, []):
+            jpg = get_jpg(rec["img"])
+            if not jpg:
+                continue
+            app = str(rec.get("app") or "")
+            if drop_held_out and is_held_out_app(app):
+                continue
+            for txt, bb in (rec.get("pairs") or [])[:max_pairs_per_screen]:
+                out.append({"jpg": jpg, "text": str(txt), "bbox": tuple(float(v) for v in bb), "app": app})
+    return train_items, val_items, len(manifest.get("train", []))
+
+
 def load_from_tar_archive(
     tar_path: pathlib.Path,
     max_pairs_per_screen: int = 14,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """Load pre-packed JPEG screens + (text, bbox) pairs from a local tar.gz archive."""
-    train_items: list[dict[str, Any]] = []
-    val_items: list[dict[str, Any]] = []
     img_bytes: dict[str, bytes] = {}
     manifest: dict[str, Any] = {}
     with tarfile.open(tar_path, "r:gz") as tf:
@@ -277,23 +295,41 @@ def load_from_tar_archive(
                 manifest = json.loads(raw.decode("utf-8"))
             else:
                 img_bytes[member.name] = raw
-    for rec in manifest.get("train", []):
-        jpg = img_bytes.get(rec["img"])
-        if not jpg:
-            continue
-        app = str(rec.get("app") or "")
-        if is_held_out_app(app):
-            continue
-        for txt, bb in (rec.get("pairs") or [])[:max_pairs_per_screen]:
-            train_items.append({"jpg": jpg, "text": str(txt), "bbox": tuple(float(v) for v in bb), "app": app})
-    for rec in manifest.get("val", []):
-        jpg = img_bytes.get(rec["img"])
-        if not jpg:
-            continue
-        app = str(rec.get("app") or "")
-        for txt, bb in (rec.get("pairs") or [])[:max_pairs_per_screen]:
-            val_items.append({"jpg": jpg, "text": str(txt), "bbox": tuple(float(v) for v in bb), "app": app})
-    return train_items, val_items, len(manifest.get("train", []))
+    return _items_from_manifest(manifest, img_bytes.get, max_pairs_per_screen)
+
+
+def load_from_extracted_dir(
+    root: pathlib.Path,
+    max_pairs_per_screen: int = 14,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Same as load_from_tar_archive, for the archive already unpacked (Kaggle auto-extracts uploads)."""
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    root_r = root.resolve()
+
+    def get_jpg(rel: str) -> bytes | None:
+        path = (root / rel).resolve()
+        if root_r not in path.parents or not path.is_file():
+            return None
+        return path.read_bytes()
+
+    return _items_from_manifest(manifest, get_jpg, max_pairs_per_screen)
+
+
+def find_packed_dataset(input_root: pathlib.Path = pathlib.Path("/kaggle/input")) -> tuple[str, pathlib.Path | None]:
+    """Locate the packed grounder data: ("tar", path) or ("dir", root with manifest.json), else ("", None)."""
+    tar_env = os.environ.get("OBUNTU_GROUNDER_TAR", "").strip()
+    if tar_env and pathlib.Path(tar_env).is_file():
+        return "tar", pathlib.Path(tar_env)
+    dir_env = os.environ.get("OBUNTU_GROUNDER_DIR", "").strip()
+    if dir_env and (pathlib.Path(dir_env) / "manifest.json").is_file():
+        return "dir", pathlib.Path(dir_env)
+    if input_root.is_dir():
+        for cand in sorted(input_root.rglob("obuntu_grounder_linux.tar.gz")):
+            return "tar", cand
+        for man in sorted(input_root.rglob("manifest.json")):
+            if (man.parent / "imgs").is_dir():
+                return "dir", man.parent
+    return "", None
 
 
 def main() -> int:
@@ -328,16 +364,16 @@ def main() -> int:
     val_items: list[dict[str, Any]] = []
     seen_screens = 0
 
-    tar_env = os.environ.get("OBUNTU_GROUNDER_TAR", "").strip()
-    tar_cand: pathlib.Path | None = pathlib.Path(tar_env) if tar_env else None
-    if tar_cand is None or not tar_cand.is_file():
-        for cand in sorted(pathlib.Path("/kaggle/input").glob("*/obuntu_grounder_linux.tar.gz")):
-            tar_cand = cand
-            break
-
-    if tar_cand is not None and tar_cand.is_file():
-        print(f"Loading pre-packed permissive Linux archive: {tar_cand}", flush=True)
-        train_items, val_items, seen_screens = load_from_tar_archive(tar_cand, max_pairs_per_screen=max_pairs_per_screen)
+    kind, packed = find_packed_dataset()
+    if not kind and os.environ.get("OBUNTU_GROUNDER_REQUIRE_PACKED", "") == "1":
+        # Streaming GroundCUA's ~56k small files from the HF Hub hits HTTP 429 and yields 0 pairs.
+        raise SystemExit("packed grounder dataset not found under /kaggle/input; refusing to stream from HF")
+    if kind == "tar":
+        print(f"Loading pre-packed permissive Linux archive: {packed}", flush=True)
+        train_items, val_items, seen_screens = load_from_tar_archive(packed, max_pairs_per_screen=max_pairs_per_screen)
+    elif kind == "dir":
+        print(f"Loading pre-packed permissive Linux dataset (extracted): {packed}", flush=True)
+        train_items, val_items, seen_screens = load_from_extracted_dir(packed, max_pairs_per_screen=max_pairs_per_screen)
     else:
         print(f"Streaming MIT ServiceNow/GroundCUA (up to {max_screens} screens, excluding 6 held-out apps)...", flush=True)
         ds = load_dataset("ServiceNow/GroundCUA", split="train", streaming=True)
