@@ -36,6 +36,23 @@ class GrpoGroundTests(unittest.TestCase):
         self.assertGreater(adv[0], 0.0)
         self.assertLess(adv[-1], 0.0)
 
+    def test_dr_grpo_advantages_skip_std_division(self) -> None:
+        adv = GG.group_advantages([1.5, 0.3, 0.3, -0.5], scale="none")
+        self.assertAlmostEqual(sum(adv), 0.0, places=9)
+        self.assertAlmostEqual(adv[0], 1.5 - 0.4, places=9)
+        self.assertEqual(GG.group_advantages([0.2, 0.2], scale="none"), [0.0, 0.0])
+
+    def test_completion_valid_length_stops_at_first_eos(self) -> None:
+        stop = {0, 9}
+        self.assertEqual(GG.completion_valid_length([5, 6, 9, 0, 0], stop), 3)
+        self.assertEqual(GG.completion_valid_length([5, 6, 7], stop), 3)
+        self.assertEqual(GG.completion_valid_length([9, 0, 0], stop), 1)
+
+    def test_aggregate_logp_ignores_padding(self) -> None:
+        logp = [-1.0, -2.0, -3.0, -50.0, -50.0]  # last two are post-EOS padding
+        self.assertAlmostEqual(GG.aggregate_logp(logp, 3, "seq-mean", 20), -2.0)
+        self.assertAlmostEqual(GG.aggregate_logp(logp, 3, "token-sum", 20), -6.0 / 20)
+
     def test_parse_jedi_xywh_box(self) -> None:
         b1 = GG.parse_jedi_xywh_box("640, 360, 128, 72", 1280, 720)
         self.assertIsNotNone(b1)
