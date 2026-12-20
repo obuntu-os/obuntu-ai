@@ -201,7 +201,7 @@ def main(argv=None) -> int:
         return 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_fn)
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8  # real bf16 tensor cores only (sm_80+); T4/P100 emulate it -> fp16 + GradScaler
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 

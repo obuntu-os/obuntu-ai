@@ -201,7 +201,7 @@ def main(argv=None) -> int:
         data.rng = np.random.default_rng(a.seed + step)
         print(json.dumps({"event": "resumed", "step": step}), flush=True)
     fwd = torch.compile(model) if a.compile else model
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8  # real bf16 tensor cores only (sm_80+); T4/P100 emulate it -> fp16 + GradScaler
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
     print(json.dumps({"event": "start", "params": n_params(model), "encoder_params": n_params(model.enc),
