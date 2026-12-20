@@ -50,7 +50,7 @@ def main() -> int:
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    use_bf16 = torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8  # real bf16 tensor cores only (sm_80+); T4/P100 emulate it -> fp16 + GradScaler
     dtype = torch.bfloat16 if use_bf16 else torch.float16
     model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=dtype, device_map="auto")
     model.gradient_checkpointing_enable()
@@ -65,6 +65,11 @@ def main() -> int:
         task_type="CAUSAL_LM",
     )
     model = get_peft_model(model, lora_cfg)
+    if not use_bf16:
+        # GradScaler cannot unscale fp16 grads: keep the trainable LoRA weights in fp32.
+        for p in model.parameters():
+            if p.requires_grad:
+                p.data = p.data.float()
     model.print_trainable_parameters()
 
     # Tokenize once: assistant-only supervised loss

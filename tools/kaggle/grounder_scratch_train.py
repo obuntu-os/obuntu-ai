@@ -312,7 +312,7 @@ def main() -> int:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
-    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    use_bf16 = torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8  # real bf16 tensor cores only (sm_80+); T4/P100 emulate it -> fp16 + GradScaler
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     gpu_name = torch.cuda.get_device_name(0) if n_gpus > 0 else "cpu"
     print(f"Device: {gpu_name} (n_gpus={n_gpus}) | AMP={amp_dtype} | res={IMG_W}x{IMG_H}", flush=True)
