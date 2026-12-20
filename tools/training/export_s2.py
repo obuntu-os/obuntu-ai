@@ -148,7 +148,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-smoke", action="store_true")
     ap.add_argument("--no-gpu", action="store_true", help="CPU only, even if a CUDA llama.cpp build exists (GPU in use)")
     ap.add_argument("--prune-english", action="store_true", help="losslessly prune non-Latin/multilingual tokens before GGUF conversion")
+    ap.add_argument("--imatrix", type=pathlib.Path, default=None,
+                    help="precomputed llama.cpp importance matrix to quantise with")
+    ap.add_argument("--imatrix-calib", type=pathlib.Path, default=None,
+                    help="training-split calibration text (make_imatrix.py calib); computes the imatrix first")
+    ap.add_argument("--imatrix-chunks", type=int, default=200)
     a = ap.parse_args(argv)
+    import make_imatrix
     global CUDA_LIB
     CUDA_LIB = a.cuda_lib
     a.out.mkdir(parents=True, exist_ok=True)
@@ -171,8 +177,15 @@ def main(argv: list[str] | None = None) -> int:
                 env = dict(os.environ, PYTHONPATH=str(a.llama / "gguf-py"), CUDA_VISIBLE_DEVICES="")
                 subprocess.run(["nice", "-n", "19", sys.executable, str(a.llama / "convert_hf_to_gguf.py"), str(merged),
                                 "--outtype", "bf16", "--outfile", str(bf16)], check=True, env=env)
-        subprocess.run(["nice", "-n", "19", str(a.llama / "build-cpu/bin/llama-quantize"), str(bf16), str(q), a.quant,
-                        str(a.threads)], check=True)
+        imat = a.imatrix
+        if imat is None and a.imatrix_calib is not None:
+            imat = a.out / f"{a.name}.imatrix"
+            rep["imatrix"] = make_imatrix.run_imatrix(a.llama, bf16, a.imatrix_calib, imat,
+                                                      chunks=a.imatrix_chunks, threads=a.threads)
+        elif imat is not None:
+            rep["imatrix"] = {"file": imat.name, "sha256": make_imatrix.sha256(imat)}
+        subprocess.run(["nice", "-n", "19", *make_imatrix.quantize_argv(
+            str(a.llama / "build-cpu/bin/llama-quantize"), bf16, q, a.quant, a.threads, imat)], check=True)
     rep["export_seconds"] = round(time.time() - t0, 1)
     rep["gguf"] = {"file": q.name, "bytes": q.stat().st_size, "mib": round(q.stat().st_size / 2**20, 1), "sha256": sha256(q)}
     if bf16.exists():

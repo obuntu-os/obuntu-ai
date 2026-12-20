@@ -65,7 +65,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--keep-merged", action="store_true")
     ap.add_argument("--keep-f16", action="store_true")
+    ap.add_argument("--imatrix", type=pathlib.Path, default=None,
+                    help="precomputed llama.cpp importance matrix to quantise with")
+    ap.add_argument("--imatrix-calib", type=pathlib.Path, default=None,
+                    help="training-split calibration text (make_imatrix.py calib); computes the imatrix first")
+    ap.add_argument("--imatrix-chunks", type=int, default=200)
     a = ap.parse_args(argv)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    import make_imatrix
+    imatrix_rep = None
 
     a.out.mkdir(parents=True, exist_ok=True)
     merged = a.out / "merged"
@@ -98,9 +106,16 @@ def main(argv: list[str] | None = None) -> int:
                      str(export_src), "--outtype", "f16", "--outfile", str(f16)],
                     check=True, env=env,
                 )
+        imat = a.imatrix
+        if imat is None and a.imatrix_calib is not None:
+            imat = a.out / f"{a.name}.imatrix"
+            imatrix_rep = make_imatrix.run_imatrix(a.llama, f16, a.imatrix_calib, imat,
+                                                   chunks=a.imatrix_chunks, threads=a.threads)
+        elif imat is not None:
+            imatrix_rep = {"file": imat.name, "sha256": make_imatrix.sha256(imat)}
         subprocess.run(
-            ["nice", "-n", "19", str(a.llama / "build-cpu/bin/llama-quantize"),
-             str(f16), str(q), a.quant, str(a.threads)],
+            ["nice", "-n", "19", *make_imatrix.quantize_argv(
+                str(a.llama / "build-cpu/bin/llama-quantize"), f16, q, a.quant, a.threads, imat)],
             check=True,
         )
 
@@ -136,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     if prune_rep is not None:
         rep["vocab_prune"] = prune_rep
+    if imatrix_rep is not None:
+        rep["imatrix"] = imatrix_rep
     (a.out / "export.json").write_text(json.dumps(rep, indent=1) + "\n")
     print(json.dumps(rep, indent=1))
     return 0
