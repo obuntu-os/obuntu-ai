@@ -58,8 +58,12 @@ def compute_grounding_reward(
     return round(reward, 5), hit
 
 
-def group_advantages(rewards: list[float], eps: float = 1e-4) -> list[float]:
-    """Normalize rewards within a GRPO rollout group; zero advantage if all rewards identical."""
+def group_advantages(rewards: list[float], eps: float = 1e-4, scale: str = "std") -> list[float]:
+    """Group-relative advantages; zero for every rollout if all rewards are identical.
+
+    scale="std" is vanilla GRPO (divide by the group std). scale="none" is Dr. GRPO
+    (arXiv 2503.20783): the std division over-weights groups that are nearly all right or wrong.
+    """
     if not rewards:
         return []
     mean = sum(rewards) / len(rewards)
@@ -67,7 +71,31 @@ def group_advantages(rewards: list[float], eps: float = 1e-4) -> list[float]:
     std = math.sqrt(var)
     if std < eps:
         return [0.0 for _ in rewards]
+    if scale == "none":
+        return [r - mean for r in rewards]
     return [(r - mean) / (std + eps) for r in rewards]
+
+
+def completion_valid_length(tokens: list[int], stop_ids: set[int]) -> int:
+    """Tokens of a sampled completion that count: up to and including the first stop token.
+
+    `generate` pads shorter completions in a group after EOS; those pads are not the policy's
+    choices and must not enter the log-prob, KL or loss.
+    """
+    for i, t in enumerate(tokens):
+        if t in stop_ids:
+            return i + 1
+    return len(tokens)
+
+
+def aggregate_logp(logp: list[float] | Any, n_valid: int, mode: str, max_new_tokens: int) -> Any:
+    """Per-completion objective weight. "seq-mean": mean over valid tokens (vanilla GRPO).
+    "token-sum": sum over valid tokens / fixed max_new_tokens (Dr. GRPO; no length bias)."""
+    valid = logp[:n_valid]
+    total = sum(valid) if isinstance(valid, list) else valid.sum()
+    if mode == "token-sum":
+        return total / max(1, max_new_tokens)
+    return total / max(1, n_valid)
 
 
 def parse_jedi_xywh_box(text: str, img_w: int, img_h: int) -> tuple[float, float, float, float] | None:
@@ -145,6 +173,11 @@ def main(argv=None) -> int:
     ap.add_argument("--kl-beta", type=float, default=0.04)
     ap.add_argument("--temp", type=float, default=0.75)
     ap.add_argument("--qlora", action="store_true")
+    ap.add_argument("--adv-scale", choices=["std", "none"], default="std",
+                    help="std = vanilla GRPO; none = Dr. GRPO (no std division)")
+    ap.add_argument("--loss-agg", choices=["seq-mean", "token-sum"], default="seq-mean",
+                    help="seq-mean = vanilla GRPO; token-sum = Dr. GRPO (no length normalisation)")
+    ap.add_argument("--max-new-tokens", type=int, default=20)
     a = ap.parse_args(argv)
 
     import torch
@@ -174,6 +207,11 @@ def main(argv=None) -> int:
     if hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0)
+
+    tok = getattr(proc, "tokenizer", proc)
+    stop_ids = {int(t) for t in (tok.eos_token_id, tok.pad_token_id) if t is not None}
+    gen_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    stop_ids |= {int(t) for t in (gen_eos if isinstance(gen_eos, (list, tuple)) else [gen_eos]) if t is not None}
 
     t0 = time.monotonic()
     hit_hist: list[int] = []
@@ -209,7 +247,7 @@ def main(argv=None) -> int:
                     do_sample=True,
                     temperature=a.temp,
                     top_p=0.95,
-                    max_new_tokens=20,
+                    max_new_tokens=a.max_new_tokens,
                     num_return_sequences=mb,
                 )
                 for gi in range(mb):
@@ -228,7 +266,7 @@ def main(argv=None) -> int:
         hit_hist.append(max(hits))
         rew_hist.append(sum(rewards) / len(rewards))
 
-        advs = group_advantages(rewards)
+        advs = group_advantages(rewards, scale=a.adv_scale)
         if all(abs(x) < 1e-6 for x in advs):
             continue
 
@@ -239,6 +277,10 @@ def main(argv=None) -> int:
         for gi, seq in enumerate(seqs):
             if abs(advs[gi]) < 1e-6:
                 continue
+            n_valid = completion_valid_length(seq[0, prompt_len:].tolist(), stop_ids)
+            if n_valid <= 0:
+                continue
+            seq = seq[:, : prompt_len + n_valid]  # drop post-EOS padding from the forward too
             attn = torch.ones_like(seq)
             fwd_kw = {k: v for k, v in inp.items() if k not in ("input_ids", "attention_mask", "mm_token_type_ids")}
             if "mm_token_type_ids" in inp:
@@ -247,18 +289,19 @@ def main(argv=None) -> int:
                 if pad_n > 0:
                     mm_t = torch.cat([mm_t, torch.zeros((1, pad_n), dtype=mm_t.dtype, device=mm_t.device)], dim=1)
                 fwd_kw["mm_token_type_ids"] = mm_t
-            out_pi = model(input_ids=seq, attention_mask=attn, **fwd_kw)
-            logits_pi = out_pi.logits[:, prompt_len - 1 : -1, :]
+            # Vocab logits only for the completion, not the ~1-2k image + prompt tokens.
+            keep = n_valid + 1
             tgt = seq[:, prompt_len:]
-            logp_pi = F.log_softmax(logits_pi.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)
+            logits_pi = model(input_ids=seq, attention_mask=attn, logits_to_keep=keep, **fwd_kw).logits[:, :-1, :]
+            logp_pi = F.log_softmax(logits_pi.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)[0]
 
-            with torch.no_grad(), model.disable_adapter():
-                out_ref = model(input_ids=seq, attention_mask=attn, **fwd_kw)
-                logits_ref = out_ref.logits[:, prompt_len - 1 : -1, :]
-                logp_ref = F.log_softmax(logits_ref.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)
-
-            kl = (torch.exp(logp_ref - logp_pi) - (logp_ref - logp_pi) - 1.0).mean()
-            pg_loss = -(advs[gi] * logp_pi.mean()) + a.kl_beta * kl
+            pg_loss = -(advs[gi] * aggregate_logp(logp_pi, n_valid, a.loss_agg, a.max_new_tokens))
+            if a.kl_beta > 0:
+                with torch.no_grad(), model.disable_adapter():
+                    logits_ref = model(input_ids=seq, attention_mask=attn, logits_to_keep=keep, **fwd_kw).logits[:, :-1, :]
+                    logp_ref = F.log_softmax(logits_ref.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)[0]
+                kl = (torch.exp(logp_ref - logp_pi) - (logp_ref - logp_pi) - 1.0).mean()
+                pg_loss = pg_loss + a.kl_beta * kl
             (pg_loss / a.group_size).backward()
             total_loss = total_loss + pg_loss.detach() / a.group_size
 
@@ -284,6 +327,9 @@ def main(argv=None) -> int:
         "steps": a.steps,
         "updated_steps": updated,
         "group_size": a.group_size,
+        "adv_scale": a.adv_scale,
+        "loss_agg": a.loss_agg,
+        "kl_beta": a.kl_beta,
         "mean_reward": round(sum(rew_hist) / max(1, len(rew_hist)), 4),
         "minutes": round((time.monotonic() - t0) / 60.0, 1),
     }
