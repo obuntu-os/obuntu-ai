@@ -133,6 +133,7 @@ def main() -> int:
         check=True,
     )
     import torch
+    import torch.nn.functional as F
     from huggingface_hub import snapshot_download
     from peft import LoraConfig, get_peft_model
     from PIL import Image
@@ -227,19 +228,20 @@ def main() -> int:
         full_in = proc(text=full_txt, images=[im], return_tensors="pt")
 
         prompt_len = prompt_in["input_ids"].shape[1]
-        labels = full_in["input_ids"].clone()
-        labels[:, :prompt_len] = -100
         batch = {k: v.to(device) for k, v in full_in.items()}
-        batch["labels"] = labels.to(device)
+        ids = batch["input_ids"]
+        # Vocab logits only for the answer tokens, not the ~1k image tokens + prompt.
+        keep = ids.shape[1] - prompt_len + 1
 
         with torch.autocast("cuda", dtype=dtype):
-            out = model(**batch)
-            loss = out.loss / accum
+            logits = model(**batch, logits_to_keep=keep).logits[:, :-1].float()
+        ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), ids[:, prompt_len:].reshape(-1))
+        loss = ce / accum
         if scaler.is_enabled():
             scaler.scale(loss).backward()
         else:
             loss.backward()
-        loss_acc += float(out.loss.detach())
+        loss_acc += float(ce.detach())
         n_micro += 1
 
         if n_micro % accum == 0:

@@ -38,6 +38,7 @@ def main() -> int:
         check=True,
     )
     import torch
+    import torch.nn.functional as F
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -73,7 +74,7 @@ def main() -> int:
     model.print_trainable_parameters()
 
     # Tokenize once: assistant-only supervised loss
-    samples: list[tuple[list[int], list[int]]] = []
+    samples: list[tuple[list[int], int]] = []  # (full ids, prompt length); loss only on the answer
     max_len = 2048
     skipped = 0
     for r in rows:
@@ -92,8 +93,7 @@ def main() -> int:
         if len(full_ids) > max_len or len(prompt_ids) >= len(full_ids):
             skipped += 1
             continue
-        labels = [-100] * len(prompt_ids) + full_ids[len(prompt_ids):]
-        samples.append((full_ids, labels))
+        samples.append((full_ids, len(prompt_ids)))
     print(f"Prepared {len(samples)} training sequences (skipped {skipped} > {max_len} tok)", flush=True)
 
     epochs = 3
@@ -128,17 +128,20 @@ def main() -> int:
 
     for ep in range(epochs):
         rng.shuffle(samples)
-        for ids, labels in samples:
+        for ids, n_prompt in samples:
             x = torch.tensor([ids], dtype=torch.long, device=device)
-            y = torch.tensor([labels], dtype=torch.long, device=device)
+            # Vocab logits only where the answer is: the full (seq x 151k) fp32 logits for a
+            # 2k-token prompt are ~1.2 GB of activations that were never trained on.
+            k = len(ids) - n_prompt + 1
             with torch.autocast("cuda", dtype=dtype):
-                out = model(input_ids=x, labels=y)
-                loss = out.loss / accum
+                logits = model(input_ids=x, logits_to_keep=k).logits[:, :-1].float()
+            ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), x[:, n_prompt:].reshape(-1))
+            loss = ce / accum
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
             else:
                 loss.backward()
-            loss_acc += float(out.loss.detach())
+            loss_acc += float(ce.detach())
             n_micro += 1
 
             if n_micro % accum == 0:
