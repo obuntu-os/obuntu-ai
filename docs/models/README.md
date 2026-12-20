@@ -131,6 +131,10 @@ scripts/package-models.sh --version 0.1.0 --models-dir ~/obuntu-models --out ~/o
 
 Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`, and `ATTRIBUTION*.txt` documenting upstream licences, Apache-2.0 Section 4 modification notices, and public dataset attributions.
 
+## Efficiency & Training Roadmap
+
+[`efficiency-roadmap.md`](efficiency-roadmap.md) maps published pretraining, distillation, quantisation and RL research onto each model and training script, with a ranked one-PR-per-item backlog, a per-script training-efficiency audit (activations, optimizer states, precision, kernels, data pipeline), how to train and run bigger models on an 8 GB GPU + 62 GB RAM machine, and a "don't bother" list.
+
 ## Licences & Dataset Attributions
 
 - **100% From-Scratch MIT Models (`obuntu-s1`, `obuntu-actor-pointer`, `obuntu-ocr`, `obuntu-screen-det`, `obuntu-verifier`):** Trained from random initialisation with zero third-party model weights. Pretraining corpora: `HuggingFaceFW/fineweb-edu` (ODC-By 1.0), GOV.UK Content API (UK OGL v3.0), UK Parliament Hansard (Open Parliament Licence v3.0). Fine-tuning datasets (train splits only): Obuntu synthetic/Gym (MIT), `ServiceNow/GroundCUA` (MIT), `OS-Atlas` Linux subset (Apache-2.0), `SLURP` / `MASSIVE` / `HWU64` (CC-BY-4.0), `CLINC150` (CC-BY-3.0), `Snips` (CC0-1.0).
