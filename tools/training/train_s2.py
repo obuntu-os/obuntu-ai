@@ -26,6 +26,11 @@ Resume: --resume OUT/checkpoint-N continues a stopped run with the same argument
 batch order): loads the LoRA weights, skips the first N optimizer steps' batches, fast-forwards the LR
 schedule, and restores optimizer.pt when the checkpoint has one (older checkpoints: fresh moments).
 
+Bigger bases than VRAM (opt-in, default unchanged): --qlora loads the base as NF4 (double quant, bf16 compute).
+--stream-layers keeps the frozen base decoder layers in pinned host RAM and streams each one to the GPU a layer
+ahead of use (stream_offload.py; --stream-prefetch layers ahead). The model is then loaded on the CPU and, with
+--qlora, quantised one layer at a time on the GPU. LoRA weights, embeddings and lm_head stay on the GPU.
+
 Outputs (--out): adapter/ (PEFT LoRA, the shipped training artefact), checkpoint-*/ (periodic),
 train_log.jsonl, metrics.json. Then eval_s2.py (quality vs base) and export_s2.py (merge + GGUF).
 
@@ -227,6 +232,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="best-dev: adapter/ = the checkpoint with the lowest dev loss (dev split only)")
     ap.add_argument("--resume", type=pathlib.Path, default=None,
                     help="checkpoint-N dir of a stopped run (same arguments) to continue from")
+    ap.add_argument("--qlora", action="store_true", help="NF4 base (bitsandbytes, double quant, bf16 compute)")
+    ap.add_argument("--stream-layers", action="store_true",
+                    help="stream the frozen base decoder layers from pinned host RAM, one layer ahead "
+                         "(stream_offload.py)")
+    ap.add_argument("--stream-prefetch", type=int, default=1, help="--stream-layers: layers copied ahead of use")
     a = ap.parse_args(argv)
     set_py_include(a.py_include)
 
@@ -256,10 +266,27 @@ def main(argv: list[str] | None = None) -> int:
     n_lab = sum(sum(1 for v in r["labels"] if v != -100) for r in train)
     print(json.dumps({"train_rows": len(train), "dev_rows": len(dev), "train_tokens": n_tok, "target_tokens": n_lab}), flush=True)
 
-    # load straight onto the GPU (no CPU copy of the weights first)
-    model, attn_impl = load_pretrained(AutoModelForCausalLM, a.base, a.attn if device.type == "cuda" else "sdpa",
-                                       dtype=torch.bfloat16,
-                                       device_map={"": device.index or 0} if device.type == "cuda" else None)
+    attn = a.attn if device.type == "cuda" else "sdpa"
+    streamer = None
+    if a.stream_layers:
+        if device.type != "cuda":
+            raise SystemExit("--stream-layers needs the GPU")
+        import stream_offload as SO
+        # CPU load; with --qlora each decoder layer is quantised on the GPU, then parked in pinned RAM
+        model, attn_impl = load_pretrained(AutoModelForCausalLM, a.base, attn, dtype=torch.bfloat16)
+        streamer = SO.stream_layers(model, SO.find_decoder_layers(model), prefetch=a.stream_prefetch, device=device,
+                                    prepare=(lambda layer: SO.quantize_nf4_(layer, device)) if a.qlora else None)
+        print(json.dumps({"stream_layers": streamer.summary()}), flush=True)
+    else:
+        kw = {}
+        if a.qlora:
+            from transformers import BitsAndBytesConfig
+            kw["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                                                           bnb_4bit_use_double_quant=True,
+                                                           bnb_4bit_compute_dtype=torch.bfloat16)
+        # load straight onto the GPU (no CPU copy of the weights first)
+        model, attn_impl = load_pretrained(AutoModelForCausalLM, a.base, attn, dtype=torch.bfloat16,
+                                           device_map={"": device.index or 0} if device.type == "cuda" else None, **kw)
     kreport = (apply_fused_kernels(model, fused_linear_cross_entropy=a.fused_kernels == "all")
                if a.fused_kernels != "off" and device.type == "cuda"
                else KernelReport(reason="--fused-kernels off" if a.fused_kernels == "off" else "cpu"))
@@ -282,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
     causal = model.base_model.model
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     params = [p for p in model.parameters() if p.requires_grad]
+    if streamer is not None and any(p.device != device for p in params):
+        raise SystemExit("--stream-layers: LoRA weights must be on the GPU")
     if a.optim == "paged_adamw8bit":
         import bitsandbytes as bnb
         opt = bnb.optim.PagedAdamW8bit(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
@@ -400,7 +429,9 @@ def main(argv: list[str] | None = None) -> int:
                "lr": a.lr, "accum": a.accum, "max_tokens": a.max_tokens, "epochs": a.epochs,
                "dev_loss_start": round(d0, 4), "dev_loss_final": round(final_dev, 4), "best_ckpt": best,
                "adapter_from": chosen, "optim": a.optim, "max_len": a.max_len, "max_bs": a.max_bs,
-               "loss_chunk": a.loss_chunk, "attn": attn_impl, "fused_kernels": kreport.as_dict(), "resumed_from": resume_step or None,
+               "loss_chunk": a.loss_chunk, "attn": attn_impl, "fused_kernels": kreport.as_dict(),
+               "resumed_from": resume_step or None, "qlora": a.qlora,
+               "stream_layers": streamer.summary() if streamer else None,
                "resume_optimizer_restored": opt_restored if resume_step else None,
                "train_seconds": round(secs, 1), "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)
                if device.type == "cuda" else None}

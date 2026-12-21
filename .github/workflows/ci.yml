@@ -33,6 +33,7 @@ jobs:
             tools/training/actor/tests/test_*.py \
             tools/training/scratch/tests/test_*.py \
             tools/training/stt/tests/test_*.py \
+            tools/training/tests/test_*.py \
             tools/router/tests/test_*.py \
             tools/kaggle/tests/test_*.py \
             tools/inferd/tests/test_*.py
