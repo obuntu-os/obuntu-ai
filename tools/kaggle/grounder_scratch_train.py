@@ -21,17 +21,19 @@ Exports `obuntu-grounder.onnx`, `obuntu-grounder.int8.onnx`, `config.json`, and 
 """
 from __future__ import annotations
 
+import datetime
 import io
 import json
 import math
 import os
 import pathlib
+import pickle
 import random
 import subprocess
 import sys
 import tarfile
 import time
-from typing import Any
+from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
@@ -332,31 +334,261 @@ def find_packed_dataset(input_root: pathlib.Path = pathlib.Path("/kaggle/input")
     return "", None
 
 
-def main() -> int:
-    subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "pillow", "onnx", "onnxscript", "onnxruntime"],
-        check=True,
-    )
-    import torch
-    import torch.nn.functional as F
-    from datasets import load_dataset
+# --------------------------------------------------------------------------------------------
+# Multi-GPU: DistributedDataParallel launched by this script itself.
+#
+#   * >1 visible GPU and no LOCAL_RANK in the environment: the script re-executes itself under
+#     `python -m torch.distributed.run --standalone --nproc_per_node=N`, one process per GPU.
+#   * otherwise (1 GPU, CPU, or already a torchrun worker): single process / existing launcher.
+#   * OBUNTU_NO_DDP=1 forces single-process training on cuda:0.
+#
+# `OBUNTU_GROUNDER_BS` stays the GLOBAL batch (default 24 per GPU). Each rank trains on
+# OBUNTU_GROUNDER_BS // world_size samples, so on 2 x T4 the default is 2 x 24 = 48 samples per
+# optimiser step: the same per-GPU batch and the same effective batch as the old DataParallel run.
+# --------------------------------------------------------------------------------------------
+def dist_env(env: Mapping[str, str] | None = None) -> tuple[int, int, int]:
+    """(rank, local_rank, world_size) from the torch.distributed launcher environment."""
+    e = os.environ if env is None else env
+    return int(e.get("RANK", "0")), int(e.get("LOCAL_RANK", "0")), int(e.get("WORLD_SIZE", "1"))
+
+
+def should_relaunch(n_gpus: int, env: Mapping[str, str] | None = None) -> bool:
+    """True when this process should re-exec itself under torch.distributed.run."""
+    e = os.environ if env is None else env
+    return n_gpus > 1 and "LOCAL_RANK" not in e and e.get("OBUNTU_NO_DDP", "") != "1"
+
+
+def ddp_launch_command(python: str, script: str, n_gpus: int, argv: Sequence[str] = ()) -> list[str]:
+    return [python, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={n_gpus}", script, *argv]
+
+
+def per_rank_batch(global_bs: int, world: int) -> int:
+    """Per-rank micro-batch for a requested global batch (never below 1)."""
+    return max(1, int(global_bs) // max(1, int(world)))
+
+
+def steps_per_epoch(n_items: int, per_rank_bs: int, world: int) -> int:
+    return max(1, n_items // (per_rank_bs * world))
+
+
+def rank_epoch_indices(n_items: int, per_rank_bs: int, rank: int, world: int, epoch: int, seed: int = 0) -> np.ndarray:
+    """Item indices this rank trains on during `epoch`, as consecutive per-step chunks of `per_rank_bs`.
+
+    All ranks derive the same epoch permutation from (seed, epoch) and take disjoint columns of each
+    global batch, so ranks never see the same item in one step and every rank gets the same number of
+    steps (DDP needs that). Leftover items (n_items % global_bs) are dropped for the epoch. If the
+    dataset is smaller than one global batch, items are drawn with replacement instead.
+    """
+    global_bs = per_rank_bs * world
+    rs = np.random.RandomState((int(seed) + int(epoch)) % (2**32))
+    if n_items < global_bs:
+        return rs.randint(0, max(1, n_items), size=global_bs).reshape(1, world, per_rank_bs)[:, rank, :].reshape(-1)
+    steps = n_items // global_bs
+    perm = rs.permutation(n_items)[: steps * global_bs]
+    return perm.reshape(steps, world, per_rank_bs)[:, rank, :].reshape(-1)
+
+
+def loader_workers(world: int, cpu_count: int | None = None, cap: int = 4) -> int:
+    """DataLoader workers per rank: min(4, cpu_count), shared fairly between the ranks on one machine."""
+    cpus = (os.cpu_count() or 1) if cpu_count is None else cpu_count
+    return max(1, min(cap, cpus // max(1, world)))
+
+
+class RankEpochSampler:
+    """Yields (epoch, item_index) for this rank; the epoch rides along so workers can seed augmentation."""
+
+    def __init__(self, n_items: int, per_rank_bs: int, rank: int, world: int, seed: int = 0) -> None:
+        self.n_items, self.per_rank_bs, self.rank, self.world, self.seed = n_items, per_rank_bs, rank, world, seed
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
+
+    def __len__(self) -> int:
+        return steps_per_epoch(self.n_items, self.per_rank_bs, self.world) * self.per_rank_bs
+
+    def __iter__(self) -> Iterator[tuple[int, int]]:
+        idx = rank_epoch_indices(self.n_items, self.per_rank_bs, self.rank, self.world, self.epoch, self.seed)
+        return iter([(self.epoch, int(i)) for i in idx])
+
+
+def build_sample(
+    it: dict[str, Any],
+    augment: bool,
+    rng: random.Random,
+    img_w: int,
+    img_h: int,
+    hm_w: int,
+    hm_h: int,
+) -> dict[str, np.ndarray]:
+    """Decode + augment ONE training pair on the CPU. The image stays uint8 HWC (normalised on the GPU)."""
     from PIL import Image
+
+    im = Image.open(io.BytesIO(it["jpg"])).convert("RGB")
+    x0, y0, x1, y1 = it["bbox"]
+    # Multi-scale random crop augmentation (50% of steps) teaches zoomed & full-screen invariance
+    if augment and rng.random() < 0.5:
+        scale = rng.uniform(0.45, 0.90)
+        cw = max(scale, (x1 - x0) * 1.4)
+        ch = max(scale, (y1 - y0) * 1.4)
+        cw, ch = min(1.0, cw), min(1.0, ch)
+        lo_x = max(0.0, x1 - cw)
+        hi_x = min(1.0 - cw, x0)
+        lo_y = max(0.0, y1 - ch)
+        hi_y = min(1.0 - ch, y0)
+        if hi_x >= lo_x and hi_y >= lo_y:
+            rx0 = rng.uniform(lo_x, hi_x)
+            ry0 = rng.uniform(lo_y, hi_y)
+            im = im.crop((
+                int(rx0 * img_w), int(ry0 * img_h),
+                max(int(rx0 * img_w) + 8, int((rx0 + cw) * img_w)),
+                max(int(ry0 * img_h) + 8, int((ry0 + ch) * img_h)),
+            )).resize((img_w, img_h), Image.Resampling.BILINEAR)
+            x0 = (x0 - rx0) / cw
+            x1 = (x1 - rx0) / cw
+            y0 = (y0 - ry0) / ch
+            y1 = (y1 - ry0) / ch
+    # Brightness jitter is applied on the GPU: the factor travels with the sample (1.0 = untouched).
+    jit = rng.uniform(0.88, 1.12) if (augment and rng.random() < 0.25) else 1.0
+    cx = 0.5 * (x0 + x1)
+    cy = 0.5 * (y0 + y1)
+    hm, ix, iy, dx, dy = make_gaussian_heatmap(cx, cy, hm_w, hm_h, sigma=2.2)
+    # Mark exact integer peak as 1.0 for CenterNet focal loss
+    hm[iy, ix] = 1.0
+    return {
+        "img": np.array(im, dtype=np.uint8),  # (H, W, 3), writable copy
+        "jit": np.float32(jit),
+        "tok": np.asarray(encode_text_bytes(it["text"]), dtype=np.int64),
+        "hm": hm,
+        "ix": np.int64(ix),
+        "iy": np.int64(iy),
+        "off": np.asarray((dx, dy), dtype=np.float32),
+        "wh": np.asarray((max(0.005, x1 - x0), max(0.005, y1 - y0)), dtype=np.float32),
+    }
+
+
+class GroundDataset:
+    """Map-style dataset for torch.utils.data.DataLoader (duck-typed so this module imports without torch).
+
+    Keys are ints (eval) or (epoch, index) tuples from RankEpochSampler (train); augmentation is seeded
+    from (seed, epoch, index) so it is reproducible whatever the worker count.
+    """
+
+    def __init__(self, items: list[dict[str, Any]], augment: bool, img_w: int, img_h: int, hm_w: int, hm_h: int, seed: int = 42) -> None:
+        self.items, self.augment, self.seed = items, augment, seed
+        self.img_w, self.img_h, self.hm_w, self.hm_h = img_w, img_h, hm_w, hm_h
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getitem__(self, key: Any) -> dict[str, np.ndarray]:
+        epoch, idx = key if isinstance(key, tuple) else (0, int(key))
+        rng = random.Random((self.seed << 56) | (int(epoch) << 32) | int(idx))
+        return build_sample(self.items[idx], self.augment, rng, self.img_w, self.img_h, self.hm_w, self.hm_h)
+
+
+def normalize_on_gpu(img_u8: Any, jit: Any) -> Any:
+    """uint8 (B, H, W, 3) -> float32 NCHW in [-1, 1] with channels_last strides (the NHWC bytes stay put).
+
+    Same arithmetic, in the same order, as the old numpy path, so the non-augmented result is bit-exact.
+    """
+    x = img_u8.permute(0, 3, 1, 2).float()
+    x = x.div_(x.new_full((), 255.0))  # a tensor divisor is a true IEEE divide; div_(255.0) multiplies by 1/255 on CUDA
+    x = x.mul_(jit.view(-1, 1, 1, 1)).clamp_(0.0, 1.0)
+    return x.sub_(0.5).mul_(2.0)
+
+
+def make_loader(torch: Any, dataset: Any, cuda: bool, num_workers: int, **kwargs: Any) -> Any:
+    extra: dict[str, Any] = {}
+    if num_workers > 0:
+        extra.update(persistent_workers=True, prefetch_factor=4)
+    return torch.utils.data.DataLoader(dataset, num_workers=num_workers, pin_memory=cuda, **extra, **kwargs)
+
+
+def _script_path() -> str | None:
+    f = globals().get("__file__")
+    return os.path.abspath(f) if f else None
+
+
+def maybe_relaunch_ddp(torch: Any) -> int | None:
+    """Re-exec under torch.distributed.run when several GPUs are visible. Returns its exit code, or None."""
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    if not should_relaunch(n_gpus):
+        return None
+    script = _script_path()
+    if script is None:
+        print("Cannot locate the script file for a DDP relaunch; training on one GPU.", flush=True)
+        return None
+    env = dict(os.environ)
+    env.setdefault("OMP_NUM_THREADS", str(max(1, (os.cpu_count() or 2) // n_gpus)))
+    cmd = ddp_launch_command(sys.executable, script, n_gpus, sys.argv[1:])
+    print(f"Launching DDP on {n_gpus} GPUs: {' '.join(cmd)}", flush=True)
+    return subprocess.call(cmd, env=env)
+
+
+def main() -> int:
+    rank, local_rank, world = dist_env()
+    if "LOCAL_RANK" not in os.environ and os.environ.get("OBUNTU_SKIP_PIP", "") != "1":
+        # Only the launching process installs packages; DDP workers inherit the environment.
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "pillow", "onnx", "onnxscript", "onnxruntime"],
+            check=True,
+        )
+    import torch
+    rc = maybe_relaunch_ddp(torch)
+    if rc is not None:
+        return rc
+    import torch.nn.functional as F
+    from PIL import Image
+
+    def log(*args: Any) -> None:
+        if rank == 0:
+            print(*args, flush=True)
+
+    cuda = torch.cuda.is_available()
+    ddp = world > 1
+    dist = None
+    if ddp:
+        import torch.distributed as dist  # noqa: F811
+        if cuda:
+            torch.cuda.set_device(local_rank)
+        device = torch.device(f"cuda:{local_rank}" if cuda else "cpu")
+        kwargs: dict[str, Any] = {"backend": "nccl" if cuda else "gloo", "timeout": datetime.timedelta(hours=3)}
+        if cuda:
+            kwargs["device_id"] = device
+        try:
+            dist.init_process_group(**kwargs)
+        except TypeError:  # torch without device_id
+            kwargs.pop("device_id", None)
+            dist.init_process_group(**kwargs)
+    else:
+        device = torch.device("cuda" if cuda else "cpu")
+
+    def barrier() -> None:
+        if ddp:
+            if cuda:
+                dist.barrier(device_ids=[local_rank])
+            else:
+                dist.barrier()
 
     work = pathlib.Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
     out_dir = work / "obuntu-grounder"
     out_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = out_dir / "_ddp_cache"
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
-    use_bf16 = torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8  # real bf16 tensor cores only (sm_80+); T4/P100 emulate it -> fp16 + GradScaler
+    n_gpus = world if ddp else (1 if cuda else 0)
+    use_bf16 = cuda and torch.cuda.get_device_capability(device)[0] >= 8  # real bf16 tensor cores only (sm_80+); T4/P100 emulate it -> fp16 + GradScaler
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
-    gpu_name = torch.cuda.get_device_name(0) if n_gpus > 0 else "cpu"
-    print(f"Device: {gpu_name} (n_gpus={n_gpus}) | AMP={amp_dtype} | res={IMG_W}x{IMG_H}", flush=True)
+    gpu_name = torch.cuda.get_device_name(device) if cuda else "cpu"
+    log(f"Device: {gpu_name} (n_gpus={n_gpus}, world_size={world}) | AMP={amp_dtype} | res={IMG_W}x{IMG_H}")
 
     max_screens = int(os.environ.get("OBUNTU_GROUNDER_SCREENS", "6000"))
     max_pairs_per_screen = int(os.environ.get("OBUNTU_GROUNDER_PAIRS_PER_SCREEN", "12"))
     epochs = int(os.environ.get("OBUNTU_GROUNDER_EPOCHS", "12"))
-    batch_size = int(os.environ.get("OBUNTU_GROUNDER_BS", str(24 * max(1, n_gpus))))
+    batch_size = int(os.environ.get("OBUNTU_GROUNDER_BS", str(24 * max(1, n_gpus))))  # GLOBAL batch, split across ranks
+    rank_bs = per_rank_batch(batch_size, world)
+    global_bs = rank_bs * world
+    log(f"Batch: {rank_bs} samples/rank x {world} rank(s) = {global_bs} samples per optimiser step")
     lr = float(os.environ.get("OBUNTU_GROUNDER_LR", "4e-4"))
 
     rng = random.Random(42)
@@ -369,12 +601,14 @@ def main() -> int:
         # Streaming GroundCUA's ~56k small files from the HF Hub hits HTTP 429 and yields 0 pairs.
         raise SystemExit("packed grounder dataset not found under /kaggle/input; refusing to stream from HF")
     if kind == "tar":
-        print(f"Loading pre-packed permissive Linux archive: {packed}", flush=True)
+        log(f"Loading pre-packed permissive Linux archive: {packed}")
         train_items, val_items, seen_screens = load_from_tar_archive(packed, max_pairs_per_screen=max_pairs_per_screen)
     elif kind == "dir":
-        print(f"Loading pre-packed permissive Linux dataset (extracted): {packed}", flush=True)
+        log(f"Loading pre-packed permissive Linux dataset (extracted): {packed}")
         train_items, val_items, seen_screens = load_from_extracted_dir(packed, max_pairs_per_screen=max_pairs_per_screen)
-    else:
+    elif rank == 0:  # streaming fallback: one rank hits the Hub, the others read its pickle below
+        from datasets import load_dataset
+
         print(f"Streaming MIT ServiceNow/GroundCUA (up to {max_screens} screens, excluding 6 held-out apps)...", flush=True)
         ds = load_dataset("ServiceNow/GroundCUA", split="train", streaming=True)
         for row in ds:
@@ -435,102 +669,105 @@ def main() -> int:
                 if seen_screens >= max_screens:
                     break
 
-    print(f"Dataset ready: train_pairs={len(train_items)}, unseen_app_val_pairs={len(val_items)}", flush=True)
+    if ddp and not kind:
+        shared = cache_dir / "streamed_items.pkl"
+        if rank == 0:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            with open(shared, "wb") as fh:
+                pickle.dump((train_items, val_items, seen_screens), fh, protocol=pickle.HIGHEST_PROTOCOL)
+        barrier()
+        if rank != 0:
+            with open(shared, "rb") as fh:
+                train_items, val_items, seen_screens = pickle.load(fh)
+    log(f"Dataset ready: train_pairs={len(train_items)}, unseen_app_val_pairs={len(val_items)}")
     if len(train_items) < 100:
         raise RuntimeError("Too few training pairs loaded from GroundCUA")
 
     model = build_model().to(device)
+    # channels_last for the conv trunk; the uint8 NHWC batches are viewed as channels_last NCHW for free.
+    model = model.to(memory_format=torch.channels_last)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"ObuntuGrounder 100% from-scratch params: {n_params / 1e6:.2f}M", flush=True)
-    if n_gpus > 1:
-        model = torch.nn.DataParallel(model)
+    log(f"ObuntuGrounder 100% from-scratch params: {n_params / 1e6:.2f}M")
+    train_model: Any = model
+    if ddp:
+        import inspect
 
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
-    steps_per_ep = max(1, len(train_items) // batch_size)
+        from torch.nn.parallel import DistributedDataParallel as DDP
+
+        ddp_kwargs: dict[str, Any] = {}
+        if "forward_sync_buffers" in inspect.signature(DDP.__init__).parameters:
+            ddp_kwargs["forward_sync_buffers"] = False  # no rank-local buffers; replaces broadcast_buffers=False
+        else:
+            ddp_kwargs["broadcast_buffers"] = False
+        train_model = DDP(
+            model,
+            device_ids=[local_rank] if cuda else None,
+            output_device=local_rank if cuda else None,
+            bucket_cap_mb=50,
+            gradient_as_bucket_view=True,
+            **ddp_kwargs,
+        )
+        if cuda and amp_dtype == torch.float16:
+            from torch.distributed.algorithms.ddp_comm_hooks import default_hooks
+
+            train_model.register_comm_hook(None, default_hooks.fp16_compress_hook)
+
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2, **({"fused": True} if cuda else {}))
+    steps_per_ep = steps_per_epoch(len(train_items), rank_bs, world)
     total_steps = steps_per_ep * epochs
     warmup = max(50, int(total_steps * 0.06))
-    scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
+    scaler = torch.amp.GradScaler("cuda", enabled=(cuda and not use_bf16))
 
     hm_w, hm_h = IMG_W // STRIDE, IMG_H // STRIDE
 
-    def collate_batch(batch: list[dict[str, Any]], augment: bool):
-        imgs = np.empty((len(batch), 3, IMG_H, IMG_W), dtype=np.float32)
-        toks = np.empty((len(batch), MAX_TEXT_LEN), dtype=np.int64)
-        hms = np.empty((len(batch), hm_h, hm_w), dtype=np.float32)
-        ixs = np.empty((len(batch),), dtype=np.int64)
-        iys = np.empty((len(batch),), dtype=np.int64)
-        offs = np.empty((len(batch), 2), dtype=np.float32)
-        whs = np.empty((len(batch), 2), dtype=np.float32)
+    # JPEG decode + crop augmentation run in DataLoader workers and produce uint8 batches in pinned
+    # memory; normalisation and brightness jitter happen on the GPU.
+    n_workers = int(os.environ.get("OBUNTU_GROUNDER_WORKERS", str(loader_workers(world))))
+    train_sampler = RankEpochSampler(len(train_items), rank_bs, rank, world, seed=42)
+    train_loader = make_loader(
+        torch, GroundDataset(train_items, True, IMG_W, IMG_H, hm_w, hm_h, seed=42), cuda, n_workers,
+        batch_size=rank_bs, sampler=train_sampler, drop_last=True,
+    )
+    val_loader = None
+    if rank == 0 and val_items:
+        val_loader = make_loader(
+            torch, GroundDataset(val_items, False, IMG_W, IMG_H, hm_w, hm_h), cuda, min(2, n_workers),
+            batch_size=global_bs, shuffle=False,
+        )
 
-        for bi, it in enumerate(batch):
-            im = Image.open(io.BytesIO(it["jpg"])).convert("RGB")
-            x0, y0, x1, y1 = it["bbox"]
-            # Multi-scale random crop augmentation (50% of steps) teaches zoomed & full-screen invariance
-            if augment and rng.random() < 0.5:
-                scale = rng.uniform(0.45, 0.90)
-                cw = max(scale, (x1 - x0) * 1.4)
-                ch = max(scale, (y1 - y0) * 1.4)
-                cw, ch = min(1.0, cw), min(1.0, ch)
-                lo_x = max(0.0, x1 - cw)
-                hi_x = min(1.0 - cw, x0)
-                lo_y = max(0.0, y1 - ch)
-                hi_y = min(1.0 - ch, y0)
-                if hi_x >= lo_x and hi_y >= lo_y:
-                    rx0 = rng.uniform(lo_x, hi_x)
-                    ry0 = rng.uniform(lo_y, hi_y)
-                    im = im.crop((
-                        int(rx0 * IMG_W), int(ry0 * IMG_H),
-                        max(int(rx0 * IMG_W) + 8, int((rx0 + cw) * IMG_W)),
-                        max(int(ry0 * IMG_H) + 8, int((ry0 + ch) * IMG_H)),
-                    )).resize((IMG_W, IMG_H), Image.Resampling.BILINEAR)
-                    x0 = (x0 - rx0) / cw
-                    x1 = (x1 - rx0) / cw
-                    y0 = (y0 - ry0) / ch
-                    y1 = (y1 - ry0) / ch
-            arr = np.asarray(im, dtype=np.float32).transpose(2, 0, 1) / 255.0
-            if augment and rng.random() < 0.25:
-                arr = np.clip(arr * rng.uniform(0.88, 1.12), 0.0, 1.0)
-            imgs[bi] = (arr - 0.5) * 2.0
-            toks[bi] = encode_text_bytes(it["text"])
-            cx = 0.5 * (x0 + x1)
-            cy = 0.5 * (y0 + y1)
-            hm, ix, iy, dx, dy = make_gaussian_heatmap(cx, cy, hm_w, hm_h, sigma=2.2)
-            # Mark exact integer peak as 1.0 for CenterNet focal loss
-            hm[iy, ix] = 1.0
-            hms[bi] = hm
-            ixs[bi] = ix
-            iys[bi] = iy
-            offs[bi] = (dx, dy)
-            whs[bi] = (max(0.005, x1 - x0), max(0.005, y1 - y0))
-
+    def to_device(batch: dict[str, Any]):
+        imgs = normalize_on_gpu(batch["img"].to(device, non_blocking=True), batch["jit"].to(device, non_blocking=True))
         return (
-            torch.from_numpy(imgs).to(device, non_blocking=True),
-            torch.from_numpy(toks).to(device, non_blocking=True),
-            torch.from_numpy(hms).to(device, non_blocking=True),
-            torch.from_numpy(ixs).to(device, non_blocking=True),
-            torch.from_numpy(iys).to(device, non_blocking=True),
-            torch.from_numpy(offs).to(device, non_blocking=True),
-            torch.from_numpy(whs).to(device, non_blocking=True),
+            imgs,
+            batch["tok"].to(device, non_blocking=True),
+            batch["hm"].to(device, non_blocking=True),
+            batch["ix"].to(device, non_blocking=True),
+            batch["iy"].to(device, non_blocking=True),
+            batch["off"].to(device, non_blocking=True),
+            batch["wh"].to(device, non_blocking=True),
         )
 
     @torch.no_grad()
     def evaluate(items: list[dict[str, Any]]) -> dict[str, float]:
-        if not items:
+        """Rank 0 only, on the unwrapped module (no collectives)."""
+        if not items or val_loader is None:
             return {"hit_acc": 0.0, "n": 0}
         model.eval()
         hits = 0
-        for i in range(0, len(items), batch_size):
-            chunk = items[i : i + batch_size]
-            imgs, toks, *_ = collate_batch(chunk, augment=False)
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
+        seen = 0
+        for batch in val_loader:
+            imgs, toks, *_ = to_device(batch)
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=cuda):
                 hm_logits, pred_off, _ = model(imgs, toks)
             hm_np = hm_logits.float().cpu().numpy()
             off_np = pred_off.float().cpu().numpy()
+            chunk = items[seen : seen + hm_np.shape[0]]
             for bi, it in enumerate(chunk):
                 px, py, _ = decode_heatmap_point(hm_np[bi], off_np[bi])
                 x0, y0, x1, y1 = it["bbox"]
                 if x0 <= px <= x1 and y0 <= py <= y1:
                     hits += 1
+            seen += hm_np.shape[0]
         return {"hit_acc": round(hits / len(items), 4), "n": len(items)}
 
     best_acc = -1.0
@@ -538,11 +775,12 @@ def main() -> int:
     t0 = time.time()
     best_state = None
     for ep in range(1, epochs + 1):
-        model.train()
-        rng.shuffle(train_items)
-        ep_loss = 0.0
+        train_model.train()
+        train_sampler.set_epoch(ep)
+        ep_loss = torch.zeros((), device=device)  # accumulated on the GPU: no per-step host sync
         n_batches = 0
-        for i in range(0, len(train_items) - batch_size + 1, batch_size):
+        t_ep = time.time()
+        for batch in train_loader:
             step += 1
             if step < warmup:
                 cur_lr = lr * step / warmup
@@ -552,11 +790,11 @@ def main() -> int:
             for pg in opt.param_groups:
                 pg["lr"] = cur_lr
 
-            imgs, toks, hms, ixs, iys, offs, whs = collate_batch(train_items[i : i + batch_size], augment=True)
+            imgs, toks, hms, ixs, iys, offs, whs = to_device(batch)
             b_idx = torch.arange(imgs.shape[0], device=device)
             opt.zero_grad(set_to_none=True)
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
-                hm_logits, pred_off, pred_wh = model(imgs, toks)
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=cuda):
+                hm_logits, pred_off, pred_wh = train_model(imgs, toks)
                 loss_hm = centernet_focal_loss(hm_logits, hms)
                 loss_off = F.l1_loss(pred_off[b_idx, :, iys, ixs], offs)
                 loss_wh = F.l1_loss(pred_wh[b_idx, :, iys, ixs], whs)
@@ -573,68 +811,81 @@ def main() -> int:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 opt.step()
 
-            ep_loss += float(loss.detach())
+            ep_loss += loss.detach().float()
             n_batches += 1
 
-        ev = evaluate(val_items)
-        print(
-            json.dumps({
-                "epoch": ep, "of": epochs,
-                "loss": round(ep_loss / max(1, n_batches), 4),
-                "unseen_app_acc": ev["hit_acc"], "val_n": ev["n"],
-                "min": round((time.time() - t0) / 60.0, 1),
-            }),
-            flush=True,
-        )
-        raw_mod = model.module if hasattr(model, "module") else model
-        if ev["hit_acc"] >= best_acc:
+        if ddp:
+            dist.all_reduce(ep_loss)  # every rank has the same number of batches
+            ep_loss /= world
+        ep_loss_v = float(ep_loss)
+        train_s = time.time() - t_ep
+        ev = evaluate(val_items) if rank == 0 else {"hit_acc": 0.0, "n": 0}
+        log(json.dumps({
+            "epoch": ep, "of": epochs,
+            "loss": round(ep_loss_v / max(1, n_batches), 4),
+            "unseen_app_acc": ev["hit_acc"], "val_n": ev["n"],
+            "samples_s": round(n_batches * global_bs / max(1e-6, train_s), 1),
+            "min": round((time.time() - t0) / 60.0, 1),
+        }))
+        if rank == 0 and ev["hit_acc"] >= best_acc:
             best_acc = ev["hit_acc"]
-            best_state = {k: v.detach().cpu().clone() for k, v in raw_mod.state_dict().items()}
+            best_state = {k: v.detach().to("cpu", copy=True).contiguous() for k, v in model.state_dict().items()}
             torch.save(best_state, out_dir / "obuntu-grounder.pt")
+        barrier()  # ranks wait here while rank 0 evaluates and checkpoints
 
-    raw_mod = model.module if hasattr(model, "module") else model
-    if best_state is not None:
-        raw_mod.load_state_dict(best_state)
-    raw_mod.eval().cpu()
+    if rank == 0:
+        raw_mod = train_model.module if hasattr(train_model, "module") else train_model  # unwrap DDP
+        if best_state is not None:
+            raw_mod.load_state_dict(best_state)
+        raw_mod.eval().cpu().to(memory_format=torch.contiguous_format)
 
-    # Export standard ONNX + dynamic int8 ONNX
-    onnx_path = out_dir / "obuntu-grounder.onnx"
-    dummy_img = torch.randn(1, 3, IMG_H, IMG_W)
-    dummy_tok = torch.ones(1, MAX_TEXT_LEN, dtype=torch.long)
-    torch.onnx.export(
-        raw_mod,
-        (dummy_img, dummy_tok),
-        str(onnx_path),
-        input_names=["image", "token_ids"],
-        output_names=["heatmap_logits", "offsets", "box_wh"],
-        dynamic_axes={"image": {0: "batch"}, "token_ids": {0: "batch"}, "heatmap_logits": {0: "batch"}, "offsets": {0: "batch"}, "box_wh": {0: "batch"}},
-        opset_version=17,
-        dynamo=False,
-    )
-    int8_path = out_dir / "obuntu-grounder.int8.onnx"
-    try:
-        from onnxruntime.quantization import QuantType, quantize_dynamic
-        quantize_dynamic(str(onnx_path), str(int8_path), weight_type=QuantType.QInt8)
-    except Exception as exc:  # noqa: BLE001
-        print(f"Dynamic int8 export skipped: {exc}", flush=True)
+        # Export standard ONNX + dynamic int8 ONNX
+        onnx_path = out_dir / "obuntu-grounder.onnx"
+        dummy_img = torch.randn(1, 3, IMG_H, IMG_W)
+        dummy_tok = torch.ones(1, MAX_TEXT_LEN, dtype=torch.long)
+        torch.onnx.export(
+            raw_mod,
+            (dummy_img, dummy_tok),
+            str(onnx_path),
+            input_names=["image", "token_ids"],
+            output_names=["heatmap_logits", "offsets", "box_wh"],
+            dynamic_axes={"image": {0: "batch"}, "token_ids": {0: "batch"}, "heatmap_logits": {0: "batch"}, "offsets": {0: "batch"}, "box_wh": {0: "batch"}},
+            opset_version=17,
+            dynamo=False,
+        )
+        int8_path = out_dir / "obuntu-grounder.int8.onnx"
+        try:
+            from onnxruntime.quantization import QuantType, quantize_dynamic
+            quantize_dynamic(str(onnx_path), str(int8_path), weight_type=QuantType.QInt8)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Dynamic int8 export skipped: {exc}", flush=True)
 
-    meta = {
-        "name": "obuntu-grounder",
-        "from_scratch": True,
-        "license": "MIT",
-        "params": n_params,
-        "input_width": IMG_W,
-        "input_height": IMG_H,
-        "stride": STRIDE,
-        "max_text_len": MAX_TEXT_LEN,
-        "train_screens": seen_screens,
-        "train_pairs": len(train_items),
-        "best_unseen_app_acc": best_acc,
-        "train_minutes": round((time.time() - t0) / 60.0, 1),
-    }
-    (out_dir / "config.json").write_text(json.dumps(meta, indent=2) + "\n")
-    (out_dir / "metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
-    print("DONE:", json.dumps(meta, indent=2), flush=True)
+        meta = {
+            "name": "obuntu-grounder",
+            "from_scratch": True,
+            "license": "MIT",
+            "params": n_params,
+            "input_width": IMG_W,
+            "input_height": IMG_H,
+            "stride": STRIDE,
+            "max_text_len": MAX_TEXT_LEN,
+            "train_screens": seen_screens,
+            "train_pairs": len(train_items),
+            "gpus": world,
+            "global_batch": global_bs,
+            "best_unseen_app_acc": best_acc,
+            "train_minutes": round((time.time() - t0) / 60.0, 1),
+        }
+        (out_dir / "config.json").write_text(json.dumps(meta, indent=2) + "\n")
+        (out_dir / "metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
+        print("DONE:", json.dumps(meta, indent=2), flush=True)
+    barrier()
+    if ddp:
+        if rank == 0:
+            import shutil
+
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        dist.destroy_process_group()
     return 0
 
 
