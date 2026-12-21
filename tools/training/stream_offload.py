@@ -39,6 +39,13 @@ an older forward graph (two training forwards summed into one backward) raises i
 weights. Base weights must stay frozen and unmerged while streamed. `state_dict()` of a streamed layer
 reads whatever is in its slot, so call `remove()` first to materialise the weights. Not tested with
 torch.compile.
+
+Driving the streamer yourself (offload_ft.py, which runs its own layer-by-layer backward and trains the
+weights block by block): `LayerStreamer(...)`, `adopt(i)` for every layer, `finalize(hooks=False)`, then
+`ensure(i, direction)` before each use of layer i. `detach(i)` / `attach(i)` take a layer out of streaming
+while its weights live elsewhere, `host_views(i)` are writable CPU views of the host copy (call
+`invalidate(i)` after writing), and `bind(i, "host" | "slot")` / `release_to_host()` point the tensors at
+the host copy, e.g. to save a checkpoint.
 """
 from __future__ import annotations
 
@@ -148,6 +155,22 @@ def _pin(t: torch.Tensor) -> tuple[torch.Tensor, bool]:
     return t.pin_memory(), False
 
 
+def pin_host(t: torch.Tensor) -> tuple[torch.Tensor, bool]:
+    """Page-lock a CPU tensor for asynchronous copies. Returns (tensor, registered): registered=True means `t`
+    itself was locked in place at its exact size (undo with unpin_host); otherwise a pinned copy is returned."""
+    return _pin(t)
+
+
+def unpin_host(tensors: list[torch.Tensor]) -> None:
+    """Undo pin_host's in-place registration for every tensor in the list, and empty the list."""
+    for t in tensors:
+        try:
+            torch.cuda.cudart().cudaHostUnregister(t.data_ptr())
+        except Exception:   # noqa: BLE001 - best effort (also runs at interpreter shutdown)
+            pass
+    tensors.clear()
+
+
 def _first_grad_tensor(out: Any) -> torch.Tensor | None:
     if isinstance(out, torch.Tensor):
         return out if out.requires_grad else None
@@ -190,6 +213,7 @@ class LayerStreamer:
         self.handles: list[Any] = []
         self.epoch = 0
         self.stats = {"h2d_bytes": 0, "fetches": 0, "hits": 0}
+        self.detached: set[int] = set()                 # layers whose weights currently live outside the slots
         self.finalized = False
 
     # ---- setup ---------------------------------------------------------------------------------------
@@ -221,23 +245,87 @@ class LayerStreamer:
                 if b is not None and b.device != self.device:
                     mod._buffers[name] = b.to(self.device)
 
-    def finalize(self) -> None:
-        """Allocate the GPU slots, bind every streamed tensor to its slot view and install the hooks."""
+    def finalize(self, hooks: bool = True) -> None:
+        """Allocate the GPU slots, bind every streamed tensor to its slot view and install the hooks.
+
+        hooks=False: no module hooks; the caller runs the layers itself and calls ensure() before each use.
+        """
         for k in range(self.n_slots):
             size = max([self.layer_bytes[i] for i in range(k, len(self.layers), self.n_slots)] + [ALIGN])
             self.slots.append(torch.empty(size, dtype=torch.uint8, device=self.device))
-        for i, refs in enumerate(self.refs):
-            st = self.slots[i % self.n_slots].untyped_storage()
-            for r in refs:
-                r.set(_view(st, self.device, r))
-        for i, layer in enumerate(self.layers):
-            self.handles.append(layer.register_forward_pre_hook(functools.partial(self._pre_forward, i)))
-            self.handles.append(layer.register_forward_hook(functools.partial(self._post_forward, i)))
+        for i in range(len(self.layers)):
+            self.bind(i, "slot")
+        if hooks:
+            for i, layer in enumerate(self.layers):
+                self.handles.append(layer.register_forward_pre_hook(functools.partial(self._pre_forward, i)))
+                self.handles.append(layer.register_forward_hook(functools.partial(self._post_forward, i)))
         self.finalized = True
+
+    # ---- for callers that drive the layers themselves ------------------------------------------------
+    def ensure(self, i: int, direction: int = 1, limit: int | None = None) -> None:
+        """Layer i's weights are in its slot for everything queued on the current stream from now on, and its
+        neighbours in `direction` (+1 forward, -1 backward) start copying, not going past layer `limit`."""
+        stream = torch.cuda.current_stream(self.device)
+        self._ensure(i, stream)
+        self._prefetch(i, direction, stream, limit)
+
+    def prefetch_layer(self, j: int) -> None:
+        """Start copying layer j now (e.g. the first layer of the next forward pass)."""
+        if 0 <= j < len(self.layers):
+            self._fetch(j, torch.cuda.current_stream(self.device))
+
+    def host_views(self, i: int) -> list[torch.Tensor]:
+        """Typed CPU views of layer i's host copy, one per streamed tensor in `refs[i]` order. Writing to them
+        changes what later fetches copy; call invalidate(i) afterwards."""
+        st = self.host[i].untyped_storage()
+        return [_view(st, torch.device("cpu"), r) for r in self.refs[i]]
+
+    def bind(self, i: int, where: str = "slot") -> None:
+        """Point layer i's streamed tensors at its GPU slot ("slot") or at the host copy on the CPU ("host")."""
+        if where == "host":
+            for r, v in zip(self.refs[i], self.host_views(i)):
+                r.set(v)
+        else:
+            st = self.slots[i % self.n_slots].untyped_storage()
+            for r in self.refs[i]:
+                r.set(_view(st, self.device, r))
+
+    def invalidate(self, i: int | None = None) -> None:
+        """Forget that layer i (default: every layer) is in its slot, so its next use copies it again."""
+        for k in range(self.n_slots):
+            if i is None or self.owner[k] == i:
+                self.owner[k] = -1
+
+    def detach(self, i: int) -> None:
+        """Stop streaming layer i: it is neither fetched nor waited for. The caller points the layer's tensors
+        at weights of its own (e.g. trainable copies on the GPU) and calls attach(i) to give them back."""
+        self.detached.add(i)
+
+    def attach(self, i: int) -> None:
+        """Stream layer i again from its (possibly rewritten) host copy."""
+        self.detached.discard(i)
+        self.bind(i, "slot")
+        self.invalidate(i)
+
+    def release_to_host(self) -> None:
+        """Undo streaming without copying: every streamed tensor becomes a CPU view of its host buffer, which
+        stays alive as that tensor's storage. Frees the slots and unpins the host memory."""
+        torch.cuda.synchronize(self.device)
+        for h in self.handles:
+            h.remove()
+        self.handles.clear()
+        for i in range(len(self.layers)):
+            self.bind(i, "host")
+        self.slots.clear()
+        self.owner = [-1] * self.n_slots
+        unpin_host(self._registered)
+        self.finalized = False
 
     # ---- data movement -------------------------------------------------------------------------------
     def _fetch(self, j: int, stream: torch.cuda.Stream) -> None:
         """Start the H2D copy of layer j into its slot on the side stream (no-op if it is already there)."""
+        if j in self.detached:
+            return
         k = j % self.n_slots
         if self.owner[k] == j:
             self.stats["hits"] += 1
@@ -256,16 +344,28 @@ class LayerStreamer:
 
     def _ensure(self, i: int, stream: torch.cuda.Stream) -> None:
         """Layer i is in its slot before anything queued on `stream` after this call."""
+        if i in self.detached:
+            return
         self._fetch(i, stream)
         k = i % self.n_slots
         stream.wait_event(self.load_evt[k])
         self.used_on[k] = stream
 
-    def _prefetch(self, i: int, direction: int, stream: torch.cuda.Stream) -> None:
-        for d in range(1, self.prefetch + 1):
-            j = i + direction * d
-            if 0 <= j < len(self.layers):
-                self._fetch(j, stream)
+    def _prefetch(self, i: int, direction: int, stream: torch.cuda.Stream, limit: int | None = None) -> None:
+        """Start copying the next `prefetch` streamed layers after i in `direction`. Detached layers are
+        skipped, which can make the next layer share layer i's slot: that one is left to its own ensure(),
+        because layer i's kernels are not queued yet and the copy would overtake them."""
+        j, n = i, 0
+        while n < self.prefetch:
+            j += direction
+            if not 0 <= j < len(self.layers) or (limit is not None and (j - limit) * direction > 0):
+                return
+            if j in self.detached:
+                continue
+            if j % self.n_slots == i % self.n_slots and i not in self.detached:
+                return
+            self._fetch(j, stream)
+            n += 1
 
     # ---- hooks ---------------------------------------------------------------------------------------
     @staticmethod
@@ -310,12 +410,7 @@ class LayerStreamer:
                 r.set(t.to(dev) if dev.type != "cpu" else t)
         self.slots.clear()
         self.owner = [-1] * self.n_slots
-        for h in self._registered:
-            try:
-                torch.cuda.cudart().cudaHostUnregister(h.data_ptr())
-            except RuntimeError:
-                pass
-        self._registered.clear()
+        unpin_host(self._registered)
         self.host = [None] * len(self.layers)
         self.finalized = False
 
@@ -327,11 +422,7 @@ class LayerStreamer:
                 "host_pinned_exact": len(self._registered) == len(self.layers), **self.stats}
 
     def __del__(self):          # best effort: unpin host buffers we registered
-        for h in getattr(self, "_registered", []):
-            try:
-                torch.cuda.cudart().cudaHostUnregister(h.data_ptr())
-            except Exception:   # noqa: BLE001 - interpreter shutdown
-                pass
+        unpin_host(getattr(self, "_registered", []))
 
 
 def stream_layers(model: nn.Module, layers: Iterable[nn.Module], prefetch: int = 1,
