@@ -182,6 +182,11 @@ def main(argv=None) -> int:
     ap.add_argument("--loss-agg", choices=["seq-mean", "token-sum"], default="seq-mean",
                     help="seq-mean = vanilla GRPO; token-sum = Dr. GRPO (no length normalisation)")
     ap.add_argument("--max-new-tokens", type=int, default=20)
+    ap.add_argument("--max-pixels", type=int, default=960 * 540,
+                    help="processor max_pixels for rollouts; inference runs at ~1.35M (train_actor default), "
+                         "the old 960x540 default optimises a resolution the model is not used at")
+    ap.add_argument("--thumb", type=int, default=1280, help="long-edge cap applied to the screenshot before the processor")
+    ap.add_argument("--rows", type=int, default=0, help="Jedi rows to load (0 = max(2 x steps, 2000))")
     a = ap.parse_args(argv)
 
     # No per-step torch.cuda.empty_cache() any more: expandable segments keep the generate/train phase
@@ -193,12 +198,12 @@ def main(argv=None) -> int:
     from peft import PeftModel
     from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
 
-    train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=max(a.steps * 2, 2000))
+    train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=a.rows or max(a.steps * 2, 2000))
     if not train_rows:
         raise SystemExit(f"No Jedi OS layout rows loaded from {a.jedi_dir}")
     print(f"[grpo] loaded {len(train_rows)} clean Jedi Ubuntu OS layout rows", flush=True)
 
-    proc = AutoProcessor.from_pretrained(a.base, max_pixels=960 * 540)
+    proc = AutoProcessor.from_pretrained(a.base, max_pixels=a.max_pixels)
     qcfg = None
     if a.qlora:
         qcfg = BitsAndBytesConfig(
@@ -233,7 +238,7 @@ def main(argv=None) -> int:
         """Image decode + thumbnail + processor for one step, on CPU (pinned), run one step ahead."""
         row = train_rows[(step - 1) % len(train_rows)]
         im = Image.open(row["image"]).convert("RGB")
-        im.thumbnail((1280, 1280))
+        im.thumbnail((a.thumb, a.thumb))
         msgs = [{
             "role": "user",
             "content": [
@@ -351,6 +356,9 @@ def main(argv=None) -> int:
         "steps": a.steps,
         "updated_steps": updated,
         "group_size": a.group_size,
+        "max_pixels": a.max_pixels,
+        "thumb": a.thumb,
+        "rows": len(train_rows),
         "adv_scale": a.adv_scale,
         "loss_agg": a.loss_agg,
         "kl_beta": a.kl_beta,
