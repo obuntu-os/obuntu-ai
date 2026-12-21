@@ -24,6 +24,24 @@ import sys
 import time
 
 
+def _sharded_pretrain(manifest: str, out_dir: pathlib.Path) -> int:
+    """Opt-in (OBUNTU_S2_SHARDS=<manifest.json>): pre-tokenised shards + WSD + resumable sessions.
+
+    Pretrains only; the streamed pipeline in main() is untouched and runs when the env var is unset.
+    See tools/training/scratch/s2_sharded_pretrain.py. The scratch modules are found via
+    OBUNTU_S2_SCRATCH_DIR, this repo checkout, or next to the manifest (copy them into the shard dataset).
+    """
+    here, mdir = pathlib.Path(__file__).resolve().parent, pathlib.Path(manifest).resolve().parent
+    for d in (os.environ.get("OBUNTU_S2_SCRATCH_DIR"), here.parent / "training" / "scratch", mdir):
+        if d and (pathlib.Path(d) / "s2_sharded_pretrain.py").exists():
+            sys.path.insert(0, str(d))
+            break
+    else:
+        raise SystemExit("s2_sharded_pretrain.py not found; set OBUNTU_S2_SCRATCH_DIR")
+    import s2_sharded_pretrain
+    return s2_sharded_pretrain.run(manifest, out_dir)
+
+
 def main() -> int:
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "-q", "transformers>=4.46", "datasets>=2.18,<4.0", "tokenizers>=0.20"],
@@ -37,6 +55,8 @@ def main() -> int:
     work = pathlib.Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
     out_dir = work / "obuntu-s2-scratch"
     out_dir.mkdir(parents=True, exist_ok=True)
+    if os.environ.get("OBUNTU_S2_SHARDS"):
+        return _sharded_pretrain(os.environ["OBUNTU_S2_SHARDS"], out_dir)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
