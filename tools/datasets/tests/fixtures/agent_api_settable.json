@@ -1,0 +1,343 @@
+{
+ "_comment": "Frozen copy of the settable capabilities of the Obuntu Agent API (overlay/usr/local/lib/obuntu/system/agent_api.py, list_capabilities()). Reference for label validity in test_intent_kinds.py.",
+ "aliases": {
+  "night_light": "display.night_light",
+  "nightlight": "display.night_light",
+  "wallpaper": "appearance.wallpaper",
+  "theme": "appearance.theme",
+  "dark_mode": "appearance.mode",
+  "volume": "audio.volume",
+  "mute": "audio.mute",
+  "brightness": "display.brightness",
+  "dnd": "notifications.dnd",
+  "do_not_disturb": "notifications.dnd",
+  "layout": "windows.layout",
+  "window_layout": "windows.layout"
+ },
+ "capabilities": [
+  {
+   "id": "appearance.theme",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "appearance.mode",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "dark",
+    "light"
+   ],
+   "x-toggle": [
+    "dark",
+    "light"
+   ],
+   "x-aliases": {
+    "dark mode": "dark",
+    "light mode": "light",
+    "night": "dark",
+    "day": "light"
+   }
+  },
+  {
+   "id": "appearance.corners",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "theme",
+    "sharp",
+    "rounded"
+   ],
+   "x-aliases": {
+    "default": "theme",
+    "square": "sharp",
+    "round": "rounded"
+   }
+  },
+  {
+   "id": "appearance.wallpaper",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "audio.volume",
+   "type": "integer",
+   "safety": "safe",
+   "minimum": 0,
+   "maximum": 100,
+   "x-step": 10
+  },
+  {
+   "id": "audio.mute",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "audio.mic_mute",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "display.brightness",
+   "type": "integer",
+   "safety": "safe",
+   "minimum": 5,
+   "maximum": 100,
+   "x-step": 10
+  },
+  {
+   "id": "keyboard.backlight",
+   "type": "integer",
+   "safety": "safe",
+   "minimum": 0
+  },
+  {
+   "id": "display.night_light",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "display.scale",
+   "type": "number",
+   "safety": "confirm",
+   "minimum": 0.5,
+   "maximum": 3,
+   "x-step": 0.25
+  },
+  {
+   "id": "notifications.dnd",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "dock.size",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "small",
+    "medium",
+    "large"
+   ],
+   "x-aliases": {
+    "big": "large",
+    "normal": "medium"
+   }
+  },
+  {
+   "id": "dock.autohide",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "off",
+    "on",
+    "smart"
+   ],
+   "x-toggle": [
+    "off",
+    "on"
+   ],
+   "x-aliases": {
+    "true": "on",
+    "false": "off",
+    "yes": "on",
+    "no": "off"
+   }
+  },
+  {
+   "id": "dock.previews",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "on",
+    "off"
+   ],
+   "x-toggle": [
+    "off",
+    "on"
+   ],
+   "x-aliases": {
+    "true": "on",
+    "false": "off",
+    "yes": "on",
+    "no": "off"
+   }
+  },
+  {
+   "id": "dock.visible",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "bar.visible",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "bar.autohide",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "bar.clock",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "24h",
+    "12h"
+   ],
+   "x-toggle": [
+    "24h",
+    "12h"
+   ],
+   "x-aliases": {
+    "24": "24h",
+    "12": "12h",
+    "24-hour": "24h",
+    "12-hour": "12h"
+   }
+  },
+  {
+   "id": "bar.seconds",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "bar.date",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "long",
+    "short",
+    "off"
+   ]
+  },
+  {
+   "id": "bar.battery_pct",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "bar.world_tz",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "bar.notifications",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "titlebars.enabled",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "screensaver.enabled",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "windows.layout",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "freedom",
+    "stacked",
+    "tiling",
+    "master"
+   ],
+   "x-aliases": {
+    "floating": "freedom",
+    "float": "freedom",
+    "overlay": "freedom",
+    "tabbed": "stacked",
+    "tabs": "stacked",
+    "stack": "stacked",
+    "dwindle": "tiling",
+    "tile": "tiling",
+    "splits": "tiling"
+   }
+  },
+  {
+   "id": "workspace.active",
+   "type": "integer",
+   "safety": "safe",
+   "minimum": 1,
+   "maximum": 99,
+   "x-step": 1
+  },
+  {
+   "id": "apps.default_browser",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "apps.default_terminal",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "apps.default_files",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "apps.default_editor",
+   "type": "string",
+   "safety": "safe"
+  },
+  {
+   "id": "network.wifi",
+   "type": "boolean",
+   "safety": "confirm"
+  },
+  {
+   "id": "network.bluetooth",
+   "type": "boolean",
+   "safety": "confirm"
+  },
+  {
+   "id": "network.airplane",
+   "type": "boolean",
+   "safety": "confirm"
+  },
+  {
+   "id": "network.vpn",
+   "type": [
+    "string",
+    "boolean"
+   ],
+   "safety": "confirm"
+  },
+  {
+   "id": "power.profile",
+   "type": "string",
+   "safety": "safe",
+   "enum": [
+    "power-saver",
+    "balanced",
+    "performance"
+   ],
+   "x-aliases": {
+    "saver": "power-saver",
+    "battery saver": "power-saver",
+    "power saver": "power-saver",
+    "quiet": "power-saver",
+    "eco": "power-saver",
+    "hyper": "performance",
+    "max": "performance",
+    "fast": "performance"
+   }
+  },
+  {
+   "id": "power.keep_awake",
+   "type": "boolean",
+   "safety": "safe"
+  },
+  {
+   "id": "input.touchpad",
+   "type": "boolean",
+   "safety": "confirm"
+  }
+ ]
+}

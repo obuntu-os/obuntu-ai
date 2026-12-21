@@ -131,6 +131,10 @@ scripts/package-models.sh --version 0.1.0 --models-dir ~/obuntu-models --out ~/o
 
 Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`, and `ATTRIBUTION*.txt` documenting upstream licences, Apache-2.0 Section 4 modification notices, and public dataset attributions.
 
+## Intent Kinds (setting vs app vs in-app action)
+
+[`intent-kinds.md`](intent-kinds.md): a dataset and a held-out eval for the request kinds the models confused (a setting or an action inside an open app answered with `open_app`), baseline numbers for the shipped S1 / S2 / Actor-lite, and the opt-in flags that add the train split to each training mix.
+
 ## Efficiency & Training Roadmap
 
 [`efficiency-roadmap.md`](efficiency-roadmap.md) maps published pretraining, distillation, quantisation and RL research onto each model and training script, with a ranked one-PR-per-item backlog, a per-script training-efficiency audit (activations, optimizer states, precision, kernels, data pipeline), how to train and run bigger models on an 8 GB GPU + 62 GB RAM machine, and a "don't bother" list.
