@@ -526,6 +526,15 @@ def maybe_relaunch_ddp(torch: Any) -> int | None:
     return subprocess.call(cmd, env=env)
 
 
+def should_stop(elapsed_min: float, epoch_min: float, budget_min: float, stale: int, patience: int) -> str:
+    """Reason to stop before the next epoch ("" = keep going): no time left for one more epoch, or plateau."""
+    if budget_min > 0 and elapsed_min + epoch_min > budget_min:
+        return "time_budget"
+    if patience > 0 and stale >= patience:
+        return "plateau"
+    return ""
+
+
 def main() -> int:
     rank, local_rank, world = dist_env()
     if "LOCAL_RANK" not in os.environ and os.environ.get("OBUNTU_SKIP_PIP", "") != "1":
@@ -774,6 +783,13 @@ def main() -> int:
     step = 0
     t0 = time.time()
     best_state = None
+    # Kaggle sessions end hard (~12 h incl. setup): stop early enough to always reach the export below.
+    budget_min = float(os.environ.get("OBUNTU_GROUNDER_BUDGET_MIN", "600"))
+    # Unseen-app accuracy plateaus long before train loss does (the 2xT4 run: +0.2 pts over the last
+    # 4 epochs while loss fell 0.27), so stop after `patience` epochs without a real gain.
+    patience = int(os.environ.get("OBUNTU_GROUNDER_PATIENCE", "3"))
+    min_gain = float(os.environ.get("OBUNTU_GROUNDER_MIN_GAIN", "0.002"))
+    stale = 0
     for ep in range(1, epochs + 1):
         train_model.train()
         train_sampler.set_epoch(ep)
@@ -827,11 +843,22 @@ def main() -> int:
             "samples_s": round(n_batches * global_bs / max(1e-6, train_s), 1),
             "min": round((time.time() - t0) / 60.0, 1),
         }))
+        if rank == 0:
+            stale = 0 if ev["hit_acc"] >= best_acc + min_gain else stale + 1
         if rank == 0 and ev["hit_acc"] >= best_acc:
             best_acc = ev["hit_acc"]
             best_state = {k: v.detach().to("cpu", copy=True).contiguous() for k, v in model.state_dict().items()}
             torch.save(best_state, out_dir / "obuntu-grounder.pt")
         barrier()  # ranks wait here while rank 0 evaluates and checkpoints
+        elapsed_min = (time.time() - t0) / 60.0
+        epoch_min = elapsed_min / ep
+        stop_reason = should_stop(elapsed_min, epoch_min, budget_min, stale, patience) if rank == 0 else ""
+        stop_t = torch.tensor([1.0 if stop_reason else 0.0], device=device)
+        if ddp:
+            dist.broadcast(stop_t, src=0)  # every rank leaves the loop on the same epoch
+        if float(stop_t) > 0 and ep < epochs:
+            log(json.dumps({"early_stop": stop_reason or "rank0", "epoch": ep, "best_unseen_app_acc": best_acc}))
+            break
 
     if rank == 0:
         raw_mod = train_model.module if hasattr(train_model, "module") else train_model  # unwrap DDP
