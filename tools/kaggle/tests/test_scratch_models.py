@@ -140,5 +140,19 @@ class ScratchSTTArchitectureTests(unittest.TestCase):
         self.assertEqual(tuple(logits.shape), (2, 16, 24))
         self.assertEqual(out_lens.tolist(), [16, 16])
 
+class ScratchSTTSpecAugmentTests(unittest.TestCase):
+    def test_spec_augment_masks_without_mutating_input(self) -> None:
+        import random
+        mel = np.ones((1000, 80), dtype=np.float32)
+        out = SS.spec_augment(mel, random.Random(0))
+        self.assertEqual(out.shape, mel.shape)
+        self.assertTrue(np.all(mel == 1.0))                   # input untouched
+        zero_cols = int(np.sum(np.all(out == 0.0, axis=0)))
+        self.assertLessEqual(zero_cols, 2 * 27)               # at most 2 freq masks of <= 27 bins
+        masked_frac = float(np.mean(out == 0.0))
+        self.assertLess(masked_frac, 0.9)
+        self.assertGreater(masked_frac, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

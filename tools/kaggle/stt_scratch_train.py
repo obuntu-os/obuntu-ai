@@ -100,6 +100,28 @@ def compute_log_mel(audio: np.ndarray, sr: int = 16000, n_fft: int = 400, hop: i
     return ((log_mel - mean) / std).astype(np.float32)
 
 
+def spec_augment(mel: np.ndarray, rng: random.Random, n_freq: int = 2, max_f: int = 27,
+                 max_time_masks: int = 10, time_frac: float = 0.05) -> np.ndarray:
+    """SpecAugment at LibriSpeech-recipe strength (arXiv 1904.08779, adaptive time masks).
+
+    2 frequency masks of up to 27 of 80 mel bins, and up to 10 time masks (about one per second of
+    audio) each up to 5% of the clip. The masks the 13.5% WER run used (2 x <=12 bins, 2 x <=30 frames)
+    left a large train/val gap: train loss 0.16 against 33.5% WER on test-other.
+    """
+    out = mel.copy()
+    t, f = out.shape
+    for _ in range(n_freq):
+        fw = rng.randint(0, min(max_f, f - 1))
+        f0 = rng.randint(0, f - fw)
+        out[:, f0:f0 + fw] = 0.0
+    max_tw = max(1, int(time_frac * t))
+    for _ in range(min(max_time_masks, max(2, t // 100))):
+        tw = rng.randint(0, max_tw)
+        t0 = rng.randint(0, max(0, t - tw))
+        out[t0:t0 + tw, :] = 0.0
+    return out
+
+
 def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_heads: int = 4, vocab_size: int = 1024):
     """Build 100% from-scratch 4x-subsampled FastConformer-CTC PyTorch nn.Module."""
     import torch
@@ -233,16 +255,17 @@ def main() -> int:
             txt = normalize_transcript(row.get(text_col) or "")
             if not txt or len(arr) < 8000 or len(arr) > 16000 * 18:
                 continue
-            out.append((compute_log_mel(arr), txt))
+            # fp16 in host RAM (halves it; ~70k clips fit a Kaggle session); collate casts back to fp32
+            out.append((compute_log_mel(arr).astype(np.float16), txt))
             if len(out) >= limit:
                 break
         return out
 
-    n_clean100 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN100", "14000"))
-    n_clean360 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN360", "14000"))
-    n_other500 = int(os.environ.get("OBUNTU_STT_SCRATCH_OTHER500", "10000"))
+    n_clean100 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN100", "20000"))
+    n_clean360 = int(os.environ.get("OBUNTU_STT_SCRATCH_CLEAN360", "28000"))
+    n_other500 = int(os.environ.get("OBUNTU_STT_SCRATCH_OTHER500", "20000"))
     vocab_size = int(os.environ.get("OBUNTU_STT_SCRATCH_VOCAB", "1024"))
-    epochs = int(os.environ.get("OBUNTU_STT_SCRATCH_EPOCHS", "28"))
+    epochs = int(os.environ.get("OBUNTU_STT_SCRATCH_EPOCHS", "30"))
     batch_size = int(os.environ.get("OBUNTU_STT_SCRATCH_BS", str(24 * max(1, n_gpus))))
     lr = float(os.environ.get("OBUNTU_STT_SCRATCH_LR", "1.0e-3"))
 
@@ -325,16 +348,7 @@ def main() -> int:
         tgt_lens: list[int] = []
         for i, (m, ids) in enumerate(batch):
             t = m.shape[0]
-            mm = m.copy()
-            for _ in range(2):
-                fw = rng.randint(2, 12)
-                f0 = rng.randint(0, max(0, 80 - fw))
-                mm[:, f0 : f0 + fw] = 0.0
-            for _ in range(2):
-                tw = rng.randint(4, max(5, min(30, t // 8)))
-                t0 = rng.randint(0, max(0, t - tw))
-                mm[t0 : t0 + tw, :] = 0.0
-            mels[i, :t] = mm
+            mels[i, :t] = spec_augment(m.astype(np.float32), rng)
             in_lens[i] = t
             targets.extend(ids)
             tgt_lens.append(len(ids))
