@@ -12,6 +12,10 @@ fine-tuned MiniLM S1. Only the encoder and tokenizer differ. --enc random trains
 (the ablation that shows what pretraining buys).
 Decontamination: training rows whose text appears in the EVAL_ONLY held-out folder (--heldout: S1
 test + dev + everyday phrasings, written by decontam_sets.py) are dropped before training.
+Intent kinds (--intent-kinds DIR, opt-in): add router rows from the TRAIN split of
+tools/datasets/gen_intent_kinds.py, --intent-kinds-weight times each. They teach S1 that an action inside an
+open app ("new tab", "reply to that email") is a job for Pilot and never os.open_app; DIR/heldout (EVAL_ONLY)
+joins --heldout, so its phrasings are dropped from training like every other held-out text.
 Outputs (--out): model.pt, labels.json, tokenizer.json, metrics.json; export with export_s1_scratch.py.
 """
 from __future__ import annotations
@@ -145,6 +149,15 @@ def build(enc_path: str, n_intent: int, vocab: int) -> tuple[S1Scratch, dict]:
     return m, cfg.to_dict()
 
 
+def add_intent_kinds(ex: dict, intents: list[str], root: pathlib.Path, weight: int) -> int:
+    """Opt-in: append gen_intent_kinds' train rows that S1 has a label for to ex["train"] (weight times each).
+    Returns how many distinct rows were added."""
+    import gen_intent_kinds as IK      # tools/datasets (on sys.path for decontam)
+    rows = IK.s1_rows(IK.load_train(root), intents)
+    ex["train"] += [r for r in rows for _ in range(max(1, weight))]
+    return len(rows)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=pathlib.Path, default=pathlib.Path("/root/obuntu-models/s1v2-data"))
@@ -165,6 +178,9 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--heldout", type=pathlib.Path, action="append", default=None,
                     help="EVAL_ONLY folder (decontam_sets.py; repeatable): training rows whose text appears there are dropped")
+    ap.add_argument("--intent-kinds", type=pathlib.Path, default=None,
+                    help="opt-in: folder from tools/datasets/gen_intent_kinds.py (TRAIN rows added, held-out decontaminated)")
+    ap.add_argument("--intent-kinds-weight", type=int, default=1, help="--intent-kinds: copies of each added row")
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args(argv)
     torch.manual_seed(a.seed)
@@ -172,10 +188,15 @@ def main(argv=None) -> int:
     device = T.pick_device(a.device)
     decontam.guard_paths([a.data])
     a.heldout = a.heldout or [pathlib.Path("/root/obuntu-models/s1-heldout")]
+    if a.intent_kinds:
+        a.heldout.append(a.intent_kinds / "heldout")
     for h in a.heldout:
         if not (h / decontam.MARKER).exists():
             raise SystemExit(f"{h} is not an EVAL_ONLY folder: run decontam_sets.py first")
     ex, intents, acts = T.load_examples(a.data)
+    if a.intent_kinds:
+        n_ik = add_intent_kinds(ex, intents, a.intent_kinds, a.intent_kinds_weight)
+        print(json.dumps({"intent_kinds": {"rows": n_ik, "weight": a.intent_kinds_weight}}), flush=True)
     dc = decontam.Decontaminator(a.heldout)
     n_before = len(ex["train"])
     ex["train"] = [r for r in ex["train"] if dc.keep({"text": r["text"]})]
@@ -270,7 +291,8 @@ def main(argv=None) -> int:
                "train_seconds": round(time.time() - t0, 1), "epochs": log, "test": test,
                "hparams": {k: v for k, v in vars(a).items() if k in ("epochs", "bs", "lr", "head_mult", "non_act_weight",
                                                                       "intent_none_weight", "rdrop", "supcon", "llrd", "ema", "seed")},
-               "heldout": [str(h) for h in a.heldout]}
+               "heldout": [str(h) for h in a.heldout],
+               "intent_kinds": {"dir": str(a.intent_kinds), "weight": a.intent_kinds_weight} if a.intent_kinds else None}
     (a.out / "metrics.json").write_text(json.dumps(metrics, indent=1))
     print(json.dumps({"test": test, "train_seconds": metrics["train_seconds"]}, indent=1))
     return 0
