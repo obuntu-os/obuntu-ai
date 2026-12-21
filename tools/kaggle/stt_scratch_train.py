@@ -145,6 +145,32 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
             h = self.pw2(h).transpose(1, 2)
             return x + h
 
+    class SelfAttention(nn.Module):
+        """Multi-head self-attention with nn.MultiheadAttention's parameter names (old checkpoints load).
+
+        nn.MultiheadAttention's TorchScript ONNX export bakes the traced sequence length into its reshapes,
+        so the exported STT model only accepted clips of exactly the dummy input's length. Reshaping with
+        -1 keeps time dynamic; F.scaled_dot_product_attention also picks the fused kernels.
+        """
+
+        def __init__(self, dim: int, heads: int, dropout: float):
+            super().__init__()
+            self.heads, self.head_dim, self.dropout = heads, dim // heads, dropout
+            self.in_proj_weight = nn.Parameter(torch.empty(3 * dim, dim))
+            self.in_proj_bias = nn.Parameter(torch.zeros(3 * dim))
+            self.out_proj = nn.Linear(dim, dim)
+            nn.init.xavier_uniform_(self.in_proj_weight)
+            nn.init.zeros_(self.out_proj.bias)
+
+        def forward(self, x: torch.Tensor, pad_mask: torch.Tensor | None = None) -> torch.Tensor:
+            b = x.shape[0]
+            q, k, v = F.linear(x, self.in_proj_weight, self.in_proj_bias).chunk(3, dim=-1)
+            q, k, v = (t.reshape(b, -1, self.heads, self.head_dim).transpose(1, 2) for t in (q, k, v))
+            mask = None if pad_mask is None else (~pad_mask)[:, None, None, :]  # True = attend
+            o = F.scaled_dot_product_attention(q, k, v, attn_mask=mask,
+                                               dropout_p=self.dropout if self.training else 0.0)
+            return self.out_proj(o.transpose(1, 2).reshape(b, -1, self.heads * self.head_dim))
+
     class ConformerBlock(nn.Module):
         def __init__(self, dim: int, heads: int, dropout: float = 0.1):
             super().__init__()
@@ -152,7 +178,7 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
                 nn.LayerNorm(dim), nn.Linear(dim, dim * 4), nn.SiLU(), nn.Dropout(dropout), nn.Linear(dim * 4, dim), nn.Dropout(dropout),
             )
             self.norm_attn = nn.LayerNorm(dim)
-            self.attn = nn.MultiheadAttention(dim, heads, dropout=dropout, batch_first=True)
+            self.attn = SelfAttention(dim, heads, dropout)
             self.conv = ConformerConvModule(dim, kernel=9)
             self.ff2 = nn.Sequential(
                 nn.LayerNorm(dim), nn.Linear(dim, dim * 4), nn.SiLU(), nn.Dropout(dropout), nn.Linear(dim * 4, dim), nn.Dropout(dropout),
@@ -161,7 +187,7 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
         def forward(self, x: torch.Tensor, pad_mask: torch.Tensor | None = None) -> torch.Tensor:
             x = x + 0.5 * self.ff1(x)
             xn = self.norm_attn(x)
-            a, _ = self.attn(xn, xn, xn, key_padding_mask=pad_mask, need_weights=False)
+            a = self.attn(xn, pad_mask)
             x = x + a
             x = self.conv(x)
             # Pure pre-LN: no LayerNorm after the residual add. A post-block LayerNorm on every
@@ -450,6 +476,12 @@ def main() -> int:
             }, indent=2) + "\n")
             print(f"FAIL-FAST: clean WER {clean_wer} after {ep} epochs; stopping.", flush=True)
             return 2
+
+    # Free the training/eval features before exporting: with ~70k clips in host RAM the Kaggle session
+    # was OOM-killed inside torch.onnx.export (no traceback, no ONNX written).
+    del train_data, train_encoded, tr_100, tr_360, tr_500, tr_fleurs, minds_all, train_gb
+    import gc
+    gc.collect()
 
     raw_mod = model.module if hasattr(model, "module") else model
     if best_state is not None:
