@@ -153,12 +153,13 @@ def _ce_chunk(head, hs, tgt):
     return F.cross_entropy(head(hs).float(), tgt, reduction="sum")
 
 
-def lm_loss(causal_lm, x, y, att, chunk: int = 0, sel=None):
+def lm_loss(causal_lm, x, y, att, chunk: int = 0, sel=None, flce: bool = False):
     """Next-token CE on assistant positions only; lm_head runs only where the loss is taken.
 
     sel: optional precomputed flat hidden-state positions of the loss targets (see ``collate``); with it
     there is no boolean-mask indexing or ``int(mask.sum())`` and so no host-device sync.
-
+    flce: Liger fused-linear-cross-entropy over those positions (no logits tensor, no lm_head recompute in
+    backward; `chunk` is then unused). Otherwise:
     chunk > 0: lm_head + CE run over `chunk` positions at a time under activation checkpointing, so the
     fp32 logits (248k vocabulary: ~1 GB per 1k positions) never exist for the whole micro-batch at once.
     """
@@ -174,6 +175,9 @@ def lm_loss(causal_lm, x, y, att, chunk: int = 0, sel=None):
         hs = h[:, :-1][mask]
         t = tgt[mask]
         n = int(mask.sum())
+    if flce:
+        from fused_kernels import fused_linear_ce
+        return fused_linear_ce(hs, causal_lm.lm_head.weight, t, reduction="sum") / max(1, n), n
     if chunk <= 0 or n <= chunk or not torch.is_grad_enabled():
         if chunk > 0 and n > chunk:          # no_grad (dev loss): chunk without checkpointing
             tot = sum(_ce_chunk(causal_lm.lm_head, hs[i:i + chunk], t[i:i + chunk]) for i in range(0, n, chunk))
@@ -210,6 +214,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--loss-chunk", type=int, default=256,
                     help="positions per lm_head/CE chunk (checkpointed; 0 = whole micro-batch at once)")
+    ap.add_argument("--attn", choices=("auto", "sdpa", "flash_attention_2"), default="auto",
+                    help="attention backend; auto = flash_attention_2 (flash-attn or a prebuilt HF Hub kernel) on "
+                         "compute capability >= 8 when available, else sdpa")
+    ap.add_argument("--fused-kernels", choices=("off", "norm", "all"), default="off",
+                    help="Liger kernels (compute capability >= 8 + liger-kernel installed, else ignored): norm = fused "
+                         "RMSNorm/RoPE/SwiGLU; all = norm + fused-linear-CE for the loss (-12%% peak memory, but ~20%% "
+                         "slower on the RTX 2000 Ada, see docs/models/systems-roadmap.md B.1)")
     ap.add_argument("--optim", choices=("adamw", "paged_adamw8bit"), default="adamw",
                     help="paged_adamw8bit: bitsandbytes 8-bit paged AdamW (less GPU memory)")
     ap.add_argument("--final", choices=("last", "best-dev"), default="last",
@@ -222,6 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     import torch
     from peft import LoraConfig, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from fused_kernels import KernelReport, apply_fused_kernels, load_pretrained
 
     torch.set_num_threads(a.threads)    # the CPU is shared (a VM may be running); the GPU does the work
     torch.manual_seed(a.seed)
@@ -244,8 +257,13 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"train_rows": len(train), "dev_rows": len(dev), "train_tokens": n_tok, "target_tokens": n_lab}), flush=True)
 
     # load straight onto the GPU (no CPU copy of the weights first)
-    model = AutoModelForCausalLM.from_pretrained(a.base, dtype=torch.bfloat16,
-                                                 device_map={"": device.index or 0} if device.type == "cuda" else None)
+    model, attn_impl = load_pretrained(AutoModelForCausalLM, a.base, a.attn if device.type == "cuda" else "sdpa",
+                                       dtype=torch.bfloat16,
+                                       device_map={"": device.index or 0} if device.type == "cuda" else None)
+    kreport = (apply_fused_kernels(model, fused_linear_cross_entropy=a.fused_kernels == "all")
+               if a.fused_kernels != "off" and device.type == "cuda"
+               else KernelReport(reason="--fused-kernels off" if a.fused_kernels == "off" else "cpu"))
+    flce = kreport.flce
     model.config.use_cache = False
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
@@ -300,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
         with torch.no_grad():
             for ids in make_batches(dev, a.max_tokens, a.max_bs, None):
                 x, y, att, sel, _ = collate(dev, ids, pad_id, device)
-                loss, n = lm_loss(causal, x, y, att, a.loss_chunk, sel)
+                loss, n = lm_loss(causal, x, y, att, a.loss_chunk, sel, flce=flce)
                 tot += float(loss) * n
                 cnt += n
         model.train()
@@ -328,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     stopped = "done"
     for ids in plan[resume_step * a.accum:]:
         x, y, att, sel, n_real = collate(train, ids, pad_id, device)
-        loss, n = lm_loss(causal, x, y, att, a.loss_chunk, sel)
+        loss, n = lm_loss(causal, x, y, att, a.loss_chunk, sel, flce=flce)
         run_tok += n_real
         (loss / a.accum).backward()
         run_loss.update(loss.detach(), n)
@@ -382,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
                "lr": a.lr, "accum": a.accum, "max_tokens": a.max_tokens, "epochs": a.epochs,
                "dev_loss_start": round(d0, 4), "dev_loss_final": round(final_dev, 4), "best_ckpt": best,
                "adapter_from": chosen, "optim": a.optim, "max_len": a.max_len, "max_bs": a.max_bs,
-               "loss_chunk": a.loss_chunk, "resumed_from": resume_step or None,
+               "loss_chunk": a.loss_chunk, "attn": attn_impl, "fused_kernels": kreport.as_dict(), "resumed_from": resume_step or None,
                "resume_optimizer_restored": opt_restored if resume_step else None,
                "train_seconds": round(secs, 1), "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)
                if device.type == "cuda" else None}
