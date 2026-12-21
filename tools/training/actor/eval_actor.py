@@ -17,6 +17,7 @@ Nothing here is used for training. A hit on a click is "inside the target box (+
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import json
 import os
@@ -24,6 +25,8 @@ import pathlib
 import re
 import sys
 import time
+import urllib.request
+from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -63,6 +66,26 @@ class Model:
         with self.torch.inference_mode():
             out = self.model.generate(**inp, max_new_tokens=max_new, do_sample=False)
         return self.proc.batch_decode(out[:, inp["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+
+
+class ServerModel:
+    """The same prompts through a running llama-server (OpenAI-compatible), i.e. the GGUF that ships."""
+
+    def __init__(self, url: str):
+        self.url = url.rstrip("/") + "/chat/completions"
+
+    def ask(self, system: str | None, user: str, image: str | None, max_new: int = 96) -> str:
+        content: Any = user
+        if image:
+            data = base64.b64encode(pathlib.Path(image).read_bytes()).decode()
+            content = [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}},
+                       {"type": "text", "text": user}]
+        msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}]
+        body = {"messages": msgs, "max_tokens": max_new, "temperature": 0,
+                "chat_template_kwargs": {"enable_thinking": False}}
+        req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.load(r)["choices"][0]["message"]["content"] or ""
 
 
 def parse_json(text: str) -> dict | None:
@@ -166,6 +189,9 @@ def summarize(rows: list[dict], by: str) -> dict:
     return {"n": len(rows), "accuracy": round(sum(x["ok"] for x in rows) / max(1, len(rows)), 4),
             "unparsed": sum(not x["parsed"] for x in rows),
             "by": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in sorted(d.items(), key=lambda kv: -len(kv[1]))},
+            # per-item records for tools/bench/compare_runs.py and promotion_gate.py
+            "items": [{"i": i, "key": str(x.get("id") or x.get("task") or x[by]), "hit": int(x["ok"])}
+                      for i, x in enumerate(rows)],
             "sample_wrong": [x["reply"] for x in rows if not x["ok"]][:6]}
 
 
@@ -174,12 +200,13 @@ def main(argv=None) -> int:
     ap.add_argument("--suite", required=True, nargs="+",
                     choices=["obuntu-native", "obuntu-actor", "public-native", "public-elements", "gym-steps"])
     ap.add_argument("--adapter")
+    ap.add_argument("--server", help="score a running llama-server (http://127.0.0.1:PORT/v1) instead of the HF model")
     ap.add_argument("--limit", type=int, default=300)
     ap.add_argument("--data", type=pathlib.Path, default=AD._paths.models_dir() / "actor-v0/data")
     ap.add_argument("--out", required=True, help="directory; one <suite>.json per suite")
     a = ap.parse_args(argv)
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
-    m = Model(a.adapter, 1920 * 1080)
+    m: Any = ServerModel(a.server) if a.server else Model(a.adapter, 1920 * 1080)
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     for suite in a.suite:
@@ -194,9 +221,9 @@ def main(argv=None) -> int:
             res = suite_public_elements(m, a.data / "val_public_elements.jsonl")
         else:
             res = suite_gym(m)
-        res.update({"suite": suite, "adapter": a.adapter, "base": BASE, "seconds": round(time.time() - t0)})
+        res.update({"suite": suite, "adapter": a.adapter, "base": a.server or BASE, "seconds": round(time.time() - t0)})
         (out / f"{suite}.json").write_text(json.dumps(res, indent=1))
-        print(json.dumps({k: v for k, v in res.items() if k not in ("sample_wrong", "by")}), flush=True)
+        print(json.dumps({k: v for k, v in res.items() if k not in ("sample_wrong", "by", "items")}), flush=True)
     return 0
 
 

@@ -6,6 +6,7 @@ Supported benchmarks (strictly read-only; directories must carry an `.EVAL_ONLY`
   - osworld-g      : MMInstruction/OSWorld-G (Ubuntu Linux OSWorld grounding, n=510)
   - screenspot-pro : likaixin/ScreenSpot-Pro (High-res pro desktop apps, n=1,581)
   - ui-vision      : ServiceNow/ui-vision (Element grounding: basic / functional / spatial)
+  - groundcua-dev  : internal, six held-out GroundCUA apps (tools/datasets/groundcua_it.py); use this one for tuning
 
 Supports evaluating either a local HF+LoRA checkpoint on GPU (`--adapter` or base) or a running
 OpenAI-compatible `llama-server` GGUF endpoint (`--server http://127.0.0.1:8080/v1`).
@@ -299,6 +300,19 @@ def load_ui_vision(root: pathlib.Path, limit_per_split: int = 0) -> list[dict[st
     return items
 
 
+def load_groundcua_dev(root: pathlib.Path) -> list[dict[str, Any]]:
+    """Internal tuning set (six held-out apps) from tools/datasets/groundcua_it.py: DIR/dev.jsonl, boxes in 0..1."""
+    items: list[dict[str, Any]] = []
+    for line in (root / "dev.jsonl").read_text(encoding="utf-8").splitlines():
+        r = json.loads(line)
+        with Image.open(r["image"]) as im:
+            w, h = im.size
+        x0, y0, x1, y1 = r["bbox"]
+        items.append({"image": r["image"], "instruction": r["instruction"],
+                      "bbox": [x0 * w, y0 * h, x1 * w, y1 * h], "group": r["kind"]})
+    return items
+
+
 def open_item_image(item: dict[str, Any]) -> Image.Image:
     if "image_bytes" in item:
         return Image.open(io.BytesIO(item["image_bytes"])).convert("RGB")
@@ -480,7 +494,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bench-dir", type=pathlib.Path, required=True, help="Directory with .EVAL_ONLY marker")
     ap.add_argument("--suites", nargs="+", default=["screenspot-v2", "osworld-g", "screenspot-pro", "ui-vision"],
-                    choices=["screenspot-v2", "osworld-g", "screenspot-pro", "ui-vision"])
+                    choices=["screenspot-v2", "osworld-g", "screenspot-pro", "ui-vision", "groundcua-dev"])
     ap.add_argument("--base", default="mPLUG/GUI-Owl-1.5-2B-Instruct")
     ap.add_argument("--adapter", default=None, help="LoRA adapter path (omit for base model eval)")
     ap.add_argument("--server", default=None, help="OpenAI-compatible server base URL instead of PyTorch GPU")
@@ -521,6 +535,7 @@ def main(argv=None) -> int:
         "osworld-g": lambda: load_osworld_g(a.bench_dir / "osworld-g"),
         "screenspot-pro": lambda: load_screenspot_pro(a.bench_dir / "screenspot-pro"),
         "ui-vision": lambda: load_ui_vision(a.bench_dir / "ui-vision", limit_per_split=a.ui_vision_limit),
+        "groundcua-dev": lambda: load_groundcua_dev(a.bench_dir / "groundcua-dev"),
     }
     for s in a.suites:
         items = loaders[s]()
