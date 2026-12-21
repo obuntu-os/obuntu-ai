@@ -10,6 +10,7 @@ run back to back. Per-item records from `bench_industry.py`; paired exact McNema
 | **GRPO v1, IQ4_XS (shipped)** | 2.10 GB | 0.310 | **68.82%** | — | — |
 | GRPO v1, Q4_K_M + imatrix | 2.38 GB | 0.178 | 70.20% (+1.37) | 27 / 20 | 0.38 |
 | GRPO v2, IQ4_XS + imatrix | 2.15 GB | — | 67.45% (−1.37) | 18 / 25 | 0.36 |
+| GRPO v3 (rollouts at 1.35 MP, 4,000 rows), IQ4_XS + imatrix | 2.15 GB | — | 67.84% (−0.98) | 20 / 25 | 0.55 |
 
 \* KL divergence on 40×512 tokens of held-out-app text; GRPO v1 IQ4_XS + imatrix scored 0.221 and 67.06%
 OSWorld-G in a separate (unpaired) run.
@@ -31,3 +32,13 @@ The shipped model reproduced its earlier 69.02% within one item.
   0 and 1), and more than 2,000 rows.
 - **Use paired comparisons for every future actor change.** At n=510 an unpaired difference needs about
   4 points before it means anything.
+
+## GRPO v3: inference resolution (same day)
+
+GRPO v3 was GRPO v2 with one change: rollouts at the inference resolution (`--max-pixels 1350000 --thumb 1600`,
+4,000 Jedi rows, G=6, 200 steps; PR #72). Training reward rose steadily (mean reward 0.84 → 1.08, pass@6 55% → 70%),
+but OSWorld-G did not move (67.84%, 20 wins / 25 losses, p = 0.55).
+
+**Conclusion: stop GRPO on Jedi `os_layout`.** Rising training reward with a flat benchmark means the policy is fitting
+that dataset, not improving general grounding. Further RL needs in-distribution prompts (desktop screens like OSWorld's
+apps, from the throwaway Gym VM or GroundCUA train apps), not more steps or a higher resolution on the same rows.
