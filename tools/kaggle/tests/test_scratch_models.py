@@ -115,5 +115,23 @@ class ScratchSttTests(unittest.TestCase):
         self.assertTrue((out_lens <= logits.shape[1]).all().item())
 
 
+class ScratchSTTArchitectureTests(unittest.TestCase):
+    def test_conformer_is_pre_ln_with_final_norm(self) -> None:
+        """Regression guard. With a LayerNorm after each block's residual add, the 12-block model
+        stayed at 100% WER and could not even overfit 32 LibriSpeech clips; pre-LN with one final
+        norm overfits them to ~0% WER in 200 steps. (Tiny random-data overfits do not reproduce the
+        failure, so this checks the structure instead.)"""
+        try:
+            import torch
+        except Exception:  # noqa: BLE001
+            self.skipTest("torch not installed")
+        model = SS.build_model(d_model=64, n_layers=12, n_heads=4, vocab_size=24)
+        for blk in model.blocks:
+            self.assertFalse(hasattr(blk, "out_norm"), "post-block LayerNorm is back")
+        self.assertIsInstance(model.final_norm, torch.nn.LayerNorm)
+        logits, out_lens = model(torch.randn(2, 64, 80), torch.full((2,), 64, dtype=torch.long))
+        self.assertEqual(tuple(logits.shape), (2, 16, 24))
+        self.assertEqual(out_lens.tolist(), [16, 16])
+
 if __name__ == "__main__":
     unittest.main()
