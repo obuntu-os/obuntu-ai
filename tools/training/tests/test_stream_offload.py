@@ -201,6 +201,107 @@ class Memory(unittest.TestCase):
             loss.backward()
 
 
+@unittest.skipUnless(HAVE_CUDA and HAVE_HF, "needs CUDA + transformers")
+class DrivenByCaller(unittest.TestCase):
+    """finalize(hooks=False): the caller runs the layers and calls ensure(); layers can leave and re-join."""
+
+    def setUp(self):
+        self.ref = tiny("qwen2", torch.bfloat16)
+        self.model = copy.deepcopy(self.ref)
+        self.ref = self.ref.to(DEV).eval()
+        self.layers = list(self.model.model.layers)
+        self.st = SO.LayerStreamer(self.layers, prefetch=1, device=DEV, keep=lambda name, p: False)
+        for i in range(LAYERS):
+            self.st.adopt(i)
+        self.st.finalize(hooks=False)
+        self.assertEqual(self.st.handles, [])
+        self.x = torch.randn(2, 16, 128, device=DEV, dtype=torch.bfloat16)
+
+    def run_layers(self, layers, order, streamer=None, direction=1):
+        """Each layer on the same input (no attention mask / rotary needed): just its MLP path via the layer's mlp."""
+        outs = {}
+        with torch.no_grad():
+            for i in order:
+                if streamer is not None:
+                    streamer.ensure(i, direction)
+                outs[i] = layers[i].mlp(layers[i].post_attention_layernorm(self.x))
+        return outs
+
+    def test_ensure_forward_and_backward_order(self):
+        want = self.run_layers(self.ref.model.layers, range(LAYERS))
+        for order, direction in ((range(LAYERS), 1), (range(LAYERS - 1, -1, -1), -1), ([0, 1, 2, 5, 4, 3, 0], 1)):
+            got = self.run_layers(self.layers, order, self.st, direction)
+            for i in got:
+                torch.testing.assert_close(got[i], want[i], rtol=0, atol=0)
+        self.assertGreater(self.st.stats["hits"], 0)
+        self.st.ensure(4, -1, limit=4)                     # nothing below the limit starts copying
+        fetches = self.st.stats["fetches"]
+        self.st.ensure(4, -1, limit=4)
+        self.assertEqual(self.st.stats["fetches"], fetches)
+        self.st.prefetch_layer(0)                          # e.g. the first layer of the next forward pass
+        self.assertEqual(self.st.stats["fetches"], fetches + 1)
+        self.assertIn(0, self.st.owner)
+        self.st.prefetch_layer(-1)                         # out of range: nothing
+        self.assertEqual(self.st.stats["fetches"], fetches + 1)
+
+    def test_detach_attach_and_host_write(self):
+        want = self.run_layers(self.ref.model.layers, range(LAYERS))
+        w = self.layers[2].mlp.down_proj.weight
+        mine = (self.ref.model.layers[2].mlp.down_proj.weight.data * 2).clone()
+        self.st.detach(2)                                  # layer 2's down_proj now lives in a tensor of ours
+        w.data = mine
+        for p, r in zip(self.layers[2].parameters(), self.ref.model.layers[2].parameters()):
+            if p is not w:
+                p.data = r.data.clone()
+        fetches = self.st.stats["fetches"]
+        got = self.run_layers(self.layers, range(LAYERS), self.st)
+        self.assertLessEqual(self.st.stats["fetches"] - fetches, LAYERS - 1)
+        self.assertNotIn(2, self.st.owner)                 # layer 2 itself is never copied
+        for i in (0, 1, 3, 4, 5):
+            torch.testing.assert_close(got[i], want[i], rtol=0, atol=0)
+        self.assertFalse(torch.equal(got[2], want[2]))
+        # write the new weight into the host copy, re-join: the streamed layer now computes with it
+        refs = self.st.refs[2]
+        k = next(j for j, r in enumerate(refs) if r.holder is w)
+        self.st.host_views(2)[k].copy_(mine)
+        self.st.attach(2)
+        self.assertEqual(w.device.type, "cuda")
+        again = self.run_layers(self.layers, [2, 3, 2], self.st)
+        torch.testing.assert_close(again[2], got[2], rtol=0, atol=0)
+        # invalidate(): a rewritten host copy is picked up even though the layer was in its slot
+        self.st.host_views(2)[k].copy_(mine / 2)
+        self.st.invalidate(2)
+        torch.testing.assert_close(self.run_layers(self.layers, [2], self.st)[2], want[2], rtol=0, atol=0)
+
+    def test_bind_host_and_release_to_host(self):
+        torch.cuda.synchronize()
+        self.st.bind(1, "host")
+        p = self.layers[1].mlp.up_proj.weight
+        self.assertEqual(p.device.type, "cpu")
+        torch.testing.assert_close(p.data, self.ref.model.layers[1].mlp.up_proj.weight.data.cpu(), rtol=0, atol=0)
+        self.st.bind(1, "slot")
+        self.assertEqual(p.device.type, "cuda")
+        before = torch.cuda.memory_allocated()
+        slots = sum(s.numel() for s in self.st.slots)
+        self.st.release_to_host()
+        self.assertEqual(before - torch.cuda.memory_allocated(), slots)
+        for a, b in zip(self.model.model.layers.parameters(), self.ref.model.layers.parameters()):
+            self.assertEqual(a.device.type, "cpu")
+            self.assertFalse(a.is_pinned())
+            torch.testing.assert_close(a.data, b.data.cpu(), rtol=0, atol=0)
+
+    def test_pin_host_exact(self):
+        t = torch.zeros(1000, dtype=torch.bfloat16)
+        pinned, registered = SO.pin_host(t)
+        self.assertTrue(pinned.is_pinned())
+        if registered:
+            self.assertIs(pinned, t)
+            keep = [pinned]
+            SO.unpin_host(keep)
+            self.assertEqual(keep, [])
+            self.assertFalse(t.is_pinned())
+
+
 @unittest.skipUnless(HAVE_CUDA, "needs CUDA")
 class Helpers(unittest.TestCase):
     def test_find_decoder_layers(self):
