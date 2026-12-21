@@ -135,6 +135,10 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 
 [`intent-kinds.md`](intent-kinds.md): a dataset and a held-out eval for the request kinds the models confused (a setting or an action inside an open app answered with `open_app`), baseline numbers for the shipped S1 / S2 / Actor-lite, and the opt-in flags that add the train split to each training mix.
 
+## Actor Pro A/B results
+
+[`actor-pro-ab.md`](actor-pro-ab.md): paired OSWorld-G comparison of the shipped Actor Pro against imatrix and GRPO v2 variants (2026-12-21). Neither beat the shipped model.
+
 ## Efficiency & Training Roadmap
 
 [`efficiency-roadmap.md`](efficiency-roadmap.md) maps published pretraining, distillation, quantisation and RL research onto each model and training script, with a ranked one-PR-per-item backlog, a per-script training-efficiency audit (activations, optimizer states, precision, kernels, data pipeline), how to train and run bigger models on an 8 GB GPU + 62 GB RAM machine, and a "don't bother" list.
