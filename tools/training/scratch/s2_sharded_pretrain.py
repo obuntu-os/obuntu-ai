@@ -17,7 +17,16 @@ Environment (defaults in brackets): OBUNTU_S2_TOTAL_TOKENS [2.7e9], OBUNTU_S2_PE
 OBUNTU_S2_WARMUP_TOKENS [1% of total], OBUNTU_S2_DECAY_FRAC [0.1], OBUNTU_S2_DECAY [sqrt|linear],
 OBUNTU_S2_SEQ_LEN [512], OBUNTU_S2_BS [16 * GPUs, global micro-batch], OBUNTU_S2_ACCUM [8], OBUNTU_S2_SEED [0],
 OBUNTU_S2_WEIGHTS [JSON {source: weight}, default the corpus mix], OBUNTU_S2_HOLDOUT_SHARDS [0],
-OBUNTU_S2_CKPT_MIN [20], OBUNTU_S2_RESUME_DIR, OBUNTU_SESSION_BUDGET_MIN, OBUNTU_SESSION_RESERVE_MIN [10].
+OBUNTU_S2_CKPT_MIN [20], OBUNTU_S2_RESUME_DIR, OBUNTU_SESSION_BUDGET_MIN, OBUNTU_SESSION_RESERVE_MIN [10],
+OBUNTU_S2_LAYERS [16], OBUNTU_S2_PAUSE_AT_TOKENS (checkpoint and exit 0 when this many tokens are reached).
+
+Model growth (grow.py). Resuming with OBUNTU_S2_LAYERS larger than the checkpoint's depth grows the model at that
+point and continues: OBUNTU_S2_GROW_MODE [stack|interleave|random], OBUNTU_S2_GROW_NEW_SCALE [1.0; 0 = the grown
+model starts function-identical], OBUNTU_S2_GROW_OPT [reset|copy] (Adam state), OBUNTU_S2_GROW_REWARM_TOKENS
+[= warmup] and OBUNTU_S2_GROW_REWARM_FROM [0.1] (lr re-warm after growth). The checkpoint must be in the stable
+phase and OBUNTU_S2_TOTAL_TOKENS is the total of the whole run, before and after growth (`grow.py plan` gives the
+equal-compute split; OBUNTU_S2_PAUSE_AT_TOKENS stops the small model exactly at the growth point). Training FLOPs
+(6 * params * tokens per phase) are logged and saved with every checkpoint.
 """
 from __future__ import annotations
 
@@ -28,6 +37,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import grow as G  # noqa: E402
 import token_loader as TL  # noqa: E402
 import resume as R  # noqa: E402
 from wsd import WSD  # noqa: E402
@@ -51,19 +61,37 @@ def hyperparams(env=os.environ, n_gpus: int = 1) -> dict:
         "holdout": int(env.get("OBUNTU_S2_HOLDOUT_SHARDS", "0")),
         "ckpt_min": float(env.get("OBUNTU_S2_CKPT_MIN", "20")),
         "resume_dir": env.get("OBUNTU_S2_RESUME_DIR") or None,
+        "layers": int(env["OBUNTU_S2_LAYERS"]) if env.get("OBUNTU_S2_LAYERS") else None,
+        "pause_at": int(float(env["OBUNTU_S2_PAUSE_AT_TOKENS"])) if env.get("OBUNTU_S2_PAUSE_AT_TOKENS") else None,
+        "grow_mode": env.get("OBUNTU_S2_GROW_MODE", "stack"),
+        "grow_new_scale": float(env.get("OBUNTU_S2_GROW_NEW_SCALE", "1.0")),
+        "grow_opt": env.get("OBUNTU_S2_GROW_OPT", "reset"),
+        "grow_rewarm_tokens": int(float(env["OBUNTU_S2_GROW_REWARM_TOKENS"])) if env.get("OBUNTU_S2_GROW_REWARM_TOKENS") else None,
+        "grow_rewarm_from": float(env.get("OBUNTU_S2_GROW_REWARM_FROM", "0.1")),
     }
 
 
-def build_model(vocab: int, eos_id: int, small: bool = False):
-    """The same 135M Llama as s2_scratch_train.py (`small` = tiny CPU smoke config)."""
+def build_model(vocab: int, eos_id: int, small: bool = False, layers: int | None = None):
+    """The same 135M Llama as s2_scratch_train.py (`small` = tiny CPU smoke config; `layers` overrides the depth)."""
     from transformers import LlamaConfig, LlamaForCausalLM
     dims = dict(hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
                 num_key_value_heads=2) if small else dict(hidden_size=768, intermediate_size=2048,
                                                           num_hidden_layers=16, num_attention_heads=12,
                                                           num_key_value_heads=4)
+    if layers:
+        dims["num_hidden_layers"] = layers
     cfg = LlamaConfig(vocab_size=vocab, max_position_embeddings=2048, rms_norm_eps=1e-5, rope_theta=10000.0,
                       tie_word_embeddings=True, bos_token_id=1, eos_token_id=eos_id, pad_token_id=0, **dims)
     return LlamaForCausalLM(cfg)
+
+
+def build_optimizer(model, lr: float, fused: bool):
+    """AdamW with weight decay on matrices only (shared with growth_experiment.py)."""
+    import torch
+    decay_p = [p for p in model.parameters() if p.dim() >= 2]
+    other_p = [p for p in model.parameters() if p.dim() < 2]
+    return torch.optim.AdamW([{"params": decay_p, "weight_decay": 0.05}, {"params": other_p, "weight_decay": 0.0}],
+                             lr=lr, betas=(0.9, 0.95), fused=fused)
 
 
 def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, max_steps: int | None = None) -> int:
@@ -94,13 +122,6 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
                             weights=hp["weights"], holdout_last=hp["holdout"])
     pre = TL.PrefetchLoader(loader, depth=4, pin_memory=cuda)
 
-    torch.manual_seed(hp["seed"])
-    model = build_model(vocab, eos_id, small).to(dev)
-    n_params = sum(p.numel() for p in model.parameters())
-    decay_p = [p for p in model.parameters() if p.dim() >= 2]
-    other_p = [p for p in model.parameters() if p.dim() < 2]
-    opt = torch.optim.AdamW([{"params": decay_p, "weight_decay": 0.05}, {"params": other_p, "weight_decay": 0.0}],
-                            lr=hp["peak_lr"], betas=(0.9, 0.95), fused=cuda)
     scaler = torch.amp.GradScaler("cuda", enabled=(cuda and not use_bf16))
 
     # ---- resume: newest checkpoint among the previous session's output and this one's
@@ -108,13 +129,45 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
     cands = [ckpt] + ([R.Checkpointer(hp["resume_dir"])] if hp["resume_dir"] and
                       pathlib.Path(hp["resume_dir"]).resolve() != out_dir.resolve() else [])
     states = [s for s in (c.load() for c in cands) if s is not None]
+    state = max(states, key=lambda s: s["tokens_seen"]) if states else None
+    had_layers = G.count_layers(state["model"]) if state else None
+
+    torch.manual_seed(hp["seed"])
+    model = build_model(vocab, eos_id, small, had_layers or hp["layers"]).to(dev)
+    opt = build_optimizer(model, hp["peak_lr"], cuda)
     tokens_seen = step = 0
-    if states:
-        state = max(states, key=lambda s: s["tokens_seen"])
+    flops = 0.0
+    if state:
         problems = WSD.from_dict(state["sched"]).problems_resuming(sched, state["tokens_seen"])
         if problems:
             raise SystemExit("cannot resume with this schedule:\n  " + "\n  ".join(problems))
         tokens_seen, step = R.apply_state(state, model, opt, scaler, pre)
+        extra = state.get("extra") or {}
+        flops = float(extra.get("train_flops", G.train_flops(G.n_params(model), tokens_seen)))
+        want_layers = hp["layers"] or had_layers
+        if want_layers < had_layers:
+            raise SystemExit(f"the checkpoint has {had_layers} layers; OBUNTU_S2_LAYERS={want_layers} would shrink it")
+        if want_layers > had_layers:                          # model growth: continue as the deeper model
+            try:
+                sched = G.continue_schedule(sched, tokens_seen, sched.total_tokens, rewarm_from=hp["grow_rewarm_from"],
+                                            rewarm_tokens=hp["grow_rewarm_tokens"])
+            except ValueError as e:
+                raise SystemExit(f"cannot grow here: {e}") from None
+            small_model, small_opt = model, opt
+            model, info = G.grow_llama_depth(small_model, want_layers, mode=hp["grow_mode"],
+                                             new_block_scale=hp["grow_new_scale"])
+            opt = build_optimizer(model, hp["peak_lr"], cuda)
+            carried = G.carry_optimizer_state(small_opt, small_model, opt, model, info, hp["grow_opt"])
+            del small_model, small_opt
+            log(f"GREW {had_layers} -> {want_layers} layers at {tokens_seen:,} tokens ({hp['grow_mode']}, new-block "
+                f"scale {hp['grow_new_scale']}, optimizer {hp['grow_opt']}: {carried} tensors carried): "
+                f"{info.params_before / 1e6:.1f}M -> {info.params_after / 1e6:.1f}M params; re-warm "
+                f"{sched.rewarm_tokens:,} tokens")
+        elif state["sched"].get("rewarm_tokens"):             # an already-grown run keeps its re-warm window
+            sched = G.GrownWSD.from_dict({**sched.to_dict(), **{k: state["sched"][k] for k in
+                                                                ("grow_at", "rewarm_tokens", "rewarm_from")}})
+    n_params = G.n_params(model)
+    if state:
         log(f"resumed at {tokens_seen:,} tokens (step {step}); plan {hp['total_tokens']:,} tokens, "
             f"decay starts at {sched.decay_start:,}")
     else:
@@ -137,7 +190,8 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
     def save() -> None:
         ls = loader_states()
         if rank == 0:
-            ckpt.save(R.make_state(model, opt, scaler, sched, ls, tokens_seen, step, {"n_params": n_params}))
+            ckpt.save(R.make_state(model, opt, scaler, sched, ls, tokens_seen, step,
+                                   {"n_params": n_params, "train_flops": flops}))
             log(f"checkpoint at {tokens_seen:,} tokens, step {step}")
 
     def loader_states():
@@ -164,6 +218,7 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
         return tot / n_batches
 
     clock = R.SessionClock()
+    pause_at = hp["pause_at"] if hp["pause_at"] is not None and hp["pause_at"] > tokens_seen else None
     t0, acc, acc_n, paused = time.time(), 0.0, 0, False
     model.train()
     ran = 0
@@ -192,15 +247,17 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
         else:
             opt.step()
         tokens_seen += tokens_per_step
+        flops += G.train_flops(n_params, tokens_per_step)
         step += 1
         ran += 1
         acc, acc_n = acc + loss_sum / hp["accum"], acc_n + 1
         if step % 50 == 0:
-            log(json.dumps({"step": step, "tokens": tokens_seen, "phase": sched.phase(tokens_seen), "lr": round(lr, 7),
+            log(json.dumps({"step": step, "tokens": tokens_seen, "flops": flops, "phase": sched.phase(tokens_seen),
+                            "lr": round(lr, 7),
                             "loss": round(acc / acc_n, 4), "min": round((time.time() - t0) / 60.0, 1),
                             "tok_per_s": round(ran * tokens_per_step / max(1e-9, time.time() - t0))}))
             acc, acc_n = 0.0, 0
-        stop = sync_flag(clock.should_stop())
+        stop = sync_flag(clock.should_stop()) or (pause_at is not None and tokens_seen >= pause_at)
         if sync_flag(ckpt.due()) or stop:
             v = val_loss()
             if v is not None:
@@ -229,7 +286,8 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
             PreTrainedTokenizerFast(tokenizer_file=str(manifest.parent / tok_file), bos_token="<|bos|>",
                                     eos_token="<|eos|>", pad_token="<|pad|>", unk_token="<|unk|>").save_pretrained(hf_dir)
         meta = {"name": "obuntu-s2-scratch-pretrain", "params": n_params, "pretrain_tokens": tokens_seen,
-                "tokens_per_param": round(tokens_seen / n_params, 2), "steps": step, "schedule": sched.to_dict(),
+                "tokens_per_param": round(tokens_seen / n_params, 2), "train_flops": flops,
+                "layers": model.config.num_hidden_layers, "steps": step, "schedule": sched.to_dict(),
                 "tokenizer_sha256": man["tokenizer"]["sha256"], "source_mix": man["totals"]["mix"],
                 "val_loss": val_loss()}
         (out_dir / "pretrain_metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
