@@ -16,6 +16,7 @@ import argparse
 import base64
 import collections
 import io
+import hashlib
 import json
 import math
 import os
@@ -380,6 +381,7 @@ def run_suite(
     ok = unparsed = stage3_count = tile_count = verify_rescued = 0
     by_group: dict[str, list[int]] = collections.defaultdict(list)
     by_split: dict[str, list[int]] = collections.defaultdict(list)
+    records: list[dict[str, Any]] = []  # per item, so two runs can be compared paired (compare_runs.py)
     for i, item in enumerate(items, 1):
         im = open_item_image(item)
         w, h = im.size
@@ -440,6 +442,8 @@ def run_suite(
             unparsed += 1
         hit = int(hit_target(pt, item))
         ok += hit
+        records.append({"i": i - 1, "key": hashlib.sha1(str(instr).encode("utf-8")).hexdigest()[:12], "hit": hit,
+                        "pt": None if pt is None else [round(float(pt[0]), 1), round(float(pt[1]), 1)]})
         by_group[item["group"]].append(hit)
         if "split" in item:
             by_split[item["split"]].append(hit)
@@ -468,6 +472,7 @@ def run_suite(
         "seconds": round(time.monotonic() - t0, 1),
         "by_split": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_split.items())},
         "by_group": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_group.items())},
+        "items": records,
     }
 
 
