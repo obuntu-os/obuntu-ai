@@ -40,6 +40,13 @@ class ScratchGrounderTests(unittest.TestCase):
         self.assertAlmostEqual(py, 0.75, places=3)
         self.assertGreater(conf, 0.9)
 
+    def test_should_stop_budget_and_plateau(self) -> None:
+        self.assertEqual(GS.should_stop(500.0, 40.0, 600.0, 0, 3), "")
+        self.assertEqual(GS.should_stop(570.0, 40.0, 600.0, 0, 3), "time_budget")  # next epoch would overrun
+        self.assertEqual(GS.should_stop(100.0, 40.0, 600.0, 3, 3), "plateau")
+        self.assertEqual(GS.should_stop(100.0, 40.0, 0.0, 2, 3), "")             # budget 0 = unlimited
+        self.assertEqual(GS.should_stop(100.0, 40.0, 600.0, 9, 0), "")           # patience 0 = off
+
     def test_packed_dataset_tar_and_extracted_dir_agree(self) -> None:
         import io
         import json
