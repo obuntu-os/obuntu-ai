@@ -154,5 +154,35 @@ class ScratchSTTSpecAugmentTests(unittest.TestCase):
         self.assertGreater(masked_frac, 0.0)
 
 
+class ScratchSTTAttentionTests(unittest.TestCase):
+    def test_attention_matches_mha_params_and_any_length(self) -> None:
+        """Same parameter names as nn.MultiheadAttention (old checkpoints load) and no baked-in length."""
+        try:
+            import torch
+        except Exception:  # noqa: BLE001
+            self.skipTest("torch not installed")
+        torch.manual_seed(0)
+        model = SS.build_model(d_model=64, n_layers=2, n_heads=4, vocab_size=24).eval()
+        keys = set(model.state_dict())
+        for k in ("blocks.0.attn.in_proj_weight", "blocks.0.attn.in_proj_bias",
+                  "blocks.0.attn.out_proj.weight", "blocks.0.attn.out_proj.bias"):
+            self.assertIn(k, keys)
+        mha = torch.nn.MultiheadAttention(64, 4, batch_first=True).eval()
+        attn = model.blocks[0].attn
+        attn.load_state_dict(mha.state_dict())
+        x = torch.randn(2, 37, 64)
+        pad = torch.zeros(2, 37, dtype=torch.bool)
+        pad[1, 30:] = True
+        with torch.no_grad():
+            ref, _ = mha(x, x, x, key_padding_mask=pad, need_weights=False)
+            got = attn(x, pad)
+        torch.testing.assert_close(got[0], ref[0], rtol=1e-4, atol=1e-5)
+        torch.testing.assert_close(got[1, :30], ref[1, :30], rtol=1e-4, atol=1e-5)
+        with torch.no_grad():
+            for t in (64, 101, 400):
+                logits, out_lens = model(torch.randn(1, t, 80), torch.tensor([t]))
+                self.assertEqual(logits.shape[1], int(out_lens[0]))
+
+
 if __name__ == "__main__":
     unittest.main()
