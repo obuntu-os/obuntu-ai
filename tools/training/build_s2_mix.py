@@ -43,6 +43,11 @@ a one-step "do X in Settings" toggle becomes a command step; shopping (buy/purch
 without an ask step is dropped (the prompt says: pick options, then ask before anything is bought).
 Bookings with every detail given keep their plan. The result is decontaminated again.
 
+Intent kinds (--intent-kinds DIR, opt-in, both modes): add --n-intent-kinds planner rows from the TRAIN split
+of tools/datasets/gen_intent_kinds.py (a setting or an app launch is one command step, an action inside an
+open app is one gui step in that app, never "open <not an app>"). Its held-out folder (DIR/heldout, EVAL_ONLY)
+joins the decontamination sources, so no mix row may equal or nearly equal a held-out request.
+
 Held-out REAL eval set (EVAL_DIR/real_eval.jsonl): Mind2Web held-out websites, AndroidControl held-out apps,
 GUI-Odyssey held-out meta-tasks, AgentNet held-out tasks, converted the same way, never trained on.
 Excluded on licence grounds: xLAM / APIGen-MT (NC), Multimodal-Mind2Web (OpenRAIL; we use the
@@ -533,6 +538,31 @@ def decontaminate(rows: list[dict[str, Any]], eval_sources: list[pathlib.Path], 
     return kept, dict(dropped)
 
 
+def intent_kinds_rows(root: pathlib.Path, n: int, seed: int) -> list[dict[str, Any]]:
+    """Opt-in rows from gen_intent_kinds' train split, as planner chat rows (source "intent_kinds").
+    load_train refuses a path under an EVAL_ONLY marker, so the held-out split can never be passed here."""
+    sys.path.insert(0, str(ROOT / "tools/datasets"))
+    import gen_intent_kinds as IK
+    return [IK.s2_row(r, PL) for r in IK.load_train(root, n, seed)]
+
+
+def eval_sources(a) -> list[pathlib.Path]:
+    """Everything a training row must not overlap: the S2 eval folder and, when used, the intent-kinds held-out."""
+    out = [a.eval_dir]
+    if getattr(a, "intent_kinds", None):
+        out.append(a.intent_kinds / "heldout")
+    return out
+
+
+def add_intent_kinds(train: list[dict[str, Any]], a, stats: dict[str, Any]) -> list[dict[str, Any]]:
+    if not getattr(a, "intent_kinds", None):
+        return train
+    seen = {_goal_text(r).lower() for r in train}
+    rows = [r for r in intent_kinds_rows(a.intent_kinds, a.n_intent_kinds, a.seed) if r["goal"].lower() not in seen]
+    stats["train"]["intent_kinds"] = len(rows)
+    return train + rows
+
+
 _SHOP = re.compile(r"(?:^|[,;.]\s*|\b(?:and|then|to|please|also|finally|me|i want to|i'd like to|help me)\s+)"
                    r"(buy|purchase|order|add\b.{1,60}\bto (?:the |my )?(?:cart|basket|bag))\b", re.I)
 _SETTING = re.compile(r"\b(wi-?fi|bluetooth|dark (?:mode|theme)|light (?:mode|theme)|brightness|volume|do not disturb|"
@@ -612,7 +642,8 @@ def reweight(a) -> int:
              if r["goal"].lower() not in seen]
     train += extra
     stats["train"]["gen_extra"] = len(extra)
-    train, stats["decontam_dropped"] = decontaminate(train, [a.eval_dir], a.near)
+    train = add_intent_kinds(train, a, stats)
+    train, stats["decontam_dropped"] = decontaminate(train, eval_sources(a), a.near)
     rng.shuffle(train)
     a.out.mkdir(parents=True, exist_ok=True)
     with (a.out / "train.jsonl").open("w") as f:
@@ -654,12 +685,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--caps", default="androidcontrol=1000,gui-odyssey=900,mind2web=650,agentnet=800,when2call=450,"
                                       "toolace=100,glaive=100", help="--from-mix: max rows per source")
     ap.add_argument("--n-extra", type=int, default=1000, help="--from-mix: gen_plans.generate_extra() rows")
+    ap.add_argument("--intent-kinds", type=pathlib.Path, default=None,
+                    help="opt-in: folder from tools/datasets/gen_intent_kinds.py; adds rows from its TRAIN split and "
+                         "decontaminates against its held-out split")
+    ap.add_argument("--n-intent-kinds", type=int, default=600, help="--intent-kinds: how many rows to add")
     a = ap.parse_args(argv)
     if a.from_mix:
         return reweight(a)
     if a.filter_only:
         rows = [json.loads(ln) for ln in a.filter_only.open() if ln.strip()]
-        kept, dropped = decontaminate(rows, [a.eval_dir], a.near)
+        kept, dropped = decontaminate(rows, eval_sources(a), a.near)
         with a.filter_only.open("w") as f:
             for r in kept:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -718,7 +753,8 @@ def main(argv: list[str] | None = None) -> int:
             if d.get("split") == "heldout":
                 for g in (d["goal"] if isinstance(d["goal"], list) else [d["goal"]]):
                     f.write(json.dumps({"goal": g, "id": d["id"], "family": d["family"]}) + "\n")
-    train, stats["decontam_dropped"] = decontaminate(train, [a.eval_dir], a.near)
+    train = add_intent_kinds(train, a, stats)
+    train, stats["decontam_dropped"] = decontaminate(train, eval_sources(a), a.near)
     with (a.out / "train.jsonl").open("w") as f:
         for r in train:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")

@@ -10,7 +10,7 @@ This repository contains **code and documentation only** — never training data
 - `tools/router/` — unified specialist router and hardware-aware kernel profile engine (`obuntu_router.py`).
 - `tools/datasets/` — decontamination, public-dataset mappers, schema definitions, and Obuntu synthetic gap-fillers.
 - `tools/gym/` — offline headless practice Gym for computer-use verification and trajectory recording (disposable VMs only, never the user's real desktop or personal apps).
-- `tools/bench/` — latency, roofline, and cascade calibration benchmarks.
+- `tools/bench/` — latency, roofline, and cascade calibration benchmarks, and the intent-kinds eval (setting vs app vs in-app action: [docs/models/intent-kinds.md](docs/models/intent-kinds.md)).
 - `docs/models/` — open-weight model catalog and `.EVAL_ONLY` industry scorecard ([docs/models/README.md](docs/models/README.md)), architecture, cascade policy, and evaluation notes.
 - `scripts/build-model-deb.sh` & `scripts/package-models.sh` — package the latest open-weight GGUF/ONNX/CTranslate2 models as `obuntu-model-*.deb` packages for GitHub Releases and the `obuntu.dev` APT repository.
 

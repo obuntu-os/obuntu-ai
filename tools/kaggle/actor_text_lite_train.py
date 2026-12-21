@@ -7,6 +7,10 @@ mode (`TextOnlyPlanner`) and native desktop actions.
 
 Trains strictly on decontaminated public + synthetic + throwaway-Gym-VM text rows mounted under
 `/kaggle/input/` (`train_text_actor.jsonl`). Never uses personal data or held-out eval sets.
+
+Opt-in: `OBUNTU_INTENT_KINDS_WEIGHT` (default 0 = off) mixes in `intent_kinds_actor.jsonl`, the TRAIN split of
+`tools/datasets/gen_intent_kinds.py` (setting vs app vs website vs action inside an app). 1.0 = every row once,
+0.5 = half of them, 2.0 = twice. The file is refused when it sits under an EVAL_ONLY marker.
 """
 from __future__ import annotations
 
@@ -23,12 +27,44 @@ WORK = pathlib.Path(os.environ.get("KAGGLE_WORKING", "/kaggle/working"))
 INPUT = pathlib.Path(os.environ.get("KAGGLE_INPUT", "/kaggle/input"))
 OUT_DIR = WORK / "actor-text-lite"
 BASE_MODEL = os.environ.get("OBUNTU_LITE_BASE", "Qwen/Qwen2.5-0.5B-Instruct")
+INTENT_KINDS_WEIGHT = float(os.environ.get("OBUNTU_INTENT_KINDS_WEIGHT", "0") or 0)
+EVAL_MARKERS = ("EVAL_ONLY", ".EVAL_ONLY")
 
 
 def find_dataset() -> pathlib.Path:
     for p in sorted(INPUT.rglob("train_text_actor.jsonl")):
         return p
     raise SystemExit("train_text_actor.jsonl not found under /kaggle/input/")
+
+
+def find_intent_kinds() -> pathlib.Path | None:
+    for p in sorted(INPUT.rglob("intent_kinds_actor.jsonl")):
+        return p
+    return None
+
+
+def is_eval_only(path: pathlib.Path) -> bool:
+    path = pathlib.Path(path).resolve()
+    return any((d / m).exists() for d in [path.parent, *path.parent.parents] for m in EVAL_MARKERS)
+
+
+def add_intent_kinds(rows: list[dict], path: pathlib.Path | None, weight: float, seed: int = 42) -> list[dict]:
+    """rows plus round(weight * n) rows of the intent-kinds train file (whole copies first, then a seeded
+    sample of the remainder). weight <= 0 or no file: rows unchanged. Evaluation data is refused."""
+    if weight <= 0 or path is None:
+        return rows
+    if is_eval_only(path):
+        raise SystemExit(f"refusing to train on evaluation data (EVAL_ONLY): {path}")
+    extra = [json.loads(ln) for ln in pathlib.Path(path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if any(r.get("EVAL_ONLY") or r.get("split") == "heldout" for r in extra):
+        raise SystemExit(f"refusing to train on evaluation data (rows marked EVAL_ONLY): {path}")
+    whole, part = int(weight), weight - int(weight)
+    picked = extra * whole
+    if part > 0:
+        rest = list(extra)
+        random.Random(seed).shuffle(rest)
+        picked += rest[: round(part * len(extra))]
+    return rows + picked
 
 
 def main() -> int:
@@ -44,8 +80,11 @@ def main() -> int:
 
     data_path = find_dataset()
     rows = [json.loads(ln) for ln in data_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    n_base = len(rows)
+    rows = add_intent_kinds(rows, find_intent_kinds(), INTENT_KINDS_WEIGHT)
     random.Random(42).shuffle(rows)
-    print(f"Loaded {len(rows)} decontaminated text-actor rows from {data_path}", flush=True)
+    print(f"Loaded {n_base} decontaminated text-actor rows from {data_path}"
+          f" + {len(rows) - n_base} intent-kinds rows (weight {INTENT_KINDS_WEIGHT})", flush=True)
 
     tok = AutoTokenizer.from_pretrained(BASE_MODEL)
     if tok.pad_token is None:

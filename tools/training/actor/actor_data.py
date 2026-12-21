@@ -9,6 +9,10 @@ Sources (commercial-use licences only, checked 2026-12-16):
   OS-Atlas Linux        Apache-2.0  desktop_domain/linux_* grounding
   Obuntu Gym train.jsonl            own, synthetic; oracle shell/API steps mapped to Pilot actions (set,
                                     open_url, open_app, focus_window, wait, done); eval.jsonl is EVAL_ONLY
+  intent kinds (opt-in)             own, synthetic (tools/datasets/gen_intent_kinds.py, TRAIN split only):
+                                    --intent-kinds DIR adds text-mode rows that tell a setting (set) from an
+                                    app (open_app), a website (open_url) and an action inside an open app
+                                    (focus_window, then its shortcut); DIR/heldout is EVAL_ONLY
 Never used: OSWorld, WindowsAgentArena, ScreenSpot(-Pro), the EVAL_ONLY Obuntu grounding captures, Gym eval.
 
 Modes (all answer with one Pilot JSON action, `computer/providers/jsonplan.py`):
@@ -431,9 +435,18 @@ def synth_linux_steps(rng: random.Random, n: int) -> list[dict]:
     return out
 
 
+# --------------------------------------------------------------------------- intent kinds (opt-in)
+def intent_kinds_rows(root: pathlib.Path, n: int = 0, seed: int = 11) -> list[dict]:
+    """Text-mode Pilot rows from gen_intent_kinds' TRAIN split (n requests, 0 = all; an in-app request that
+    starts in the background gives two rows: focus_window, then the step). load_train refuses EVAL_ONLY paths."""
+    import gen_intent_kinds as IK
+    return [a for r in IK.load_train(root, n or None, seed) for a in IK.actor_rows(r, ELEMENTS_SYSTEM)]
+
+
 # --------------------------------------------------------------------------- build
 def build(out: pathlib.Path, n_images: int, gym_repeat: int, wait_keep: float = 1.0,
-          osatlas_n: int = 2400, synth_steps: int = 500, seed: int = 11) -> None:
+          osatlas_n: int = 2400, synth_steps: int = 500, seed: int = 11,
+          intent_kinds: pathlib.Path | None = None, intent_kinds_n: int = 0) -> None:
     rng = random.Random(seed)
     out.mkdir(parents=True, exist_ok=True)
     screens = load_screens(rng, n_images, held_out=False)
@@ -463,6 +476,8 @@ def build(out: pathlib.Path, n_images: int, gym_repeat: int, wait_keep: float = 
         rows.extend(gym)
     synth = synth_linux_steps(rng, synth_steps)
     rows.extend(synth)
+    ik = intent_kinds_rows(intent_kinds, intent_kinds_n, seed) if intent_kinds else []
+    rows.extend(ik)
     held = []
     for scr in load_screens(random.Random(seed + 1), 14, held_out=True):
         held.append(rec_native(scr, rng))
@@ -471,7 +486,8 @@ def build(out: pathlib.Path, n_images: int, gym_repeat: int, wait_keep: float = 
         held_el.append(rec_elements(scr, rng, "click"))
 
     # decontamination against every eval set; the check runs on the instruction/goal text and image hashes
-    dc = Decontaminator(EVAL_SOURCES)
+    eval_sources = EVAL_SOURCES + ([intent_kinds / "heldout"] if intent_kinds else [])
+    dc = Decontaminator(eval_sources)
     kept, dropped = [], {}
     for r in rows:
         probe = {"instruction": r["text"], "image": r["image"]}
@@ -489,13 +505,14 @@ def build(out: pathlib.Path, n_images: int, gym_repeat: int, wait_keep: float = 
         k = (r["src"].split("/")[0], r["mode"])
         by[f"{k[0]}:{k[1]}"] = by.get(f"{k[0]}:{k[1]}", 0) + 1
     card = {"train_rows": len(kept), "by_source_mode": by, "decontam_dropped": dropped,
-            "decontam_eval_sources": [str(s) for s in EVAL_SOURCES], "eval_images_hashed": len(dc.images),
+            "decontam_eval_sources": [str(s) for s in eval_sources], "eval_images_hashed": len(dc.images),
             "eval_texts": len(dc.texts), "held_out_apps": list(HELD_OUT_APPS),
             "groundcua_screens_used": len(screens), "osatlas_used": min(osatlas_n, len(os_rows)),
             "gym_train_step_rows": len(gym), "gym_repeat": gym_repeat, "gym_wait_keep": wait_keep,
-            "synth_linux_step_rows": len(synth),
+            "synth_linux_step_rows": len(synth), "intent_kinds_rows": len(ik),
             "val_public_native": len(held), "val_public_elements": len([h for h in held_el if h]),
-            "licences": {"groundcua": "MIT", "osatlas-linux": "Apache-2.0", "obuntu-gym": "MIT (own, synthetic)"}}
+            "licences": {"groundcua": "MIT", "osatlas-linux": "Apache-2.0", "obuntu-gym": "MIT (own, synthetic)",
+                         "intent-kinds": "MIT (own, synthetic)"}}
     (out / "mix-card.json").write_text(json.dumps(card, indent=1))
     print(json.dumps(card, indent=1))
 
@@ -509,8 +526,13 @@ def main(argv=None) -> int:
     ap.add_argument("--gym-repeat", type=int, default=2)
     ap.add_argument("--gym-wait-keep", type=float, default=0.30, help="share of trivial `wait` steps kept in training")
     ap.add_argument("--synth-steps", type=int, default=500, help="synthetic Linux app Pilot steps (decontaminated)")
+    ap.add_argument("--intent-kinds", type=pathlib.Path, default=None,
+                    help="opt-in: folder from tools/datasets/gen_intent_kinds.py (TRAIN split is added, its held-out "
+                         "split joins the decontamination sources)")
+    ap.add_argument("--intent-kinds-n", type=int, default=1500, help="--intent-kinds: requests to add (0 = all)")
     a = ap.parse_args(argv)
-    build(a.out, a.images_per_app, a.gym_repeat, a.gym_wait_keep, a.osatlas_n, a.synth_steps)
+    build(a.out, a.images_per_app, a.gym_repeat, a.gym_wait_keep, a.osatlas_n, a.synth_steps,
+          intent_kinds=a.intent_kinds, intent_kinds_n=a.intent_kinds_n)
     return 0
 
 
