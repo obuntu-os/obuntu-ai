@@ -18,6 +18,10 @@ import pathlib
 import random
 import sys
 import time
+from collections import deque
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from gpu_meter import RunningMean, fused_adamw_kwargs, prefetch  # noqa: E402
 
 BASE = "/root/obuntu-models/base/GUI-Owl-1.5-2B"
 
@@ -84,7 +88,7 @@ def main(argv=None) -> int:
         if p.requires_grad:
             p.data = p.data.float()
     params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=a.weight_decay)
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=a.weight_decay, **fused_adamw_kwargs(params))
     steps_total = math.ceil(len(plan) / a.accum)
     warm = max(3, steps_total // 20)
 
@@ -111,27 +115,29 @@ def main(argv=None) -> int:
         prompt = proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
         n_prompt = len(proc(text=[prompt], return_tensors="pt", **kw)["input_ids"][0])
         text = proc.apply_chat_template(full, tokenize=False)
-        batch = proc(text=[text], return_tensors="pt", **kw).to(0)
-        return batch, n_prompt
+        batch = proc(text=[text], return_tensors="pt", **kw)
+        # CPU tensors, pinned: the main thread does the non_blocking copy (this runs in a prefetch thread)
+        return {k: v.pin_memory() if torch.is_tensor(v) else v for k, v in batch.items()}, n_prompt
 
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "args.json").write_text(json.dumps({k: str(v) for k, v in vars(a).items()}, indent=1))
     log = open(a.out / "train.log", "a")
     t0 = time.time()
     model.train()
-    run_loss, n_loss, step = 0.0, 0, 0
-    by_mode: dict[str, list[float]] = {}
-    for i, r in enumerate(plan):
-        batch, n_prompt = encode(r)
+    run_loss, step = RunningMean(), 0     # GPU-side accumulators; read back only at log steps
+    by_mode: dict[str, deque] = {}        # last 40 detached loss tensors per mode
+    # the next sample's image decode + processor calls run in a background thread while this step trains
+    for i, (r, cpu_batch, n_prompt) in enumerate(prefetch(lambda r: (r, *encode(r)), plan)):
+        batch = {k: v.to(0, non_blocking=True) if torch.is_tensor(v) else v for k, v in cpu_batch.items()}
         ids = batch["input_ids"]
         k = ids.shape[1] - n_prompt + 1                 # logits only where the answer is: saves ~1 GB of vocab logits
         with torch.autocast("cuda", dtype=torch.bfloat16):
             logits = model(**batch, logits_to_keep=k).logits[:, :-1].float()
         loss = torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), ids[:, n_prompt:].reshape(-1))
         (loss / a.accum).backward()
-        run_loss += loss.item()
-        n_loss += 1
-        by_mode.setdefault(r["mode"], []).append(loss.item())
+        ld = loss.detach()
+        run_loss.update(ld)
+        by_mode.setdefault(r["mode"], deque(maxlen=40)).append(ld)
         if (i + 1) % a.accum == 0 or i + 1 == len(plan):
             for g in opt.param_groups:
                 g["lr"] = lr_at(step)
@@ -141,13 +147,14 @@ def main(argv=None) -> int:
             step += 1
             if step % 5 == 0:
                 vram_gb = round(torch.cuda.max_memory_allocated() / 2**30, 2)
-                msg = {"step": step, "of": steps_total, "loss": round(run_loss / n_loss, 4),
+                modes = list(by_mode)
+                means = torch.stack([torch.stack(list(by_mode[m])).double().mean() for m in modes]).tolist()
+                msg = {"step": step, "of": steps_total, "loss": round(run_loss.pop(), 4),
                        "min": round((time.time() - t0) / 60, 1), "gpu_gb": vram_gb,
-                       "by_mode": {k: round(sum(v[-40:]) / len(v[-40:]), 3) for k, v in by_mode.items()}}
+                       "by_mode": {m: round(v, 3) for m, v in zip(modes, means)}}
                 print(json.dumps(msg), flush=True)
                 log.write(json.dumps(msg) + "\n")
                 log.flush()
-                run_loss, n_loss = 0.0, 0
             if step % a.save_every == 0:
                 model.save_pretrained(a.out / "lora")
         if (time.time() - t0) / 60 > a.max_minutes:

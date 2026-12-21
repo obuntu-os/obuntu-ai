@@ -188,7 +188,10 @@ def main() -> int:
     lr = 1.5e-4
     max_steps = min(1200, max(1, len(samples) // accum))
     warmup = max(20, int(max_steps * 0.06))
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=0.01)
+    train_params = [p for p in model.parameters() if p.requires_grad]
+    # fused AdamW: one multi-tensor kernel, no per-step host sync (needs every param on CUDA)
+    opt = torch.optim.AdamW(train_params, lr=lr, weight_decay=0.01,
+                            fused=bool(train_params) and all(p.is_cuda for p in train_params))
     scaler = torch.amp.GradScaler("cuda", enabled=(not use_bf16))
 
     def lr_at(step: int) -> float:
@@ -204,7 +207,7 @@ def main() -> int:
     t0 = time.time()
     step = 0
     n_micro = 0
-    loss_acc = 0.0
+    loss_acc = torch.zeros((), dtype=torch.float64, device=device)   # GPU-side; read only at the log step
 
     for row in samples:
         if step >= max_steps or (time.time() - t0) > 600 * 60:
@@ -228,7 +231,8 @@ def main() -> int:
         full_in = proc(text=full_txt, images=[im], return_tensors="pt")
 
         prompt_len = prompt_in["input_ids"].shape[1]
-        batch = {k: v.to(device) for k, v in full_in.items()}
+        pin = (lambda t: t.pin_memory()) if device.type == "cuda" else (lambda t: t)   # pinned -> async copy
+        batch = {k: pin(v).to(device, non_blocking=True) for k, v in full_in.items()}
         ids = batch["input_ids"]
         # Vocab logits only for the answer tokens, not the ~1k image tokens + prompt.
         keep = ids.shape[1] - prompt_len + 1
@@ -241,7 +245,7 @@ def main() -> int:
             scaler.scale(loss).backward()
         else:
             loss.backward()
-        loss_acc += float(ce.detach())
+        loss_acc += ce.detach().double()
         n_micro += 1
 
         if n_micro % accum == 0:
@@ -259,12 +263,12 @@ def main() -> int:
             opt.zero_grad(set_to_none=True)
             step += 1
             if step % 25 == 0 or step == max_steps:
-                rec = {"step": step, "of": max_steps, "loss": round(loss_acc / (accum * 25), 4),
+                rec = {"step": step, "of": max_steps, "loss": round(float(loss_acc) / (accum * 25), 4),
                        "lr": round(cur_lr, 6), "min": round((time.time() - t0) / 60, 1)}
                 print(json.dumps(rec), flush=True)
                 with log_path.open("a") as lf:
                     lf.write(json.dumps(rec) + "\n")
-                loss_acc = 0.0
+                loss_acc.zero_()
             if step % 200 == 0:
                 model.save_pretrained(OUT_DIR / "lora")
 

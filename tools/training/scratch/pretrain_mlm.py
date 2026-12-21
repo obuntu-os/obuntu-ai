@@ -36,7 +36,9 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from model import MLM, EncConfig, n_params  # noqa: E402
+from gpu_meter import RunningMean, fused_adamw_kwargs  # noqa: E402
 
 PAD, UNK, CLS, SEP, MASK = 0, 1, 2, 3, 4
 N_SPECIAL = 5
@@ -187,7 +189,7 @@ def main(argv=None) -> int:
     decay = [p for n, p in model.named_parameters() if p.dim() >= 2]
     no_decay = [p for n, p in model.named_parameters() if p.dim() < 2]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.01}, {"params": no_decay, "weight_decay": 0.0}],
-                            lr=a.lr, betas=(0.9, 0.98), eps=1e-6, fused=device.type == "cuda")
+                            lr=a.lr, betas=(0.9, 0.98), eps=1e-6, **fused_adamw_kwargs(model.parameters()))
     step, tokens_seen, gpu_seconds = 0, 0, 0.0
     ck = a.out / "ckpt.pt"
     data = Batches(a.data, cfg.vocab, a.seed)
@@ -220,7 +222,8 @@ def main(argv=None) -> int:
 
     logf = (a.out / "log.jsonl").open("a")
     t_start = t_ck = time.time()
-    t_win, tok_win, loss_win, n_win = time.time(), 0, 0.0, 0
+    t_win, tok_win = time.time(), 0
+    loss_win = RunningMean()   # GPU-side sum; read back only at the 500-step log
     model.train()
     while step < a.steps:
         for g in opt.param_groups:
@@ -229,6 +232,7 @@ def main(argv=None) -> int:
         try:
             for _ in range(a.accum):
                 x, att, y = data.next(a.bs, a.domain_frac, a.british_frac, a.mask_rate)
+                n_tok += int(att.sum())      # count on the CPU tensor: no device sync
                 if device.type == "cuda":     # pinned host memory -> async copy; no tokenising happens here
                     x, att, y = x.pin_memory(), att.pin_memory(), y.pin_memory()
                 x, att, y = x.to(device, non_blocking=True), att.to(device, non_blocking=True), y.to(device, non_blocking=True)
@@ -239,7 +243,6 @@ def main(argv=None) -> int:
                     scaler.scale(scaled).backward()
                 else:
                     scaled.backward()
-                n_tok += int(att.sum())
             if scaler.is_enabled():
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -258,18 +261,18 @@ def main(argv=None) -> int:
         step += 1
         tokens_seen += n_tok
         tok_win += n_tok
-        loss_win += float(loss.detach()) if step % 50 == 0 else 0.0
-        n_win += step % 50 == 0
+        if step % 50 == 0:
+            loss_win.update(loss.detach())
         if step % 500 == 0 or step == a.steps:
             dt = time.time() - t_win
             gpu_seconds += dt
-            rec = {"step": step, "loss": round(loss_win / max(1, n_win), 4), "lr": round(opt.param_groups[0]["lr"], 6),
+            rec = {"step": step, "loss": round(loss_win.pop(), 4), "lr": round(opt.param_groups[0]["lr"], 6),
                    "tok_per_s": int(tok_win / dt), "tokens": tokens_seen, "gpu_h": round(gpu_seconds / 3600, 3),
                    "peak_mb": int(torch.cuda.max_memory_allocated() / 2**20) if device.type == "cuda" else 0}
             print(json.dumps(rec), flush=True)
             logf.write(json.dumps(rec) + "\n")
             logf.flush()
-            t_win, tok_win, loss_win, n_win = time.time(), 0, 0.0, 0
+            t_win, tok_win = time.time(), 0
         if a.budget_hours and step == 50:
             t_bench = time.time()
         if a.budget_hours and step == 350:

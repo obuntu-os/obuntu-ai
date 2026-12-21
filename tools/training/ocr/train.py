@@ -18,8 +18,10 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # tools/training: gpu_meter
 from crops import CHARSET, H  # noqa: E402
 from evalrec import edit  # noqa: E402
+from gpu_meter import fused_adamw_kwargs  # noqa: E402
 
 C2I = {c: i + 1 for i, c in enumerate(CHARSET)}
 MEAN, STD = 0.5, 0.5
@@ -101,10 +103,11 @@ class _IT(_torch.utils.data.IterableDataset):
         return iter(Mixed(s.real, Synth(s.vocab, s.labels, seed), s.p, seed))
 
 
-def loader(real, vocab, labels, p_real, bs, workers, seed_base):
+def loader(real, vocab, labels, p_real, bs, workers, seed_base, pin_memory=False):
     import torch
     ds = _IT(real, vocab, labels, p_real, seed_base)
-    return torch.utils.data.DataLoader(ds, batch_size=bs, num_workers=workers, collate_fn=collate, prefetch_factor=4, persistent_workers=True)
+    return torch.utils.data.DataLoader(ds, batch_size=bs, num_workers=workers, collate_fn=collate, prefetch_factor=4, persistent_workers=True,
+                                       pin_memory=pin_memory)  # pinned batches make the non_blocking copy truly async
 
 
 def decode(logits, bs):
@@ -162,9 +165,9 @@ def cmd_train(a):
         model.load_state_dict(ck["model"])
         print(json.dumps({"init_from": a.init, "prev_step": ck.get("step"), "prev_eval": ck.get("eval")}), flush=True)
     print("params", sum(p.numel() for p in model.parameters()), flush=True)
-    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-2)
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-2, **fused_adamw_kwargs(model.parameters()))
     ctc = torch.nn.CTCLoss(blank=0, zero_infinity=True)
-    dl = loader(real, vocab, labels, a.p_real, a.bs, a.workers, 1000)
+    dl = loader(real, vocab, labels, a.p_real, a.bs, a.workers, 1000, pin_memory=str(dev).startswith("cuda"))
     t0 = time.time()
     total = a.minutes * 60
     best, step = 9, 0
