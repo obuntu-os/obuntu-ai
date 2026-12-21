@@ -9,7 +9,7 @@ standard ONNX + dynamic int8 ONNX (~35-45 MB, 20-40x realtime on pure CPU).
 Architecture (`ObuntuFastConformerCTC`, ~29M params):
   - 80-bin Log-Mel Spectrogram frontend (16 kHz, 400-sample FFT, 160-sample hop)
   - 4x Strided 2D Conv Subsampling (40 ms / 25 frames/sec -> >7x CTC frame margin over BPE!)
-  - Sinusoidal positional encoding + 12-layer Conformer (d=320, 4 heads, depthwise Conv k=9)
+  - Sinusoidal positional encoding + 12-layer pre-LN Conformer (d=320, 4 heads, depthwise Conv k=9)
   - 1,024-token BPE CTC head (index 0 = <blank>) + SpecAugment
 
 Permissive training datasets (strictly excluding test.clean, test.other, Earnings-22, Big Bench Audio):
@@ -135,7 +135,6 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
             self.ff2 = nn.Sequential(
                 nn.LayerNorm(dim), nn.Linear(dim, dim * 4), nn.SiLU(), nn.Dropout(dropout), nn.Linear(dim * 4, dim), nn.Dropout(dropout),
             )
-            self.out_norm = nn.LayerNorm(dim)
 
         def forward(self, x: torch.Tensor, pad_mask: torch.Tensor | None = None) -> torch.Tensor:
             x = x + 0.5 * self.ff1(x)
@@ -143,8 +142,10 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
             a, _ = self.attn(xn, xn, xn, key_padding_mask=pad_mask, need_weights=False)
             x = x + a
             x = self.conv(x)
-            x = x + 0.5 * self.ff2(x)
-            return self.out_norm(x)
+            # Pure pre-LN: no LayerNorm after the residual add. A post-block LayerNorm on every
+            # one of 12 blocks kept CTC stuck emitting blanks (100% WER for 24 epochs); with
+            # pre-LN + one final norm the same model overfits 32 clips to 0.4% WER in 200 steps.
+            return x + 0.5 * self.ff2(x)
 
     class ObuntuFastConformerCTC(nn.Module):
         def __init__(self):
@@ -159,6 +160,8 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
             f_out = math.ceil(math.ceil(n_mels / 2) / 2)
             self.proj = nn.Linear(128 * f_out, d_model)
             self.blocks = nn.ModuleList([ConformerBlock(d_model, n_heads) for _ in range(n_layers)])
+            self.final_norm = nn.LayerNorm(d_model)
+            self.xscale = math.sqrt(d_model)
             self.head = nn.Linear(d_model, vocab_size)
 
             # Fixed sinusoidal positional table up to 4096 subsampled frames (~163s audio)
@@ -174,13 +177,15 @@ def build_model(n_mels: int = 80, d_model: int = 320, n_layers: int = 12, n_head
             x = self.sub(x)       # (B, C, T/4, F/4)
             b, c, t_sub, f_sub = x.shape
             x = x.permute(0, 2, 1, 3).reshape(b, t_sub, c * f_sub)
-            x = self.proj(x) + self.pe[:, :t_sub, :]
+            # Scale features by sqrt(d) before adding the +-1 sinusoidal table (standard Conformer
+            # xscale) so position does not swamp content at init; converges faster in overfit tests.
+            x = self.proj(x) * self.xscale + self.pe[:, :t_sub, :]
             out_lens = ((lengths + 1) // 2 + 1) // 2
             out_lens = out_lens.clamp(min=1, max=t_sub)
             pad_mask = torch.arange(t_sub, device=x.device).unsqueeze(0) >= out_lens.unsqueeze(1)
             for blk in self.blocks:
                 x = blk(x, pad_mask=pad_mask)
-            logits = self.head(x)
+            logits = self.head(self.final_norm(x))
             return logits, out_lens
 
     return ObuntuFastConformerCTC()
@@ -198,7 +203,7 @@ def edit_dist(a: list[str], b: list[str]) -> int:
 
 def main() -> int:
     subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "tokenizers>=0.20", "soundfile", "librosa", "onnx", "onnxscript", "onnxruntime"],
+        [sys.executable, "-m", "pip", "install", "-q", "datasets>=2.18,<4.0", "tokenizers>=0.20,<1.0", "soundfile", "librosa", "onnx", "onnxscript", "onnxruntime"],
         check=True,
     )
     import torch
@@ -212,7 +217,9 @@ def main() -> int:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
-    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    # T4/P100 report bf16 "supported" but only emulate it (slow, and it did not train here).
+    # Use native fp16 + GradScaler unless the GPU has real bf16 tensor cores (sm_80+).
+    use_bf16 = torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     gpu_name = torch.cuda.get_device_name(0) if n_gpus > 0 else "cpu"
     print(f"Device: {gpu_name} (n_gpus={n_gpus}) | AMP={amp_dtype}", flush=True)
@@ -301,6 +308,15 @@ def main() -> int:
     warmup = max(300, int(total_steps * 0.08))
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
+    def bucketed_batches(items: list[tuple[np.ndarray, list[int]]]) -> list[list[tuple[np.ndarray, list[int]]]]:
+        """Group clips of similar length so batches are not mostly padding, then shuffle batch order."""
+        order = sorted(range(len(items)), key=lambda k: items[k][0].shape[0] + rng.random() * 50)
+        batches = [[items[k] for k in order[j : j + batch_size]] for j in range(0, len(order) - batch_size + 1, batch_size)]
+        rng.shuffle(batches)
+        return batches
+
+    fail_fast_epoch = int(os.environ.get("OBUNTU_STT_SCRATCH_FAIL_FAST_EPOCH", "4"))
+
     def collate_train(batch: list[tuple[np.ndarray, list[int]]]):
         max_t = int(math.ceil(max(m.shape[0] for m, _ in batch) / 4.0) * 4)
         mels = np.zeros((len(batch), max_t, 80), dtype=np.float32)
@@ -360,10 +376,9 @@ def main() -> int:
     other_wer = gb_wer = 1.0
     for ep in range(1, epochs + 1):
         model.train()
-        rng.shuffle(train_encoded)
         ep_loss = 0.0
         nb = 0
-        for i in range(0, len(train_encoded) - batch_size + 1, batch_size):
+        for batch in bucketed_batches(train_encoded):
             step += 1
             if step < warmup:
                 cur_lr = lr * step / warmup
@@ -373,7 +388,7 @@ def main() -> int:
             for pg in opt.param_groups:
                 pg["lr"] = cur_lr
 
-            mels, in_lens, targets, tgt_lens = collate_train(train_encoded[i : i + batch_size])
+            mels, in_lens, targets, tgt_lens = collate_train(batch)
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
                 logits, out_lens = model(mels, in_lens)
@@ -411,6 +426,16 @@ def main() -> int:
             best_clean = clean_wer
             best_state = {k: v.detach().cpu().clone() for k, v in raw_mod.state_dict().items()}
             torch.save(best_state, out_dir / "obuntu-stt-scratch.pt")
+        if ep >= fail_fast_epoch and best_clean >= 0.99:
+            # A model that still emits nothing useful after a few epochs will not recover; stop
+            # instead of spending the rest of the GPU session on it.
+            (out_dir / "metrics.json").write_text(json.dumps({
+                "name": "obuntu-stt-scratch", "ok": False, "stopped_epoch": ep,
+                "reason": "clean WER still >= 0.99 (CTC collapsed to blanks)",
+                "last_loss": round(ep_loss / max(1, nb), 4),
+            }, indent=2) + "\n")
+            print(f"FAIL-FAST: clean WER {clean_wer} after {ep} epochs; stopping.", flush=True)
+            return 2
 
     raw_mod = model.module if hasattr(model, "module") else model
     if best_state is not None:
@@ -440,6 +465,7 @@ def main() -> int:
     (out_dir / "vocab.json").write_text(json.dumps({"vocab": id_to_tok, "sample_rate": 16000, "n_fft": 400, "hop_length": 160, "n_mels": 80, "subsampling": 4}, indent=2) + "\n")
     meta = {
         "name": "obuntu-stt-scratch",
+        "ok": best_clean < 0.99,
         "from_scratch": True,
         "license": "MIT",
         "params": n_params,
