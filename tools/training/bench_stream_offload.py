@@ -34,16 +34,25 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 
 def gpu_snapshot() -> dict:
-    """nvidia-smi view of the whole card (other processes included)."""
+    """nvidia-smi view of the whole card (other processes included), with the power/PCIe state that sets speed."""
+    q = ("memory.used,memory.total,utilization.gpu,enforced.power.limit,power.draw,clocks.sm,pcie.link.gen.current,"
+         "pcie.link.width.current")
     try:
-        used, total, util = (int(x) for x in subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits",
-             "-i", "0"], capture_output=True, text=True, timeout=10).stdout.split(","))
+        f = [x.strip() for x in subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits",
+                                                "-i", "0"], capture_output=True, text=True, timeout=10).stdout.split(",")]
+        used, total, util = int(f[0]), int(f[1]), int(f[2])
         apps = subprocess.run(["nvidia-smi", "--query-compute-apps=used_memory", "--format=csv,noheader,nounits"],
                               capture_output=True, text=True, timeout=10).stdout.split()
+
+        def num(x):
+            try:
+                return float(x)
+            except ValueError:
+                return None
         return {"used_mib": used, "total_mib": total, "free_mib": total - used, "util_pct": util,
-                "other_compute_apps_mib": [int(a) for a in apps]}
-    except (OSError, ValueError, subprocess.SubprocessError):
+                "power_limit_w": num(f[3]), "power_draw_w": num(f[4]), "sm_mhz": num(f[5]),
+                "pcie_gen": num(f[6]), "pcie_width": num(f[7]), "other_compute_apps_mib": [int(a) for a in apps]}
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return {}
 
 
@@ -56,6 +65,8 @@ class ContentionSampler:
         self.me, self.every = os.getpid(), every_s
         self.seen: dict[int, str] = {}
         self.util: list[int] = []
+        self.power: list[float] = []
+        self.gen: list[float] = []
         self._stop = threading.Event()
         self._t = threading.Thread(target=self._run, daemon=True)
 
@@ -82,6 +93,8 @@ class ContentionSampler:
             snap = gpu_snapshot()
             if snap:
                 self.util.append(snap["util_pct"])
+                self.power.append(snap.get("power_draw_w") or 0.0)
+                self.gen.append(snap.get("pcie_gen") or 0.0)
 
     def start(self):
         self._t.start()
@@ -92,7 +105,10 @@ class ContentionSampler:
         self._t.join(timeout=15)
         names = sorted(set(self.seen.values()))
         return {"other_gpu_jobs_during_timing": names,      # llama-server here is an idle inference server
-                "contended": any(n != "llama-server" for n in names), "samples": len(self.util)}
+                "contended": any(n != "llama-server" for n in names), "samples": len(self.util),
+                "util_pct_mean": round(sum(self.util) / max(1, len(self.util)), 1),
+                "power_draw_w_mean": round(sum(self.power) / max(1, len(self.power)), 1),
+                "pcie_gen_seen": sorted(set(self.gen))}
 
 
 def batches(tok, data: pathlib.Path | None, seq: int, bs: int, n: int, vocab: int, seed: int):
