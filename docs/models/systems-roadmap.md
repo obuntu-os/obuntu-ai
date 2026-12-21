@@ -118,6 +118,7 @@ All gains below are [E] unless stated.
    - For Qwen3.5 (Gated-DeltaNet hybrid) Liger has no patch: [NV] that `apply_liger_kernel_to_qwen3_5` exists.
    - For Qwen3-0.6B (actor-lite) and Qwen2.5-VL / GUI-Owl it has patches [NV which models in the current release].
    - Use only on the laptop (sm_89), never on T4.
+   - **Measured on the laptop (RTX 2000 Ada, torch 2.14 cu130, liger-kernel 0.8.7, Qwen3-0.6B LoRA r16, bf16, 2 x 1024 tokens, 100 steps after 20 warmup, GPU shared):** the Liger patch exists for qwen2, qwen3, qwen3_vl and qwen3_5 (so the "no Qwen3.5 patch" note above is out of date; the qwen3_vl patch ignores `swiglu`). RMSNorm/RoPE/SwiGLU: +2% tok/s (within noise), no memory change. Fused-linear-CE: -12% peak memory but ~20% slower than the existing chunked CE. FlashAttention-2 from a prebuilt HF Hub kernel (`kernels-community/flash-attn2` v4, no source build): +15% tok/s, same memory. So FA2 is on by default (`--attn auto`) and Liger is opt-in (`--fused-kernels norm|all`). Helper: `tools/training/fused_kernels.py`; benchmark: `tools/training/bench/bench_fused_kernels.py`.
 4. **`torch.compile` (inductor).**
    - Fuses elementwise ops (norms, activations, residual adds, RoPE, the AdamW step with `fused` or compiled optimiser). Matmuls stay cuBLAS unless `max-autotune`.
    - Largest relative gain is on our tiny models (enc 25M, grounder 26M, STT 30M, OCR 1.4M), which are launch- and bandwidth-bound: 3.2 TFLOP/s measured vs a ~58 TFLOPS peak.
