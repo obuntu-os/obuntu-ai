@@ -39,6 +39,8 @@ _paths.add_obuntu_lib()
 from computer.providers.jsonplan import ELEMENTS_SYSTEM, PIXELS_SYSTEM  # noqa: E402
 import grounding_public as gp  # noqa: E402
 from decontam import Decontaminator  # noqa: E402
+# six whole applications never trained on: public validation of the actor on apps it has not seen
+from held_out_apps import HELD_OUT_APPS  # noqa: E402
 
 GROUNDCUA = pathlib.Path("/root/obuntu-models/data/public/GroundCUA")
 OSATLAS_REC = pathlib.Path("/root/obuntu-models/data/grounding/osatlas-linux/records.jsonl")
@@ -51,8 +53,6 @@ EVAL_SOURCES = [
 ]
 OWL_PROMPT = ("You are a GUI agent. Locate the screen element for this instruction and answer only with its "
               "click point as (x, y) in relative coordinates from 0 to 1000.\nInstruction: {instr}")
-# six whole applications never trained on: public validation of the actor on apps it has not seen
-HELD_OUT_APPS = ("Anki", "Blender", "GIMP", "Geany", "Signal", "VLC Media Player")
 ROLE = {"Button": "button", "Input Elements": "text field", "Menu": "menu item", "Navigation": "navigation",
         "Sidebar": "sidebar item", "Information Display": "label", "Visual Elements": "image", "Others": "element",
         "": "element"}
