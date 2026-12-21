@@ -22,16 +22,20 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
 import random
 import re
 import sys
+import threading
 import time
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
 import bench_industry as BI  # noqa: E402
+from gpu_meter import fused_adamw_kwargs, prefetch  # noqa: E402
 
 
 def compute_grounding_reward(
@@ -180,6 +184,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-new-tokens", type=int, default=20)
     a = ap.parse_args(argv)
 
+    # No per-step torch.cuda.empty_cache() any more: expandable segments keep the generate/train phase
+    # switches from fragmenting the caching allocator instead (must be set before the first CUDA call).
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     import torch.nn.functional as F
     from PIL import Image
@@ -203,10 +210,12 @@ def main(argv=None) -> int:
     )
     model = PeftModel.from_pretrained(base_model, a.adapter, is_trainable=True)
     model.config.use_cache = False
-    model.gradient_checkpointing_enable()
+    gc_kw = {"gradient_checkpointing_kwargs": {"use_reentrant": False}}   # non-reentrant: no warning, no recompute quirks
+    model.gradient_checkpointing_enable(**gc_kw)
     if hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0)
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0,
+                            **fused_adamw_kwargs([p for p in model.parameters() if p.requires_grad]))
 
     tok = getattr(proc, "tokenizer", proc)
     stop_ids = {int(t) for t in (tok.eos_token_id, tok.pad_token_id) if t is not None}
@@ -218,7 +227,10 @@ def main(argv=None) -> int:
     rew_hist: list[float] = []
     updated = 0
 
-    for step in range(1, a.steps + 1):
+    proc_lock = threading.Lock()    # the prefetch thread and the main thread (decode) share one tokenizer
+
+    def prep(step: int):
+        """Image decode + thumbnail + processor for one step, on CPU (pinned), run one step ahead."""
         row = train_rows[(step - 1) % len(train_rows)]
         im = Image.open(row["image"]).convert("RGB")
         im.thumbnail((1280, 1280))
@@ -229,8 +241,14 @@ def main(argv=None) -> int:
                 {"type": "text", "text": BI.PROMPT_TMPL.format(instr=row["instruction"])},
             ],
         }]
-        prompt_txt = proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-        inp = proc(text=[prompt_txt], images=[im], return_tensors="pt").to(model.device)
+        with proc_lock:
+            prompt_txt = proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            cpu = proc(text=[prompt_txt], images=[im], return_tensors="pt")
+        return step, row, {k: v.pin_memory() if torch.is_tensor(v) else v for k, v in cpu.items()}
+
+    # the next prompt is prepared in a background thread while this step's rollouts and update run
+    for step, row, cpu_inp in prefetch(prep, range(1, a.steps + 1)):
+        inp = {k: v.to(model.device, non_blocking=True) if torch.is_tensor(v) else v for k, v in cpu_inp.items()}
         prompt_len = inp["input_ids"].shape[1]
 
         # 1. Sample G rollouts in micro-batches of 2 to keep peak VRAM < 6.5 GB on 8 GB GPUs
@@ -254,12 +272,19 @@ def main(argv=None) -> int:
                     seqs.append(g_out[gi : gi + 1])
                 rem -= mb
         model.config.use_cache = False
-        model.gradient_checkpointing_enable()
+        model.gradient_checkpointing_enable(**gc_kw)
+
+        # One device->host copy for the whole group (rows padded to a common length), instead of one
+        # .tolist() / decode copy per completion.
+        max_len = max(s.shape[1] for s in seqs)
+        cpu_seqs = torch.cat([F.pad(s, (0, max_len - s.shape[1])) for s in seqs]).cpu()
+        comp_ids = [cpu_seqs[gi, prompt_len:seqs[gi].shape[1]].tolist() for gi in range(len(seqs))]
 
         rewards: list[float] = []
         hits: list[int] = []
-        for seq in seqs:
-            rep = proc.decode(seq[0, prompt_len:], skip_special_tokens=True).strip()
+        for ids_c in comp_ids:
+            with proc_lock:
+                rep = proc.decode(ids_c, skip_special_tokens=True).strip()
             r_val, is_hit = compute_grounding_reward(rep, row["bbox"])
             rewards.append(r_val)
             hits.append(int(is_hit))
@@ -277,7 +302,7 @@ def main(argv=None) -> int:
         for gi, seq in enumerate(seqs):
             if abs(advs[gi]) < 1e-6:
                 continue
-            n_valid = completion_valid_length(seq[0, prompt_len:].tolist(), stop_ids)
+            n_valid = completion_valid_length(comp_ids[gi], stop_ids)
             if n_valid <= 0:
                 continue
             seq = seq[:, : prompt_len + n_valid]  # drop post-EOS padding from the forward too
@@ -308,7 +333,6 @@ def main(argv=None) -> int:
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         updated += 1
-        torch.cuda.empty_cache()
 
         if step % 20 == 0 or step == a.steps:
             rec_hit = sum(hit_hist[-20:]) / max(1, len(hit_hist[-20:]))

@@ -31,7 +31,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "datasets"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import decontam  # noqa: E402
+from gpu_meter import fused_adamw_kwargs  # noqa: E402
 from screen_boxes import CLASSES  # noqa: E402
 
 STRIDE = 4
@@ -230,7 +232,8 @@ def loss_fn(out, hm, ind, wh, off, mask):
     n = m.sum().clamp(min=1)
     l_wh = (F.l1_loss(gather(pwh.float(), ind), wh, reduction="none") * m).sum() / n
     l_off = (F.l1_loss(gather(poff.float(), ind), off, reduction="none") * m).sum() / n
-    return l_hm + 0.5 * l_wh + l_off, (l_hm.item(), l_wh.item(), l_off.item())
+    # detached 0-d tensors: the caller reads them with .item() only at log steps (no per-step sync)
+    return l_hm + 0.5 * l_wh + l_off, (l_hm.detach(), l_wh.detach(), l_off.detach())
 
 
 def nms_boxes(boxes: torch.Tensor, scores: torch.Tensor, iou_max: float = 0.6) -> torch.Tensor:
@@ -341,7 +344,8 @@ def train(a):
     dl = torch.utils.data.DataLoader(ScreenData(tr, size=a.size), batch_size=a.batch, shuffle=True,
                                      num_workers=a.workers, drop_last=True, persistent_workers=a.workers > 0,
                                      pin_memory=True)
-    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05)
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05,
+                            **fused_adamw_kwargs(model.parameters()))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=0.05)
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -361,8 +365,8 @@ def train(a):
             sched.step()
             step += 1
             if step % 100 == 0:
-                print(json.dumps({"step": step, "loss": round(loss.item(), 4), "hm": round(parts[0], 4),
-                                  "wh": round(parts[1], 4), "off": round(parts[2], 4),
+                print(json.dumps({"step": step, "loss": round(loss.item(), 4), "hm": round(parts[0].item(), 4),
+                                  "wh": round(parts[1].item(), 4), "off": round(parts[2].item(), 4),
                                   "min": round((time.time() - t0) / 60, 1),
                                   "gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2)}), flush=True)
             if step % a.eval_every == 0 or step >= a.steps:

@@ -41,6 +41,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRATCH_DIR = HERE.parent / "scratch"
 sys.path.insert(0, str(SCRATCH_DIR))
 sys.path.insert(0, str(HERE.parents[1] / "datasets"))
+sys.path.insert(0, str(HERE.parent))   # tools/training: gpu_meter
+from gpu_meter import fused_adamw_kwargs  # noqa: E402
 
 if HAVE_TORCH:
     from model import EncConfig, Encoder, mean_pool  # noqa: E402
@@ -296,7 +298,7 @@ def main(argv=None) -> int:
     opt = torch.optim.AdamW([
         {"params": list(model.enc.parameters()), "lr": a.lr},
         {"params": list(model.score.parameters()), "lr": a.lr * a.head_mult},
-    ], weight_decay=0.01)
+    ], weight_decay=0.01, **fused_adamw_kwargs(model.parameters()))
     total_steps = max(1, (a.epochs * len(train_screens)) // a.accum)
     warmup = max(20, int(total_steps * 0.08))
 
@@ -318,7 +320,7 @@ def main(argv=None) -> int:
     for ep in range(1, a.epochs + 1):
         model.train()
         rng.shuffle(train_screens)
-        tot_loss = 0.0
+        tot_loss = torch.zeros((), dtype=torch.float64, device=device)   # GPU-side; read once per epoch
         opt.zero_grad(set_to_none=True)
         for i, sc in enumerate(train_screens, 1):
             elems = sc["elems"]
@@ -331,13 +333,15 @@ def main(argv=None) -> int:
                 rng.shuffle(elems)
                 gold_idx = elems.index(gold_item)
             ids, mask = encode_screen(tok, sc["ctx"], elems, a.max_len)
-            ids, mask = ids.to(device), mask.to(device)
+            if device.type == "cuda":    # pinned host tensors -> truly async copies
+                ids, mask = ids.pin_memory(), mask.pin_memory()
+            ids, mask = ids.to(device, non_blocking=True), mask.to(device, non_blocking=True)
             target = torch.tensor([gold_idx], dtype=torch.long, device=device)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
                 scores = model(ids, mask).unsqueeze(0)
                 loss = F.cross_entropy(scores.float(), target, label_smoothing=0.02) / a.accum
             loss.backward()
-            tot_loss += float(loss.detach()) * a.accum
+            tot_loss += loss.detach().double() * a.accum
             if i % a.accum == 0 or i == len(train_screens):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
@@ -345,7 +349,7 @@ def main(argv=None) -> int:
                 opt.zero_grad(set_to_none=True)
 
         val = evaluate_torch(model, val_screens, tok, a.max_len, device)
-        row = {"epoch": ep, "loss": round(tot_loss / len(train_screens), 4), **val}
+        row = {"epoch": ep, "loss": round(float(tot_loss) / len(train_screens), 4), **val}
         log.append(row)
         print(json.dumps(row), flush=True)
         if val["accuracy"] >= best_acc:
