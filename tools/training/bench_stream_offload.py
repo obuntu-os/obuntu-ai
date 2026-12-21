@@ -54,7 +54,6 @@ class ContentionSampler:
         import os
         import threading
         self.me, self.every = os.getpid(), every_s
-        self.base = set(self._pids())                 # processes already resident before we started (llama-server)
         self.seen: dict[int, str] = {}
         self.util: list[int] = []
         self._stop = threading.Event()
@@ -72,9 +71,11 @@ class ContentionSampler:
     def _run(self):
         while not self._stop.wait(self.every):
             for pid in self._pids():
-                if pid != self.me and pid not in self.base and pid not in self.seen:
+                if pid != self.me and pid not in self.seen:
                     try:
-                        name = pathlib.Path(open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")[1].decode()).name
+                        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+                        script = next((x for x in argv if x.endswith(b".py")), argv[0])
+                        name = pathlib.Path(script.decode()).name
                     except (OSError, IndexError):
                         name = "?"
                     self.seen[pid] = name
@@ -89,8 +90,9 @@ class ContentionSampler:
     def stop(self) -> dict:
         self._stop.set()
         self._t.join(timeout=15)
-        return {"other_gpu_jobs_during_timing": sorted(set(self.seen.values())),
-                "contended": bool(self.seen), "samples": len(self.util)}
+        names = sorted(set(self.seen.values()))
+        return {"other_gpu_jobs_during_timing": names,      # llama-server here is an idle inference server
+                "contended": any(n != "llama-server" for n in names), "samples": len(self.util)}
 
 
 def batches(tok, data: pathlib.Path | None, seq: int, bs: int, n: int, vocab: int, seed: int):
@@ -114,14 +116,16 @@ def batches(tok, data: pathlib.Path | None, seq: int, bs: int, n: int, vocab: in
     return list(t)
 
 
-def load(a, device):
+def load(a, device, mode: str | None = None, prefetch: int | None = None):
     import torch
     from transformers import AutoModelForCausalLM, BitsAndBytesConfig
 
     import stream_offload as SO
+    mode = mode or a.mode
+    prefetch = a.prefetch if prefetch is None else prefetch
     t0 = time.time()
     streamer = None
-    if a.mode == "resident":
+    if mode == "resident":
         q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
                                bnb_4bit_compute_dtype=torch.bfloat16)
         model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16, quantization_config=q,
@@ -130,18 +134,51 @@ def load(a, device):
         model = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16)        # CPU
         if a.cpu_embeddings:
             SO.cpu_input_embeddings(model, device)
-        streamer = SO.stream_layers(model, SO.find_decoder_layers(model), prefetch=a.prefetch, device=device,
+        streamer = SO.stream_layers(model, SO.find_decoder_layers(model), prefetch=prefetch, device=device,
                                     prepare=lambda layer: SO.quantize_nf4_(layer, device))
     model.config.use_cache = False
     return model, streamer, time.time() - t0
 
 
-def run(a) -> dict:
+def lora_and_opt(a, model):
+    """Checkpointing + LoRA (same seed) + optimizer: the identical training setup for every mode."""
     import torch
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoTokenizer
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
+    torch.manual_seed(a.seed)
+    model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.0, bias="none",
+                                             task_type="CAUSAL_LM", target_modules="all-linear"))
+    model.train()
+    params = [p for p in model.parameters() if p.requires_grad]
+    if a.optim == "paged_adamw8bit":
+        import bitsandbytes as bnb
+        opt = bnb.optim.PagedAdamW8bit(params, lr=a.lr, weight_decay=0.0)
+    else:
+        opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
+    return model, params, opt
+
+
+def train_step(a, causal, params, opt, x) -> tuple[float, float]:
+    """One optimizer step; returns (loss, seconds) with the GPU synchronised on both ends."""
+    import torch
 
     from train_s2 import lm_loss
+    att = torch.ones_like(x)
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    loss, _ = lm_loss(causal, x, x, att, a.loss_chunk)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(params, 1.0)
+    opt.step()
+    opt.zero_grad(set_to_none=True)
+    torch.cuda.synchronize()
+    return round(float(loss.detach()), 4), time.perf_counter() - t0
+
+
+def run(a) -> dict:
+    import torch
+    from transformers import AutoTokenizer
     device = torch.device("cuda:0")
     rec: dict = {"model": a.model, "mode": a.mode, "prefetch": a.prefetch if a.mode == "streamed" else None,
                  "seq": a.seq, "bs": a.bs, "rank": a.rank, "optim": a.optim, "cpu_embeddings": a.cpu_embeddings,
@@ -163,40 +200,19 @@ def run(a) -> dict:
         rec["peak_load_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 3)   # incl. transformers' warm-up block
         torch.cuda.reset_peak_memory_stats()                     # training peak: every step, warm-up included
         stage = "lora"
-        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        model.enable_input_require_grads()
-        torch.manual_seed(a.seed)
-        model = get_peft_model(model, LoraConfig(r=a.rank, lora_alpha=2 * a.rank, lora_dropout=0.0, bias="none",
-                                                 task_type="CAUSAL_LM", target_modules="all-linear"))
-        model.train()
+        model, params, opt = lora_and_opt(a, model)
         causal = model.base_model.model
-        params = [p for p in model.parameters() if p.requires_grad]
         rec["trainable_m"] = round(sum(p.numel() for p in params) / 1e6, 2)
-        if a.optim == "paged_adamw8bit":
-            import bitsandbytes as bnb
-            opt = bnb.optim.PagedAdamW8bit(params, lr=a.lr, weight_decay=0.0)
-        else:
-            opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
         stage = "train"
         losses, times, h2d = [], [], []
         sampler = None
         for s, x in enumerate(data):
-            x = x.to(device)
-            att = torch.ones_like(x)
             if s == a.warmup:
                 torch.cuda.synchronize()
                 sampler = ContentionSampler().start()
             b0 = streamer.stats["h2d_bytes"] if streamer else 0
-            torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            loss, _ = lm_loss(causal, x, x, att, a.loss_chunk)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, 1.0)
-            opt.step()
-            opt.zero_grad(set_to_none=True)
-            torch.cuda.synchronize()
-            dt = time.perf_counter() - t0
-            losses.append(round(float(loss.detach()), 4))
+            loss, dt = train_step(a, causal, params, opt, x.to(device))
+            losses.append(loss)
             if s >= a.warmup:
                 times.append(dt)
                 h2d.append((streamer.stats["h2d_bytes"] - b0) if streamer else 0)
@@ -220,6 +236,51 @@ def run(a) -> dict:
         gb_step = sum(h2d) / len(h2d) / 1e9
         rec.update({"stream": streamer.summary(), "h2d_gb_per_step": round(gb_step, 3),
                     "h2d_gbs_effective_needed": round(gb_step / mean, 2)})
+    return rec
+
+
+def ab(a) -> dict:
+    """Resident and streamed QLoRA in one process, steps interleaved round-robin (resident, streamed at each
+    --ab-prefetch). Every variant sees the same GPU contention, so the step-time ratio holds on a shared card.
+    The streamed variants share one model with max(--ab-prefetch)+1 slots; only the prefetch distance changes."""
+    import torch
+    from transformers import AutoTokenizer
+    device = torch.device("cuda:0")
+    pfs = [int(x) for x in a.ab_prefetch.split(",")]
+    rec: dict = {"ab": True, "model": a.model, "seq": a.seq, "bs": a.bs, "rank": a.rank, "optim": a.optim,
+                 "gpu_before": gpu_snapshot()}
+    if a.max_gpu_gb:
+        torch.cuda.set_per_process_memory_fraction(min(1.0, a.max_gpu_gb * 1e9 / torch.cuda.mem_get_info()[1]), 0)
+        rec["max_gpu_gb"] = a.max_gpu_gb
+    tok = AutoTokenizer.from_pretrained(a.model)
+    data = batches(tok, a.data, a.seq, a.bs, a.warmup + a.steps, len(tok), a.seed)
+    res, _, _ = load(a, device, "resident")
+    res, res_params, res_opt = lora_and_opt(a, res)
+    st, streamer, _ = load(a, device, "streamed", max(pfs))
+    st, st_params, st_opt = lora_and_opt(a, st)
+    variants = [("resident", None)] + [(f"streamed_pf{pf}", pf) for pf in pfs]
+    times: dict[str, list[float]] = {v: [] for v, _ in variants}
+    sampler = None
+    for s, x in enumerate(data):
+        if s == a.warmup:
+            sampler = ContentionSampler().start()
+        x = x.to(device)
+        for name, pf in variants:
+            if pf is None:
+                _, dt = train_step(a, res.base_model.model, res_params, res_opt, x)
+            else:
+                streamer.prefetch = pf
+                _, dt = train_step(a, st.base_model.model, st_params, st_opt, x)
+            if s >= a.warmup:
+                times[name].append(dt)
+    rec["contention"] = sampler.stop() if sampler else None
+    base = sorted(times["resident"])[len(times["resident"]) // 2]
+    for name, ts in times.items():
+        med = sorted(ts)[len(ts) // 2]
+        rec[name] = {"step_s_median": round(med, 3), "tok_s_median": round(a.bs * a.seq / med, 1),
+                     "vs_resident": round(med / base, 3)}
+    rec["stream"] = streamer.summary()
+    rec["peak_alloc_gb_both_models"] = round(torch.cuda.max_memory_allocated() / 1e9, 3)
     return rec
 
 
@@ -301,6 +362,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pcie", action="store_true", help="only measure pinned vs pageable H2D/D2H bandwidth")
     ap.add_argument("--check", action="store_true",
                     help="resident vs streamed loss + LoRA gradients on one batch, in one process (both must fit)")
+    ap.add_argument("--ab-prefetch", default="",
+                    help="e.g. 0,1,2: resident vs streamed at these prefetch distances, steps interleaved in one process")
     ap.add_argument("--deterministic", action="store_true", help="--check: torch deterministic algorithms")
     ap.add_argument("--attn", default="sdpa", help="--check: attn_implementation (sdpa, eager)")
     ap.add_argument("--json-out", type=pathlib.Path, default=None)
@@ -318,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
             rec[f"{mb}MB"] = SO.h2d_bandwidth(mb * 2**20, iters=10 if mb <= 256 else 4)
     elif a.check:
         rec = check(a)
+    elif a.ab_prefetch:
+        rec = ab(a)
     else:
         rec = run(a)
     line = json.dumps(rec)
