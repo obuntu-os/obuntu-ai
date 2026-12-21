@@ -45,6 +45,9 @@ import sys
 import time
 from typing import Any
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from gpu_meter import RunningMean, fused_adamw_kwargs  # noqa: E402
+
 
 def pick_device(want: str):
     import torch
@@ -104,17 +107,34 @@ def make_batches(rows: list[dict[str, list[int]]], max_tokens: int, max_bs: int,
 
 
 def collate(rows, ids, pad_id, device):
+    """Build one right-padded batch on the CPU and copy it to ``device`` (pinned + non_blocking on CUDA).
+
+    Returns ``(x, y, att, sel, n_real)``. ``n_real`` (real tokens) and ``sel`` (flat positions in x.view(-1)
+    whose next token is a loss target, in row-major order) are computed here from the known lengths and
+    labels, so the training loop needs no ``att.sum()`` / boolean-mask host syncs.
+    """
+    import numpy as np
     import torch
     L = max(len(rows[i]["input_ids"]) for i in ids)
-    x = torch.full((len(ids), L), pad_id, dtype=torch.long)
-    y = torch.full((len(ids), L), -100, dtype=torch.long)
-    att = torch.zeros((len(ids), L), dtype=torch.long)
+    x = np.full((len(ids), L), pad_id, dtype=np.int64)
+    y = np.full((len(ids), L), -100, dtype=np.int64)
+    att = np.zeros((len(ids), L), dtype=np.int64)
+    n_real = 0
     for r, i in enumerate(ids):          # right padding: pads come after every real token
         n = len(rows[i]["input_ids"])
-        x[r, :n] = torch.tensor(rows[i]["input_ids"])
-        y[r, :n] = torch.tensor(rows[i]["labels"])
+        x[r, :n] = rows[i]["input_ids"]
+        y[r, :n] = rows[i]["labels"]
         att[r, :n] = 1
-    return x.to(device), y.to(device), att.to(device)
+        n_real += n
+    sel = np.flatnonzero((y[:, 1:] != -100).reshape(-1) if L > 1 else np.zeros(0, bool))
+    # position k of the (B, L-1) grid is hidden-state row (k // (L-1)) * L + k % (L-1) of the (B, L) grid
+    sel = (sel // max(1, L - 1)) * L + sel % max(1, L - 1)
+    ts = [torch.from_numpy(v) for v in (x, y, att, sel.astype(np.int64))]
+    if device.type == "cuda":
+        ts = [t.pin_memory().to(device, non_blocking=True) for t in ts]
+    else:
+        ts = [t.to(device) for t in ts]
+    return (*ts, n_real)
 
 
 def gpu_util() -> int | None:
@@ -133,19 +153,27 @@ def _ce_chunk(head, hs, tgt):
     return F.cross_entropy(head(hs).float(), tgt, reduction="sum")
 
 
-def lm_loss(causal_lm, x, y, att, chunk: int = 0):
+def lm_loss(causal_lm, x, y, att, chunk: int = 0, sel=None):
     """Next-token CE on assistant positions only; lm_head runs only where the loss is taken.
+
+    sel: optional precomputed flat hidden-state positions of the loss targets (see ``collate``); with it
+    there is no boolean-mask indexing or ``int(mask.sum())`` and so no host-device sync.
 
     chunk > 0: lm_head + CE run over `chunk` positions at a time under activation checkpointing, so the
     fp32 logits (248k vocabulary: ~1 GB per 1k positions) never exist for the whole micro-batch at once.
     """
     import torch
     h = causal_lm.model(input_ids=x, attention_mask=att).last_hidden_state
-    tgt = y[:, 1:]
-    mask = tgt != -100
-    hs = h[:, :-1][mask]
-    t = tgt[mask]
-    n = int(mask.sum())
+    if sel is not None:
+        hs = h.reshape(-1, h.shape[-1]).index_select(0, sel)
+        t = y.reshape(-1).index_select(0, sel + 1)
+        n = sel.numel()
+    else:
+        tgt = y[:, 1:]
+        mask = tgt != -100
+        hs = h[:, :-1][mask]
+        t = tgt[mask]
+        n = int(mask.sum())
     if chunk <= 0 or n <= chunk or not torch.is_grad_enabled():
         if chunk > 0 and n > chunk:          # no_grad (dev loss): chunk without checkpointing
             tot = sum(_ce_chunk(causal_lm.lm_head, hs[i:i + chunk], t[i:i + chunk]) for i in range(0, n, chunk))
@@ -240,7 +268,8 @@ def main(argv: list[str] | None = None) -> int:
         import bitsandbytes as bnb
         opt = bnb.optim.PagedAdamW8bit(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
     else:
-        opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99))
+        opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.99),
+                                **fused_adamw_kwargs(params))
 
     epochs_int = max(1, math.ceil(a.epochs))
     plan = []
@@ -270,8 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         tot = cnt = 0.0
         with torch.no_grad():
             for ids in make_batches(dev, a.max_tokens, a.max_bs, None):
-                x, y, att = collate(dev, ids, pad_id, device)
-                loss, n = lm_loss(causal, x, y, att, a.loss_chunk)
+                x, y, att, sel, _ = collate(dev, ids, pad_id, device)
+                loss, n = lm_loss(causal, x, y, att, a.loss_chunk, sel)
                 tot += float(loss) * n
                 cnt += n
         model.train()
@@ -294,16 +323,15 @@ def main(argv: list[str] | None = None) -> int:
         best = (d0, 0)
     step = resume_step
     micro = resume_step * a.accum
-    run_loss = run_n = 0.0
+    run_loss = RunningMean()       # token-weighted loss on the GPU; read back only every 10 steps
     run_tok, run_t = 0, time.time()
     stopped = "done"
     for ids in plan[resume_step * a.accum:]:
-        x, y, att = collate(train, ids, pad_id, device)
-        loss, n = lm_loss(causal, x, y, att, a.loss_chunk)
-        run_tok += int(att.sum())
+        x, y, att, sel, n_real = collate(train, ids, pad_id, device)
+        loss, n = lm_loss(causal, x, y, att, a.loss_chunk, sel)
+        run_tok += n_real
         (loss / a.accum).backward()
-        run_loss += float(loss.detach()) * n
-        run_n += n
+        run_loss.update(loss.detach(), n)
         micro += 1
         if micro % a.accum:
             continue
@@ -313,14 +341,14 @@ def main(argv: list[str] | None = None) -> int:
         opt.zero_grad(set_to_none=True)
         step += 1
         if step % 10 == 0:
-            rec = {"step": step, "of": total_opt, "loss": round(run_loss / max(1.0, run_n), 4),
+            rec = {"step": step, "of": total_opt, "loss": round(run_loss.compute(), 4),
                    "lr": sched.get_last_lr()[0], "tok_s": int(run_tok / max(1e-6, time.time() - run_t)),
                    "gpu_util": gpu_util(), "gpu_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)
                    if device.type == "cuda" else None, "min": round((time.time() - t0) / 60, 1)}
             print(json.dumps(rec), flush=True)
             log_f.write(json.dumps(rec) + "\n")
             log_f.flush()
-            run_loss = run_n = 0.0
+            run_loss.reset()
             run_tok, run_t = 0, time.time()
         over = (time.time() - t0) / 60 > a.budget_min
         if step % a.eval_every == 0 or over:

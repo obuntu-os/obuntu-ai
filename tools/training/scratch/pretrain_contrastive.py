@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE.parents[1] / "datasets"))
 import decontam  # noqa: E402
 import train_s1 as T  # noqa: E402
 from model import EncConfig, Encoder, mean_pool  # noqa: E402
+from gpu_meter import RunningMean, fused_adamw_kwargs  # noqa: E402
 
 SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
@@ -191,7 +192,8 @@ def main(argv=None) -> int:
     enc.load_state_dict(st["encoder"])
     tok = hf_tokenizer(a.tokenizer)
 
-    opt = torch.optim.AdamW(enc.parameters(), lr=a.lr, weight_decay=0.01)
+    opt = torch.optim.AdamW(enc.parameters(), lr=a.lr, weight_decay=0.01,
+                            **fused_adamw_kwargs(enc.parameters()))
     warmup = max(50, a.steps // 10)
 
     def lr_fn(step: int) -> float:
@@ -213,7 +215,7 @@ def main(argv=None) -> int:
     enc.train()
     t0 = time.time()
     ci = ii = 0
-    loss_acc = 0.0
+    loss_acc = RunningMean()    # GPU-side sum of per-step losses; read back only at the log step
     for step in range(1, a.steps + 1):
         batch: list[tuple[str, str]] = []
         if n_corp > 0:
@@ -233,8 +235,9 @@ def main(argv=None) -> int:
         s2 = [p[1] for p in batch]
         e1 = tok(s1, padding=True, truncation=True, max_length=a.max_len, return_tensors="pt")
         e2 = tok(s2, padding=True, truncation=True, max_length=a.max_len, return_tensors="pt")
-        id1, m1 = e1["input_ids"].to(device), e1["attention_mask"].to(device)
-        id2, m2 = e2["input_ids"].to(device), e2["attention_mask"].to(device)
+        pin = (lambda t: t.pin_memory()) if device.type == "cuda" else (lambda t: t)   # pinned -> truly async copy
+        id1, m1 = (pin(e1[k]).to(device, non_blocking=True) for k in ("input_ids", "attention_mask"))
+        id2, m2 = (pin(e2[k]).to(device, non_blocking=True) for k in ("input_ids", "attention_mask"))
 
         opt.zero_grad(set_to_none=True)
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
@@ -253,16 +256,15 @@ def main(argv=None) -> int:
             torch.nn.utils.clip_grad_norm_(enc.parameters(), 1.0)
             opt.step()
         sched.step()
-        loss_acc += float(loss.detach())
+        loss_acc.update(loss.detach())
 
         if step % 250 == 0 or step == a.steps:
             print(json.dumps({
                 "step": step,
-                "loss": round(loss_acc / 250 if step % 250 == 0 else loss_acc / max(1, step % 250), 4),
+                "loss": round(loss_acc.pop(), 4),
                 "lr": round(sched.get_last_lr()[0], 7),
                 "elapsed_s": round(time.time() - t0, 1),
             }), flush=True)
-            loss_acc = 0.0
 
     a.out.parent.mkdir(parents=True, exist_ok=True)
     out_st = dict(st)

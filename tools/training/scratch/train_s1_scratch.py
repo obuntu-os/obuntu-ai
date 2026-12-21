@@ -31,6 +31,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import train_s1 as T  # noqa: E402  (load_examples, evaluate, batches, ROUTES/PERCEPTION/JOBS, pick_device)
+from gpu_meter import fused_adamw_kwargs  # noqa: E402
 from model import EncConfig, Encoder, mean_pool  # noqa: E402
 
 sys.path.insert(0, str(HERE.parents[1] / "datasets"))
@@ -194,7 +195,7 @@ def main(argv=None) -> int:
     ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()} if a.ema > 0 else None
     train = [r for r in ex["train"] for _ in range(1 if r["route"] == "act" else a.non_act_weight)]
     groups, max_lrs = param_groups_llrd(model, a.lr, a.head_mult, a.llrd)
-    opt = torch.optim.AdamW(groups, weight_decay=0.01)
+    opt = torch.optim.AdamW(groups, weight_decay=0.01, **fused_adamw_kwargs(groups))
     steps = a.epochs * ((len(train) + a.bs - 1) // a.bs)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=max_lrs, total_steps=steps, pct_start=0.1)
     t0 = time.time()
@@ -208,7 +209,7 @@ def main(argv=None) -> int:
 
     for ep in range(a.epochs):
         model.train()
-        tot = 0.0
+        tot = torch.zeros((), dtype=torch.float64, device=device)   # GPU-side epoch loss; read once per epoch
         for _, enc, y in T.batches(train, tok, lab, a.bs, True, rng):
             ids = enc["input_ids"].to(device)
             mask = enc["attention_mask"].to(device)
@@ -240,7 +241,7 @@ def main(argv=None) -> int:
                             ema_state[k].mul_(d).add_(v.detach(), alpha=1.0 - d)
                         else:
                             ema_state[k].copy_(v)
-            tot += float(loss.detach())
+            tot += loss.detach().double()
         dev = T.evaluate(model, ex["dev"], tok, lab, inv, acts, device)
         score = dev["route_acc"] + dev["intent_acc"]
         cand_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -253,7 +254,7 @@ def main(argv=None) -> int:
                 dev, score = dev_ema, score_ema
                 cand_state = {k: v.detach().cpu().clone() for k, v in ema_state.items()}
             model.load_state_dict(live_backup)
-        log.append({"epoch": ep + 1, "loss": round(tot, 2), **{k: dev[k] for k in ("route_acc", "intent_acc", "argv_exact")}})
+        log.append({"epoch": ep + 1, "loss": round(float(tot), 2), **{k: dev[k] for k in ("route_acc", "intent_acc", "argv_exact")}})
         print(json.dumps(log[-1]), flush=True)
         if score > best:
             best, best_state = score, cand_state
