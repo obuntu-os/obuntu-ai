@@ -458,6 +458,7 @@ Evidence for the regimes: 8-bit optimizers 2110.02861; GaLore 2403.03507 (7B pre
 - **Model growth / G_stack** (2405.15319): train a shallow model, then duplicate its layers depthwise and continue. They report reaching a 7B baseline's loss with 194B instead of 300B tokens (54.6% speedup).
   - **Use:** grow S2-scratch from 8 → 16 (or 15 → 30) layers, or `obuntu-enc` 6 → 12 layers, from the existing trained checkpoint, instead of training the bigger model from random init.
   - Cheap to implement: copy state_dict blocks. Evidence is from much bigger models, so gains at 25–135M are *uncertain*. Validate on MLM or val loss at equal tokens.
+  - **Measured (2026-12-21, `scratch/grow.py` + `scratch/growth_experiment.py`):** on a 5.5M → 8.4M Llama proxy at equal training FLOPs (8 tokens/param for the small model), stacking did not pay. The grown 1.54× model ended 0.011–0.016 nats behind the small model trained with the same compute, and level with or ahead of the big model from random init (2 seeds). Numbers, limits and the S2-scratch recipe are in [s2-scratch-shards.md](s2-scratch-shards.md#growing-the-model-mid-run). Not tested at a longer budget, where the order may change.
 - **Looped / recursive transformers:**
   - Relaxed Recursive Transformers (2410.20672): convert a pretrained model to shared layers plus per-loop LoRA, roughly matching the full model at a fraction of the unique params.
   - Recurrent depth (2502.05171): train a looped block and scale test-time compute.
