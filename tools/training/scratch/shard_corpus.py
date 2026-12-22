@@ -271,14 +271,20 @@ def encoded_docs(docs, args, pool) -> Iterator[tuple[int, np.ndarray]]:
             yield from split(rows, _encode_job(texts))
         return
     pending: deque = deque()
-    for rows, texts in _batches(docs, args.batch_docs):
-        pending.append((rows, pool.apply_async(_encode_job, (texts,))))
-        if len(pending) >= 2 * args.workers:
+    try:
+        for rows, texts in _batches(docs, args.batch_docs):
+            pending.append((rows, pool.apply_async(_encode_job, (texts,))))
+            if len(pending) >= 2 * args.workers:
+                r, fut = pending.popleft()
+                yield from split(r, fut.get())
+        while pending:
             r, fut = pending.popleft()
             yield from split(r, fut.get())
-    while pending:
-        r, fut = pending.popleft()
-        yield from split(r, fut.get())
+    finally:
+        # A token cap stops the reader with jobs still in flight. Pool.terminate() while workers are writing
+        # large results into the pipe deadlocked at exit (2026-12-22), so let them finish first.
+        for _, fut in pending:
+            fut.wait()
 
 
 # ----------------------------------------------------------------------------- manifest + shards
@@ -455,7 +461,8 @@ def cmd_shard(a) -> int:
             build_source(out, man, name, kind, loc, a, pool)
     finally:
         if pool is not None:
-            pool.terminate()
+            pool.close()
+            pool.join()
     save_manifest(out, man)
     print(json.dumps(man["totals"], indent=1), flush=True)
     return 0
