@@ -25,3 +25,9 @@ Offload long, **100% public + synthetic** training jobs (never personal data) to
    ```bash
    kaggle kernels output <username>/obuntu-enc-v2-pretrain -p ~/obuntu-models/kaggle/obuntu-enc-v2
    ```
+
+## Screen detector (`screen_det_train.py`)
+
+`pack_screen_dataset.py` shrinks the training screens, drops the held-out ones and their near-duplicates, and splits off a
+dev set. `screen_det_train.py` then trains two CPU-fast variants side by side on 2 x T4, distilled from the shipped model.
+Score the results locally with `tools/bench/screen_det_eval.py`.
