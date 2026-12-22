@@ -75,8 +75,11 @@ class InferdOpsTests(unittest.TestCase):
         for x, y in [(0, 0), (1000, 1000), (7, 93), (100, 101), (512, 384), (999, 1)]:
             out = self.run_ops("grammar", f"({x}, {y})").decode()
             self.assertTrue(out.endswith("done=1\n"), out)
-        free = [a for a in self.run_ops("grammar", "(512, 384)").decode().split("\n")[:-2] if len(a) > 1]
+        free = [a for a in self.run_ops("grammar", "(512, 384)").decode().split("\n")[:-3] if len(a) > 1]
         self.assertEqual(len(free), 6)  # six digits to choose; the other four characters are forced
+        # first two digits of each number count, the noisy last one does not
+        for text, conf in (("(512, 384)", 0.25), ("(5, 384)", 0.25), ("(5, 7)", 0.5)):
+            self.assertIn(f"confidence={conf}\n", self.run_ops("grammar", text).decode())
         for bad in ("(1001", "(01", "(12,3", "[1", "(1, 2]"):
             self.assertNotEqual(subprocess.run([self.exe, "grammar", bad], capture_output=True).returncode, 0, bad)
 

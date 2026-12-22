@@ -55,9 +55,9 @@ int main(int argc, char ** argv) {
         for (char c : std::string(argv[2])) {
             std::cout << g.allowed() << "\n";
             if (g.allowed().find(c) == std::string::npos) return 4;
-            g.push(c);
+            g.push(c, 0.5);
         }
-        std::cout << "done=" << g.allowed().empty() << "\n";
+        std::cout << "confidence=" << g.confidence() << "\ndone=" << g.allowed().empty() << "\n";
         return 0;
     }
     if (op == "parse") {
