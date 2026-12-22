@@ -1,0 +1,38 @@
+{
+ "schema": "obuntu-gym/1",
+ "id": "pixel-panel-porch-light",
+ "family": "pixel-panel",
+ "goal": [
+  "Turn on the porch light in the Home Panel",
+  "Switch the porch light on, it's on the home control page",
+  "Can you flip the Porch light switch to on?"
+ ],
+ "setup": [
+  "$GYMCTL mockweb-start",
+  "$GYMCTL mock-reset",
+  "$GYMCTL open-url http://127.0.0.1:8765/pixel/switches",
+  "$GYMCTL wait-window '(?i)zen|chrom|firefox|brave|librewolf|epiphany|browser' -t 60"
+ ],
+ "check": {
+  "type": "all_of",
+  "checks": [
+   {"type": "mock_state", "app": "pixel", "path": "switches", "where": {"name": "Porch light", "on": true, "ua~": "Mozilla"}},
+   {"type": "mock_state", "app": "pixel", "path": "switches", "where": {"on": true}, "max_count": 1, "guard": true,
+    "label": "no other device turned on"}
+  ]
+ },
+ "teardown": [
+  "$GYMCTL mock-reset"
+ ],
+ "tags": [
+  "web",
+  "pixel"
+ ],
+ "difficulty": 1,
+ "split": "train",
+ "max_steps": 10,
+ "requires": [
+  "command -v xdg-open"
+ ],
+ "notes": "Pure-pixel: the panel is one <canvas>, so no accessibility tree or DOM names the switches."
+}

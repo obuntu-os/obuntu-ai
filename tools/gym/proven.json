@@ -1,8 +1,8 @@
 {
  "schema": "obuntu-gym-proven/1",
- "updated": "2026-12-16T15:14:23",
- "proven": 337,
- "tested": 338,
+ "updated": "2026-12-22T14:47:22",
+ "proven": 343,
+ "tested": 344,
  "families": {
   "gen-app-open": {
    "proven": 5,
@@ -136,6 +136,14 @@
   "gen-night-light": {
    "proven": 2,
    "tested": 2
+  },
+  "gen-pixel-keypad": {
+   "proven": 3,
+   "tested": 3
+  },
+  "gen-pixel-switches": {
+   "proven": 3,
+   "tested": 3
   },
   "gen-real-gutenberg": {
    "proven": 5,
@@ -1482,6 +1490,48 @@
    "split": "heldout",
    "outcome": "proven",
    "run": "oracle-r5b"
+  },
+  "gen-pixel-keypad-0001": {
+   "sha": "b8a94aa334f2c79e",
+   "family": "gen-pixel-keypad",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "p90-oracle-pixel"
+  },
+  "gen-pixel-keypad-0002": {
+   "sha": "079196177b06bd24",
+   "family": "gen-pixel-keypad",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "p90-oracle-pixel"
+  },
+  "gen-pixel-keypad-0003": {
+   "sha": "e5d17352164e6a81",
+   "family": "gen-pixel-keypad",
+   "split": "heldout",
+   "outcome": "proven",
+   "run": "p90-oracle-pixel"
+  },
+  "gen-pixel-switches-0001": {
+   "sha": "38a57e84407b40e6",
+   "family": "gen-pixel-switches",
+   "split": "train",
+   "outcome": "proven",
+   "run": "p90-oracle-pixel"
+  },
+  "gen-pixel-switches-0002": {
+   "sha": "310e3dcfe601eaa6",
+   "family": "gen-pixel-switches",
+   "split": "train",
+   "outcome": "proven",
+   "run": "p90-oracle-pixel"
+  },
+  "gen-pixel-switches-0003": {
+   "sha": "3bded31e89d63f93",
+   "family": "gen-pixel-switches",
+   "split": "train",
+   "outcome": "proven",
+   "run": "p90-oracle-pixel"
   },
   "gen-real-gutenberg-0001": {
    "sha": "85c81f4e065d7885",
