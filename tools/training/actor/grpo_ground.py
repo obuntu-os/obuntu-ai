@@ -165,11 +165,38 @@ def load_jedi_os_layout_train(jedi_root: pathlib.Path, limit: int = 4000, seed: 
     return rows[:limit]
 
 
+def load_rows_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
+    """Rows from tools/datasets/groundcua_it.py: image, instruction, bbox (0..1 of the view), view (pixel crop or null)."""
+    if any((d / m).exists() for d in path.resolve().parents for m in (".EVAL_ONLY", "EVAL_ONLY")):
+        raise SystemExit(f"Refusing to train on an EVAL_ONLY file: {path}")
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            rows.append({"image": pathlib.Path(r["image"]), "instruction": r["instruction"],
+                         "bbox": tuple(r["bbox"]), "view": r.get("view")})
+    return rows
+
+
+def unanimous(hits: list[int]) -> bool:
+    """All rollouts hit (nothing to learn) or all missed (too hard, ambiguous or mislabelled)."""
+    return bool(hits) and len(set(hits)) == 1
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", default="mPLUG/GUI-Owl-1.5-4B-Instruct")
     ap.add_argument("--adapter", required=True, help="Starting SFT LoRA adapter directory")
-    ap.add_argument("--jedi-dir", type=pathlib.Path, required=True, help="Local Apache-2.0 Jedi directory")
+    ap.add_argument("--jedi-dir", type=pathlib.Path, help="Local Apache-2.0 Jedi directory")
+    ap.add_argument("--rows-jsonl", type=pathlib.Path,
+                    help="train.jsonl from tools/datasets/groundcua_it.py, used instead of --jedi-dir")
+    ap.add_argument("--skip-unanimous", action="store_true",
+                    help="no update from a prompt whose rollouts all hit or all miss (saves the update's time too)")
+    ap.add_argument("--accum", type=int, default=1, help="informative prompts per optimizer step")
+    ap.add_argument("--budget-min", type=float, default=0, help="stop and save after this many minutes (0 = no limit)")
+    ap.add_argument("--save-every", type=int, default=0, help="also save the adapter every N prompts")
+    ap.add_argument("--min-pixels", type=int, default=0,
+                    help="processor min_pixels (0 = its default); llama-server --image-min-tokens 1024 is 1048576")
     ap.add_argument("--out", type=pathlib.Path, required=True, help="Output GRPO LoRA adapter directory")
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--group-size", type=int, default=4)
@@ -188,6 +215,8 @@ def main(argv=None) -> int:
     ap.add_argument("--thumb", type=int, default=1280, help="long-edge cap applied to the screenshot before the processor")
     ap.add_argument("--rows", type=int, default=0, help="Jedi rows to load (0 = max(2 x steps, 2000))")
     a = ap.parse_args(argv)
+    if bool(a.jedi_dir) == bool(a.rows_jsonl):
+        ap.error("give exactly one of --jedi-dir and --rows-jsonl")
 
     # No per-step torch.cuda.empty_cache() any more: expandable segments keep the generate/train phase
     # switches from fragmenting the caching allocator instead (must be set before the first CUDA call).
@@ -198,12 +227,17 @@ def main(argv=None) -> int:
     from peft import PeftModel
     from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
 
-    train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=a.rows or max(a.steps * 2, 2000))
+    if a.rows_jsonl:
+        train_rows = load_rows_jsonl(a.rows_jsonl)
+        train_rows = train_rows[: a.rows] if a.rows else train_rows
+    else:
+        train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=a.rows or max(a.steps * 2, 2000))
     if not train_rows:
-        raise SystemExit(f"No Jedi OS layout rows loaded from {a.jedi_dir}")
-    print(f"[grpo] loaded {len(train_rows)} clean Jedi Ubuntu OS layout rows", flush=True)
+        raise SystemExit(f"No training rows loaded from {a.rows_jsonl or a.jedi_dir}")
+    print(f"[grpo] loaded {len(train_rows)} rows from {a.rows_jsonl or a.jedi_dir}", flush=True)
 
-    proc = AutoProcessor.from_pretrained(a.base, max_pixels=a.max_pixels)
+    px_kw = {"min_pixels": a.min_pixels} if a.min_pixels else {}
+    proc = AutoProcessor.from_pretrained(a.base, max_pixels=a.max_pixels, **px_kw)
     qcfg = None
     if a.qlora:
         qcfg = BitsAndBytesConfig(
@@ -230,7 +264,16 @@ def main(argv=None) -> int:
     t0 = time.monotonic()
     hit_hist: list[int] = []
     rew_hist: list[float] = []
-    updated = 0
+    mean_hist: list[float] = []
+    updated = pending = skipped = 0
+    step = 0
+
+    def optimizer_step() -> None:
+        nonlocal updated, pending
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        updated, pending = updated + 1, 0
 
     proc_lock = threading.Lock()    # the prefetch thread and the main thread (decode) share one tokenizer
 
@@ -238,6 +281,8 @@ def main(argv=None) -> int:
         """Image decode + thumbnail + processor for one step, on CPU (pinned), run one step ahead."""
         row = train_rows[(step - 1) % len(train_rows)]
         im = Image.open(row["image"]).convert("RGB")
+        if row.get("view"):
+            im = im.crop(tuple(row["view"]))
         im.thumbnail((a.thumb, a.thumb))
         msgs = [{
             "role": "user",
@@ -295,14 +340,28 @@ def main(argv=None) -> int:
             hits.append(int(is_hit))
         hit_hist.append(max(hits))
         rew_hist.append(sum(rewards) / len(rewards))
+        mean_hist.append(sum(hits) / len(hits))
+        if step % 20 == 0 or step == a.steps:
+            n = min(100, len(hit_hist))
+            print(
+                f"[grpo] step={step}/{a.steps} updates={updated} skipped={skipped} last{n}: "
+                f"hit={sum(mean_hist[-n:])/n*100:.1f}% pass@{a.group_size}={sum(hit_hist[-n:])/n*100:.1f}% "
+                f"mean_rew={sum(rew_hist[-n:])/n:.3f} ({(time.monotonic()-t0)/60:.1f}m)",
+                flush=True,
+            )
+        if a.save_every and step % a.save_every == 0:
+            model.save_pretrained(a.out)
+        if a.budget_min and (time.monotonic() - t0) / 60 >= a.budget_min:
+            print(f"[grpo] time budget reached at step {step}", flush=True)
+            break
 
         advs = group_advantages(rewards, scale=a.adv_scale)
-        if all(abs(x) < 1e-6 for x in advs):
+        if all(abs(x) < 1e-6 for x in advs) or (a.skip_unanimous and unanimous(hits)):
+            skipped += 1
             continue
 
         # 2. Policy gradient update over group completions with KL anchor to base (adapter disabled)
         model.train()
-        opt.zero_grad(set_to_none=True)
         total_loss = torch.tensor(0.0, device=model.device)
         for gi, seq in enumerate(seqs):
             if abs(advs[gi]) < 1e-6:
@@ -332,28 +391,24 @@ def main(argv=None) -> int:
                     logp_ref = F.log_softmax(logits_ref.float(), dim=-1).gather(-1, tgt.unsqueeze(-1)).squeeze(-1)[0]
                 kl = (torch.exp(logp_ref - logp_pi) - (logp_ref - logp_pi) - 1.0).mean()
                 pg_loss = pg_loss + a.kl_beta * kl
-            (pg_loss / a.group_size).backward()
+            (pg_loss / (a.group_size * a.accum)).backward()
             total_loss = total_loss + pg_loss.detach() / a.group_size
 
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
-        updated += 1
+        pending += 1
+        if pending >= a.accum:
+            optimizer_step()
 
-        if step % 20 == 0 or step == a.steps:
-            rec_hit = sum(hit_hist[-20:]) / max(1, len(hit_hist[-20:]))
-            rec_rew = sum(rew_hist[-20:]) / max(1, len(rew_hist[-20:]))
-            print(
-                f"[grpo] step={step}/{a.steps} updated={updated} pass@{a.group_size}={rec_hit*100:.1f}% "
-                f"mean_rew={rec_rew:.3f} ({(time.monotonic()-t0)/60:.1f}m)",
-                flush=True,
-            )
-
+    if pending:
+        optimizer_step()
     a.out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(a.out)
     proc.save_pretrained(a.out)
     meta = {
         "base": a.base,
-        "steps": a.steps,
+        "steps": step,
+        "skipped_steps": skipped,
+        "accum": a.accum,
+        "min_pixels": a.min_pixels,
         "updated_steps": updated,
         "group_size": a.group_size,
         "max_pixels": a.max_pixels,
@@ -362,6 +417,8 @@ def main(argv=None) -> int:
         "adv_scale": a.adv_scale,
         "loss_agg": a.loss_agg,
         "kl_beta": a.kl_beta,
+        "hit_first_100": round(sum(mean_hist[:100]) / max(1, len(mean_hist[:100])), 4),
+        "hit_last_100": round(sum(mean_hist[-100:]) / max(1, len(mean_hist[-100:])), 4),
         "mean_reward": round(sum(rew_hist) / max(1, len(rew_hist)), 4),
         "minutes": round((time.monotonic() - t0) / 60.0, 1),
     }

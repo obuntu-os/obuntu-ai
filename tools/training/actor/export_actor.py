@@ -33,16 +33,16 @@ def sha256(p: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def merge(base: str, adapter: str, out: pathlib.Path) -> None:
+def merge(base: str, adapter: str, out: pathlib.Path, text_only: bool = False) -> None:
     import torch
     from peft import PeftModel
-    from transformers import AutoModelForImageTextToText, AutoProcessor
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoProcessor, AutoTokenizer
 
     torch.set_num_threads(4)
-    model = AutoModelForImageTextToText.from_pretrained(base, dtype=torch.bfloat16)
+    model = (AutoModelForCausalLM if text_only else AutoModelForImageTextToText).from_pretrained(base, dtype=torch.bfloat16)
     model = PeftModel.from_pretrained(model, adapter).merge_and_unload()
     model.save_pretrained(out, safe_serialization=True)
-    proc = AutoProcessor.from_pretrained(base)
+    proc = (AutoTokenizer if text_only else AutoProcessor).from_pretrained(base)
     proc.save_pretrained(out)
     for extra in ("chat_template.jinja", "generation_config.json", "preprocessor_config.json", "video_preprocessor_config.json"):
         src = pathlib.Path(base) / extra
@@ -60,6 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quant", default="Q8_0")
     ap.add_argument("--mmproj-type", choices=["f16", "bf16", "q8_0"], default="f16",
                     help="vision projector GGUF precision (q8_0 cuts mmproj size ~45%%)")
+    ap.add_argument("--text-only", action="store_true",
+                    help="text actor (Actor-lite, a causal LM): no vision projector is exported")
     ap.add_argument("--prune-english", action="store_true",
                     help="losslessly prune non-Latin/multilingual tokens before GGUF conversion")
     ap.add_argument("--threads", type=int, default=4)
@@ -84,9 +86,9 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.time()
     env = dict(os.environ, PYTHONPATH=str(a.llama / "gguf-py"), CUDA_VISIBLE_DEVICES="")
-    need_merged = (not q.exists() and not f16.exists()) or not mmproj.exists()
+    need_merged = (not q.exists() and not f16.exists()) or not (a.text_only or mmproj.exists())
     if need_merged and not (merged / "config.json").exists():
-        merge(a.base, a.adapter, merged)
+        merge(a.base, a.adapter, merged, a.text_only)
 
     prune_rep = None
     if a.prune_english and need_merged and not (export_src / "config.json").exists():
@@ -119,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
             check=True,
         )
 
-    if not mmproj.exists():
+    if not a.text_only and not mmproj.exists():
         if a.prune_english:
             sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
             import prune_vocab_en
@@ -141,14 +143,15 @@ def main(argv: list[str] | None = None) -> int:
     rep = {
         "name": a.name,
         "quant": a.quant,
-        "mmproj_type": a.mmproj_type,
         "english_pruned": a.prune_english,
         "export_seconds": round(time.time() - t0, 1),
         "gguf": {"file": q.name, "bytes": q.stat().st_size, "mib": round(q.stat().st_size / 2**20, 1), "sha256": sha256(q)},
-        "mmproj": {"file": mmproj.name, "bytes": mmproj.stat().st_size, "mib": round(mmproj.stat().st_size / 2**20, 1), "sha256": sha256(mmproj)},
         "recommended_llama_server_flags": ["--flash-attn", "on", "--ctx-size", "4096"],
-        "recommended_image_long_edge_px": 1536,
     }
+    if not a.text_only:
+        rep["mmproj_type"] = a.mmproj_type
+        rep["mmproj"] = {"file": mmproj.name, "bytes": mmproj.stat().st_size, "mib": round(mmproj.stat().st_size / 2**20, 1), "sha256": sha256(mmproj)}
+        rep["recommended_image_long_edge_px"] = 1536
     if prune_rep is not None:
         rep["vocab_prune"] = prune_rep
     if imatrix_rep is not None:
