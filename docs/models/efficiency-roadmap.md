@@ -458,7 +458,8 @@ Evidence for the regimes: 8-bit optimizers 2110.02861; GaLore 2403.03507 (7B pre
   - **Measured (2026-12-22, `scratch/engram.py` + `scratch/engram_experiment.py`):** on the 5.5M Llama proxy of §3.5
     at equal training FLOPs, equal tokens and equal inference FLOPs per token, tables 2x the dense parameters lowered
     held-out loss by 0.130 nats (2 seeds: -0.137, -0.123; the dense seeds differ by 0.030). A 13-layer dense model of
-    about the same total size ended 0.096 *behind* the baseline. Cost: 12% fewer tokens/s. The gain was 0.097 on a
+    about the same total size ended 0.096 *behind* the baseline. Cost: 12% fewer tokens/s; cut to the dense arm's
+    GPU time it was still 0.115 ahead (one seed). The gain was 0.097 on a
     1.26M model trained to 35 tokens/param and 0.098 with a 16k vocabulary, so expect less than 0.13 at S2-scratch's
     24 tokens/param. Numbers, limits, the llama.cpp addition it needs and the Kaggle A/B recipe are in
     [engram-ngram-memory.md](engram-ngram-memory.md). Not yet tested at S2-scratch size or in llama.cpp.

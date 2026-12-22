@@ -87,7 +87,8 @@ h          = h + gate * value
 **Result: positive on this proxy.** With tables twice the size of the dense model, held-out loss ended 0.130
 nats/token lower than the dense baseline at the same training FLOPs, the same tokens and the same inference FLOPs
 per token (seeds: -0.137, -0.123; 12% lower perplexity). The two dense seeds differ by 0.030. The lookups are not
-free in time: the Engram arms ran 12% fewer tokens/s, so the same FLOPs took 13% longer on this GPU.
+free in time: the Engram arms ran 12% fewer tokens/s, so the same FLOPs took 13% longer on this GPU. Given only the
+tokens that fit the dense arm's GPU time (11% fewer FLOPs), the Engram arm still ended 0.115 lower (one seed).
 
 Setup: the proxy of the growth study ([s2-scratch-shards.md](s2-scratch-shards.md#growing-the-model-mid-run)),
 unchanged. Llama d=256, 6 layers, 4 heads / 2 KV heads, SwiGLU 704, tied 4,096-token BPE; sequence 256, 8,192
@@ -139,6 +140,10 @@ Held-out loss of the 2x arm minus the dense arm, by share of the FLOPs budget (t
 - **Cost outside FLOPs.** 109.3k against 123.6k tokens/s (-11.6%), 403 s against 356 s. The extra time per token
   was 1.0 to 1.2 microseconds on all three model shapes measured (hash, 32 row reads, sparse Adam). Peak GPU memory
   rose by 165, 227 and 353 MB for the 1x, 2x and 4x tables (table, two Adam moments, activations).
+- **At equal GPU time it still wins.** A 2x arm given 39.0M tokens (44.0M x 357.7 s / 403.4 s, the tokens that fit
+  the dense arm's training time at the throughputs above; 88.6% of the FLOPs, its own full schedule) ended at 3.4850
+  on seed 0, 0.115 below the dense arm. That run came two hours later on a busier machine and ran at 94.2k tokens/s
+  instead of 109.1k, so its own clock shows 414 s; the equal-time claim rests on the earlier back-to-back throughputs.
 
 Other shapes, one seed each:
 
@@ -181,9 +186,11 @@ Checks on the GPU that are not part of the comparison:
   change computes it first.
 - The real S2-scratch shape (768 wide, 16 layers, 16k tokens), batch 4 x 512: the plain model ran at 11.1k tokens/s
   with a 3.56 GB peak. The three Engram variants ran out of GPU memory behind it on the shared card (another process
-  held 3.3 GB), so there is no S2-shape throughput or memory figure for Engram from that run.
+  held 3.3 GB), so there is no S2-shape throughput or memory figure for Engram. A retry with one arm per process was
+  queued and then cancelled, because it would have waited hours behind another training run.
 
-GPU time used: 81 minutes (smoke 102 s, then one 4,778 s hold of the lock for every arm and probe above).
+GPU time used: 89 minutes (smoke 102 s, one 4,778 s hold of the lock for every arm and probe above, 448 s for the
+equal-time arm).
 
 What this does not show:
 
