@@ -154,6 +154,23 @@ class ShardRoundTrip(unittest.TestCase):
         self.assertEqual(json.loads((ext / "manifest.json").read_text())["shards"],
                          json.loads(want)["shards"])
 
+    def test_token_cap_with_workers_exits_and_matches_serial(self):
+        import threading
+        # results larger than a pipe buffer, many still in flight when the cap is reached
+        big = write_jsonl(self.tmp / "big.jsonl", [f"doc {i} " + "word " * 40000 for i in range(40)])
+        a, b = self.tmp / "cap0", self.tmp / "cap3"
+        shard(a, [f"web=jsonl:{big}"], shard_tokens=100000, workers=0, extra=["--max_tokens", "web=300000"])
+        done = []
+        t = threading.Thread(target=lambda: done.append(
+            shard(b, [f"web=jsonl:{big}"], shard_tokens=100000, workers=3,
+                              extra=["--max_tokens", "web=300000", "--batch_docs", "1"])),
+            daemon=True)
+        t.start()
+        t.join(60)
+        self.assertTrue(done, "sharding with a worker pool did not exit after reaching the token cap")
+        self.assertEqual(json.loads((a / "manifest.json").read_text())["shards"],
+                         json.loads((b / "manifest.json").read_text())["shards"])
+
     def test_resume_rejects_different_settings(self):
         out = self.tmp / "o"
         shard(out, [f"web=jsonl:{self.web}"], shard_tokens=500)
