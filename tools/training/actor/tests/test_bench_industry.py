@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import pathlib
 import sys
+import math
 import unittest
 
 from PIL import Image
@@ -71,6 +72,38 @@ class BenchIndustryTests(unittest.TestCase):
         self.assertEqual((r["accuracy"], r["unparsed"], r["stage3_triggered"]), (0.5, 1, 2))
         self.assertIn("ms", r["items"][0])
 
+
+
+class ConfidenceStagesTests(unittest.TestCase):
+    def test_digit_confidence_and_medoid(self):
+        toks = [{"token": "(", "logprob": 0.0}, {"token": "41", "logprob": math.log(0.9)},
+                {"token": ",", "logprob": math.log(0.1)}, {"token": "7", "logprob": math.log(0.5)}]
+        self.assertAlmostEqual(BI.digit_confidence(toks), 0.5)
+        self.assertEqual(BI.digit_confidence([]), 1.0)
+        self.assertEqual(BI.medoid([(0, 0), (10, 10), (11, 10), (12, 11)]), (11, 10))
+
+    def test_micro_and_vote_run_only_for_unsure_answers(self):
+        class Fake(BI.ServerBackend):
+            def __init__(self, conf):
+                super().__init__("http://unused")
+                self.conf, self.calls = conf, 0
+
+            def predict_scored(self, im, instruction, prompt_tmpl=BI.PROMPT_TMPL, crop=False, temperature=0.0, seed=0):
+                self.calls += 1
+                return "(500, 500)", self.conf
+
+        im = BI.Image.new("RGB", (2000, 1200))
+        buf = BI.io.BytesIO()
+        im.save(buf, format="PNG")
+        item = {"image_bytes": buf.getvalue(), "instruction": "OK", "bbox": [990, 590, 1010, 610], "group": "x"}
+        kw = dict(crop_zoom=1024, cascade_tight=512, micro=256, micro_conf=0.6, vote=3, vote_conf=0.6, log_every=10)
+        sure, unsure = Fake(0.95), Fake(0.3)
+        r1 = BI.run_suite("t", [item], sure, **kw)
+        r2 = BI.run_suite("t", [item], unsure, **kw)
+        self.assertEqual((r1["micro_triggered"], r1["vote_triggered"], sure.calls), (0, 0, 2))
+        self.assertEqual((r2["micro_triggered"], r2["vote_triggered"], unsure.calls), (1, 1, 6))
+        self.assertEqual((r1["items"][0]["hit"], r2["items"][0]["hit"]), (1, 1))
+        self.assertEqual(r2["items"][0]["conf1"], 0.3)
 
 if __name__ == "__main__":
     unittest.main()
