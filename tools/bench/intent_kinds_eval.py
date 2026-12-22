@@ -11,6 +11,10 @@ tools/datasets/gen_intent_kinds.py (phrasings the train split never uses). Evalu
     python3 tools/bench/intent_kinds_eval.py --data DIR --adapter actor --endpoint http://127.0.0.1:8097/v1
     # keep the raw replies (--raw-out) and score them again later without the model (--from-raw)
     python3 tools/bench/intent_kinds_eval.py --data DIR --adapter actor --from-raw actor-lite.raw.jsonl
+    # a different system prompt for the actor (tools/bench/prompt_opt.py writes them); --out also writes the
+    # per-request records ("items": i, key, hit) that compare_runs.py and promotion_gate.py pair on:
+    #   A.json (kind), A.set_capability.json, A.open_app_target.json
+    python3 tools/bench/intent_kinds_eval.py --data DIR --adapter actor --serve auto --prompt-file best.json --out B.json
     # the S1 router (ONNX; needs onnxruntime + tokenizers, i.e. the models venv)
     python3 tools/bench/intent_kinds_eval.py --data DIR --adapter s1 --s1-dir ~/.local/share/obuntu/models/s1
 
@@ -574,11 +578,18 @@ class ChatModel:
             raise SystemExit(f"refusing a non-local endpoint ({endpoint}): the models run on this machine")
         self.url = endpoint.rstrip("/") + "/chat/completions"
         self.max_tokens, self.schema_mode, self.post = max_tokens, schema_mode, post
+        self.base = endpoint.rstrip("/").removesuffix("/v1")
+        self.cache_prompt = True
         self.degraded: set[str] = set()
+        self.meta: list[dict[str, Any]] = []        # llama-server's "usage" and "timings" of every reply
+
+    def count_tokens(self, text: str) -> int:
+        """Tokens of a text under this server's model (llama-server /tokenize)."""
+        return len(self.post(self.base + "/tokenize", {"content": text, "add_special": False}).get("tokens", []))
 
     def ask(self, system: str, user: str, schema: dict[str, Any] | None) -> str:
         body: dict[str, Any] = {"model": "default", "temperature": 0.0, "max_tokens": self.max_tokens, "seed": 0,
-                                "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False},
+                                "cache_prompt": self.cache_prompt, "chat_template_kwargs": {"enable_thinking": False},
                                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         if schema and self.schema_mode != "none" and "response_format" not in self.degraded:
             body["response_format"] = {"type": "json_schema",
@@ -588,6 +599,7 @@ class ChatModel:
         for drop in ("chat_template_kwargs", "response_format", None):
             try:
                 data = self.post(self.url, body)
+                self.meta.append({"usage": data.get("usage") or {}, "timings": data.get("timings") or {}})
                 ch = data.get("choices") or [{}]
                 return str((ch[0].get("message") or {}).get("content") or "")
             except urllib.error.HTTPError as e:
@@ -597,6 +609,17 @@ class ChatModel:
                 body.pop(drop)
                 self.degraded.add(drop)
         return ""
+
+
+def timing_summary(meta: list[dict[str, Any]]) -> dict[str, Any]:
+    """What llama-server reported for a batch of requests: prompt tokens per request, how many came from the
+    cache, and the milliseconds it spent on the prompt and on the reply (per request, mean)."""
+    def mean(section: str, key: str) -> float | None:
+        v = [float(m[section][key]) for m in meta if key in m.get(section, {})]
+        return round(sum(v) / len(v), 2) if v else None
+    return {"requests": len(meta), "prompt_tokens": mean("usage", "prompt_tokens"),
+            "completion_tokens": mean("usage", "completion_tokens"), "cached_tokens": mean("timings", "cache_n"),
+            "prompt_ms": mean("timings", "prompt_ms"), "predicted_ms": mean("timings", "predicted_ms")}
 
 
 def _runtime_modules() -> tuple[Any, Any]:
@@ -628,9 +651,10 @@ def say_last_schema(schema: dict[str, Any]) -> dict[str, Any]:
 class ActorAdapter:
     name = "actor"
 
-    def __init__(self, chat: ChatModel):
+    def __init__(self, chat: ChatModel, system: str | None = None):
+        """system: a prompt that replaces the runtime's ELEMENTS_SYSTEM (--prompt-file, tools/bench/prompt_opt.py)."""
         jsonplan, _ = _runtime_modules()
-        self.chat, self.system, self.schema = chat, jsonplan.ELEMENTS_SYSTEM, jsonplan.action_schema("elements", [])
+        self.chat, self.system, self.schema = chat, system or jsonplan.ELEMENTS_SYSTEM, jsonplan.action_schema("elements", [])
         if chat.schema_mode == "say-last":
             self.schema = say_last_schema(self.schema)
 
@@ -698,6 +722,21 @@ class Replay:
         if self.name == "s1":
             return raw, s1_prediction(json.loads(raw), row["text"], self.actions, self.min_p)
         return raw, (actor_prediction if self.name == "actor" else s2_prediction)(raw)
+
+
+def load_prompt_file(path: pathlib.Path) -> str:
+    """A system prompt from a text file, or from the "system" key of a JSON file ({"system": "..."})."""
+    text = pathlib.Path(path).expanduser().read_text(encoding="utf-8")
+    if path.suffix == ".json":
+        text = json.loads(text)["system"]
+    if not text.strip():
+        raise SystemExit(f"{path}: empty prompt")
+    return text
+
+
+def prompt_sha(system: str) -> str:
+    import hashlib
+    return hashlib.sha1(system.encode("utf-8")).hexdigest()[:12]
 
 
 # ------------------------------------------------------------------------------------------------ server
@@ -773,8 +812,9 @@ def pick(rows: list[dict[str, Any]], limit: int, seed: int = 7) -> list[dict[str
     return out
 
 
-def evaluate(adapter: Any, rows: list[dict[str, Any]], *, workers: int = 1, progress: bool = True,
-             raw_out: pathlib.Path | None = None) -> dict[str, Any]:
+def score_rows(adapter: Any, rows: list[dict[str, Any]], *, workers: int = 1, progress: bool = True
+               ) -> tuple[list[tuple[str, dict[str, Any]]], list[dict[str, Any]], list[float]]:
+    """Ask the model for every row. Returns (raw reply + prediction, judgement, seconds) per row."""
     raws: list[Any] = [None] * len(rows)
     lat: list[float] = [0.0] * len(rows)
 
@@ -794,13 +834,56 @@ def evaluate(adapter: Any, rows: list[dict[str, Any]], *, workers: int = 1, prog
             one(i)
             if progress and (i + 1) % 100 == 0:
                 print(f"  {i + 1}/{len(rows)}  {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
+    return raws, [judge(r, p, adapter.name) for r, (_, p) in zip(rows, raws)], lat
+
+
+# Paired suites for compare_runs.py / promotion_gate.py: (suite, the rows it covers, the judgement flag that is a hit).
+# kind = the first action is of the right kind (every row); the other two are the guards of a prompt or model swap:
+# a set request must keep naming the right Agent API capability, an open_app request the right target.
+SUITES = (("kind", None, "kind"), ("set_capability", "set", "capability"), ("open_app_target", "open_app", "target"))
+
+
+def item_records(rows: list[dict[str, Any]], judged: list[dict[str, Any]], index: dict[str, int] | None = None
+                 ) -> dict[str, list[dict[str, Any]]]:
+    """Per-request hit records, one list per suite, in the "items" shape compare_runs.py reads:
+    {"i": position of the request in its split, "key": its id, "hit": 0 or 1}. index maps id -> position in the
+    full split (so a --limit sample still lines up with another run); default = position in rows."""
+    out: dict[str, list[dict[str, Any]]] = {name: [] for name, _, _ in SUITES}
+    for n, (r, j) in enumerate(zip(rows, judged)):
+        key = str(r.get("id", n))
+        i = index.get(key, n) if index else n
+        for name, cat, flag in SUITES:
+            if cat is None or r["category"] == cat:
+                out[name].append({"i": i, "key": key, "hit": int(bool(j.get(flag)))})
+    return out
+
+
+def write_suite_files(rep: dict[str, Any], out: pathlib.Path) -> list[pathlib.Path]:
+    """Next to REPORT.json: REPORT.set_capability.json and REPORT.open_app_target.json (each {"items": [...]}),
+    so `promotion_gate.py --target kind A.json B.json --guard set_capability A.set_capability.json ...` works.
+    The report itself carries the "kind" suite as its "items"."""
+    paths = []
+    for name, items in rep.get("suite_items", {}).items():
+        if name == "kind":
+            continue
+        p = out.with_name(f"{out.stem}.{name}.json")
+        p.write_text(json.dumps({"suite": name, "items": items}))
+        paths.append(p)
+    return paths
+
+
+def evaluate(adapter: Any, rows: list[dict[str, Any]], *, workers: int = 1, progress: bool = True,
+             raw_out: pathlib.Path | None = None, index: dict[str, int] | None = None) -> dict[str, Any]:
+    t0 = time.time()
+    raws, judged, lat = score_rows(adapter, rows, workers=workers, progress=progress)
     if raw_out:                                            # model replies to held-out requests: evaluation data
         raw_out.parent.mkdir(parents=True, exist_ok=True)
         G.write_jsonl(raw_out, ({"id": r.get("id"), "raw": raw, "EVAL_ONLY": True} for r, (raw, _) in zip(rows, raws)))
-    judged = [judge(r, p, adapter.name) for r, (_, p) in zip(rows, raws)]
     rep = summarize(rows, judged)
     rep["seconds"] = round(time.time() - t0, 1)
     rep["latency_s_p50"] = round(statistics.median(lat), 3) if lat else None
+    rep["suite_items"] = item_records(rows, judged, index)
+    rep["items"] = rep["suite_items"]["kind"]              # what compare_runs.py / promotion_gate.py read
     wrong = [{"text": r["text"], "category": r["category"], "gold": r["first"], "reply": raw[:300], "misuse": j["misuse"]}
              for r, (raw, _), j in zip(rows, raws, judged) if not j["kind"]]
     random.Random(7).shuffle(wrong)
@@ -825,6 +908,9 @@ def main(argv: list[str] | None = None) -> int:
                          "say-last (actor) = the runtime schema with the keys in the order the actors were trained on")
     ap.add_argument("--s1-dir", type=pathlib.Path, default=pathlib.Path("~/.local/share/obuntu/models/s1"))
     ap.add_argument("--min-p", type=float, default=0.5, help="S1: below this intent confidence it abstains")
+    ap.add_argument("--prompt-file", type=pathlib.Path, default=None,
+                    help="actor: use this system prompt (a text file, or a JSON file with a \"system\" key, as "
+                         "tools/bench/prompt_opt.py writes) instead of the runtime's ELEMENTS_SYSTEM")
     ap.add_argument("--limit", type=int, default=0, help="score a seeded sample of this many rows")
     ap.add_argument("--label", default="", help="model name for the report")
     ap.add_argument("--out", type=pathlib.Path, default=None)
@@ -832,7 +918,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--from-raw", type=pathlib.Path, default=None,
                     help="score replies saved with --raw-out instead of asking a model")
     a = ap.parse_args(argv)
-    rows = pick(G.read_jsonl(a.data / G.HELDOUT_FILE), a.limit)
+    all_rows = G.read_jsonl(a.data / G.HELDOUT_FILE)
+    index = {r["id"]: n for n, r in enumerate(all_rows)}
+    rows = pick(all_rows, a.limit)
+    system = load_prompt_file(a.prompt_file) if a.prompt_file else None
+    if system and a.adapter != "actor":
+        ap.error("--prompt-file is for --adapter actor")
     unit = ""
     try:
         if a.from_raw:
@@ -865,9 +956,16 @@ def main(argv: list[str] | None = None) -> int:
             if not endpoint:
                 ap.error("--endpoint or --serve is required for this adapter")
             chat = ChatModel(endpoint, max_tokens=384 if a.adapter == "actor" else 640, schema_mode=a.schema)
-            adapter = ActorAdapter(chat) if a.adapter == "actor" else S2Adapter(chat)
+            adapter = ActorAdapter(chat, system) if a.adapter == "actor" else S2Adapter(chat)
             workers = a.parallel
-        rep = evaluate(adapter, rows, workers=workers, raw_out=a.raw_out)
+        rep = evaluate(adapter, rows, workers=workers, raw_out=a.raw_out, index=index)
+        chat = getattr(adapter, "chat", None)
+        if chat is not None:
+            rep["server"] = timing_summary(chat.meta)
+            if a.adapter == "actor":
+                rep["prompt"] = {"file": a.prompt_file.name if a.prompt_file else "runtime ELEMENTS_SYSTEM",
+                                 "sha1": prompt_sha(adapter.system), "chars": len(adapter.system),
+                                 "tokens": chat.count_tokens(adapter.system)}
     finally:
         if unit:
             peak = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MemoryPeak", "--value"],
@@ -884,6 +982,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(rep, indent=1, ensure_ascii=False))
+        write_suite_files(rep, a.out)
     return 0
 
 
