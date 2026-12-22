@@ -2,7 +2,7 @@
 """Write a Llama + Engram GGUF that the patched llama.cpp (engram-llama.patch) runs.
 
     convert_engram_gguf.py --backbone DIR/hf-backbone --engram DIR/engram.pt --llama-src LLAMA_CPP_DIR \\
-        --out model-f16.gguf [--outtype f16|f32]
+        --out model-f16.gguf [--outtype f16|f32] [--quantize Q4_K_M [--table-type q4_0]]
 
 Two steps. llama.cpp's own convert_hf_to_gguf.py converts the HF Llama backbone unchanged; then this script copies
 that GGUF and adds the Engram part in the layout llama.cpp's deepseek41 Engram uses, with one residual stream:
@@ -167,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--outtype", choices=("f16", "f32"), default="f16")
     ap.add_argument("--pre", default="auto", help="llama.cpp tokenizer.ggml.pre (auto: ByteLevel+regex -> gpt-2)")
     ap.add_argument("--plain", action="store_true", help="write the backbone only, without Engram (regression baseline)")
+    ap.add_argument("--quantize", metavar="TYPE", help="also run llama-quantize to TYPE (e.g. Q4_K_M) next to --out")
+    ap.add_argument("--quantize-bin", type=pathlib.Path, help="llama-quantize binary (default: LLAMA_SRC/build/bin)")
+    ap.add_argument("--table-type", default="q4_0",
+                    help="type of the Engram table under --quantize (q4_0: -0.02 PPL vs Q8_0 on the trained proxy, "
+                         "a third smaller file; 'auto' leaves llama-quantize's choice, Q8_0 for 32-wide rows)")
     a = ap.parse_args(argv)
     pre = pre_tokenizer_id(a.backbone, a.pre)
     if a.plain:
@@ -180,8 +185,26 @@ def main(argv: list[str] | None = None) -> int:
         base = pathlib.Path(td) / "backbone.gguf"
         convert_backbone(a.backbone, base, a.outtype, a.llama_src, pre)
         add_engram(base, a.out, meta, tensors, a.outtype, a.llama_src)
-    print(json.dumps({"out": str(a.out), "engram_layers": meta["layers"], "table_rows": int(tensors["per_layer_token_embd.weight"].shape[0])}))
+    res = {"out": str(a.out), "engram_layers": meta["layers"], "table_rows": int(tensors["per_layer_token_embd.weight"].shape[0])}
+    if a.quantize:
+        res["quantized"] = str(quantize(a.out, a.quantize, a.quantize_bin or a.llama_src / "build/bin/llama-quantize",
+                                        a.table_type))
+    print(json.dumps(res))
     return 0
+
+
+def quantize_argv(binary: pathlib.Path, src: pathlib.Path, dst: pathlib.Path, qtype: str, table_type: str) -> list[str]:
+    argv = [str(binary)]
+    if table_type != "auto":
+        argv += ["--tensor-type", f"per_layer_token_embd={table_type}"]
+    return argv + [str(src), str(dst), qtype]
+
+
+def quantize(src: pathlib.Path, qtype: str, binary: pathlib.Path, table_type: str) -> pathlib.Path:
+    dst = src.with_name(src.stem.removesuffix("-f16").removesuffix("-f32") + f"-{qtype}.gguf")
+    subprocess.run(quantize_argv(binary, src, dst, qtype, table_type), check=True,
+                   env={**__import__("os").environ, "LD_LIBRARY_PATH": str(binary.parent)})
+    return dst
 
 
 if __name__ == "__main__":

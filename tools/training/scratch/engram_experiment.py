@@ -50,6 +50,7 @@ def arm_name(a) -> str:
         return "dense" if a.layers in (None, a.small_layers) else f"dense-L{a.layers}"
     name = f"engram-x{a.table_mult:g}"
     name += "" if a.match_flops == "ffn" else "-tokens"
+    name += f"-ffn{a.ffn_multiple}x" if a.match_flops == "ffn" and a.ffn_multiple > 1 else ""
     name += "" if a.engram_layers == "1,3" else "-at" + a.engram_layers.replace(",", "+")
     name += "" if a.token_map == "compressed" else "-ident"
     name += "" if a.gate else "-nogate"
@@ -110,6 +111,8 @@ def run(a) -> int:
                              gate=a.gate, conv_kernel=a.conv_kernel, norm_eps=1e-5)
         layers = a.small_layers
         ffn = E.ffn_for_equal_flops(a.ffn, a.d, layers, cfg.dense_params()) if a.match_flops == "ffn" else a.ffn
+        if a.match_flops == "ffn" and a.ffn_multiple > 1:     # a width llama-quantize can pack (see the doc)
+            ffn = ffn // a.ffn_multiple * a.ffn_multiple
         ns = argparse.Namespace(**{**vars(a), "ffn": ffn})
         model = E.EngramLlama(GE.build_llama(vocab, eos_id, ns, layers), cfg, host_table=a.host_table,
                               table_dtype=getattr(torch, a.table_dtype))
@@ -229,6 +232,20 @@ def run(a) -> int:
               "config": {k: getattr(a, k) for k in ("d", "heads", "kv_heads", "ffn", "small_layers", "seq_len", "bs",
                                                     "small_tokens", "peak_lr", "warmup_frac", "decay_frac", "evals",
                                                     "val_batches", "final_val_batches", "match_flops")}}
+    if a.save:                                  # the same layout as s2_sharded_pretrain: what convert_engram_gguf.py reads
+        model.eval().cpu()
+        lm = model.lm if acc else model
+        hf_dir = out / ("hf-backbone" if acc else "hf-pretrained")
+        lm.save_pretrained(hf_dir)
+        if acc:
+            torch.save({"config": model.cfg.to_dict(), "ffn": ffn,
+                        "state_dict": {k: v for k, v in model.state_dict().items() if not k.startswith("lm.")}},
+                       out / "engram.pt")
+        tok_file = manifest.parent / str(man["tokenizer"].get("file", ""))
+        if tok_file.is_file():
+            from transformers import PreTrainedTokenizerFast
+            PreTrainedTokenizerFast(tokenizer_file=str(tok_file), bos_token="<|bos|>", eos_token="<|eos|>",
+                                    pad_token="<|pad|>", unk_token="<|unk|>").save_pretrained(hf_dir)
     (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     logf.close()
     print("DONE", json.dumps({k: result[k] for k in ("arm", "seed", "flop_params", "table_params", "tokens", "flops",
@@ -325,6 +342,8 @@ def main(argv=None) -> int:
     p.add_argument("--table-dtype", choices=["float32", "bfloat16", "float16"], default="float32")
     p.add_argument("--device", default="cuda")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--save", action="store_true", help="also write the weights (hf-backbone/ + engram.pt, or hf-pretrained/)")
+    p.add_argument("--ffn-multiple", type=int, default=1, help="engram, --match-flops ffn: round the FFN width down to this multiple")
     GE.add_config(p)
     p.set_defaults(fn=run)
     p = sub.add_parser("report", help="tables from every result.json under OUT")
