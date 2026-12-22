@@ -232,10 +232,12 @@ def llama_params(vocab: int, d: int, ffn: int, layers: int, heads: int, kv_heads
     return vocab * d + layers * (2 * d * d + 2 * d * kv + 3 * d * ffn + 2 * d) + d
 
 
-def ffn_for_equal_flops(base_ffn: int, d: int, layers: int, extra_params: int) -> int:
+def ffn_for_equal_flops(base_ffn: int, d: int, layers: int, extra_params: int, multiple: int = 1) -> int:
     """The widest SwiGLU with which the backbone plus `extra_params` (Engram's projections) has no more parameters
-    than the plain model, so that the memory is paid for in FLOPs instead of coming on top."""
+    than the plain model, so that the memory is paid for in FLOPs instead of coming on top. `multiple` rounds it
+    down (llama.cpp block quants need rows that are multiples of 32, k-quants of 256)."""
     ffn = base_ffn - math.ceil(extra_params / (3 * d * layers))
+    ffn -= ffn % max(1, multiple)
     if ffn < 1:
         raise ValueError("the Engram projections cost more than the whole FFN")
     return ffn
