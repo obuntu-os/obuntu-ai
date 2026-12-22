@@ -2,7 +2,9 @@
 
 Status: **v1 trained here; v2 and later are shipped and wired into voice, Pilot and the AI router** (feature `obuntu-model-router`, Experimental). The numbers below are for v1; later versions are published as `model-s1-vN` releases. Weights are not in git.
 
-> **v3 (current).** Adds the text of real public request datasets (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev splits only) so S1 learns what is *not* a one-step command. Same int8 ONNX format, runner and slot code; install with `obuntu-model-fetch s1` (release `model-s1-v3`). Compared with v2 on identical held-out rows (exact-text overlap with training removed; gate 0.5; `tools/bench/s1_compare.py`):
+> **v3.1 (current)** is v3 with fused attention (`tools/training/fuse_int8_attention.py`): the same weights, exactly equal scores on 9,317 requests, 22-25% less time. Release `model-s1-v3.1`.
+>
+> **v3.** Adds the text of real public request datasets (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev splits only) so S1 learns what is *not* a one-step command. Same int8 ONNX format, runner and slot code; install with `obuntu-model-fetch s1` (release `model-s1-v3`). Compared with v2 on identical held-out rows (exact-text overlap with training removed; gate 0.5; `tools/bench/s1_compare.py`):
 >
 > | Set | v2 route acc | v3 route acc | v2 wrong auto-actions | v3 wrong auto-actions |
 > |---|---|---|---|---|

@@ -6,9 +6,10 @@ All Obuntu models are trained on openly licensed public datasets and synthetic O
 
 | Model | How |
 |---|---|
-| Obuntu S1 v3 (command router, tuned from `all-MiniLM-L6-v2`) | `obuntu-model-fetch s1`, from the [`model-s1-v3`](https://github.com/obuntu-os/obuntu/releases/tag/model-s1-v3) release |
+| Obuntu S1 v3.1 (command router, tuned from `all-MiniLM-L6-v2`; v3 with a faster graph, same answers) | `obuntu-model-fetch s1`, from the [`model-s1-v3.1`](https://github.com/obuntu-os/obuntu/releases/tag/model-s1-v3.1) release |
+| Obuntu Screen Vision v1 (Screen Det 0.2.0 + OCR) | `obuntu-model-fetch vision`, from the [`model-vision-v1`](https://github.com/obuntu-os/obuntu/releases/tag/model-vision-v1) release |
 
-**The other models below are not published yet**, and neither are the `obuntu-model-*` APT packages. The catalog describes the current builds and their measured results; the from-scratch S1 in it is a newer build than the one you can download. The plan is open weights: release assets on GitHub (`obuntu-os/obuntu-ai`, each under 2.0 GiB) and signed packages on `obuntu.dev`. Model weights are never committed to git.
+**The other models below are not published yet**, and neither are the `obuntu-model-*` APT packages. The catalog describes the current builds and their measured results; the from-scratch S1 in it is a newer build than the one you can download, and is not a clear improvement on it (see [cpu-speed.md](cpu-speed.md)). The plan is open weights: release assets on GitHub (`obuntu-os/obuntu-ai`, each under 2.0 GiB) and signed packages on `obuntu.dev`. Model weights are never committed to git.
 
 ## Model catalog (current builds)
 
