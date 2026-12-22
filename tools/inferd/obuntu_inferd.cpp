@@ -1,463 +1,500 @@
-// obuntu-inferd: Zero-Copy Native C++20 Inference & GroundCascade Engine for Obuntu.
+// obuntu-inferd: Obuntu's in-process inference engine for the vision actor (GGUF + mmproj).
 //
-// Directly embeds libllama + libmtmd (CUDA FlashAttention + q8_0 KV cache + AVX-VNNI/NEON CPU)
-// with zero HTTP/base64/PNG round-trip overhead:
-//   - Accepts raw RGB24 desktop framebuffers over a Unix-domain socket (or CLI benchmark mode)
-//   - Pins the static system prompt prefix permanently in GPU KV cache via llama_memory_seq_rm
-//   - Executes in-memory native C++ GroundCascade (global -> 1024px crop -> 512px tight crop
-//     -> 448px crosshair self-verification -> 2x2 overlapping 4K tile scan)
-//   - 100% compatible with standard GGUF + mmproj open-weight models.
+// Embeds libllama + libmtmd and answers "where is X on this screen?" over a private Unix socket.
+// What it does that a generic llama-server plus client cannot:
+//   - takes the raw RGB24 screen: no PNG encode, base64, HTTP or PNG decode per cascade stage
+//   - runs GroundCascade (screen -> 1024 px crop -> 512 px crop) in process
+//   - keeps the screen's KV cache while crops are read (one KV stream each), so the next question
+//     about an unchanged screen skips its vision encode and prefill
+//   - asks the model only for the characters of "(x, y)" that are not forced by the format
+// The pixels and the prompt are byte-identical to the llama-server path (image_ops.hpp and
+// ground_logic.hpp are tested against Pillow and bench_industry.py), so answers are comparable.
+
+#include "ground_logic.hpp"
 
 #include "ggml-backend.h"
 #include "llama.h"
-#include "mtmd.h"
 #include "mtmd-helper.h"
+#include "mtmd.h"
+#include "nlohmann/json.hpp"
 
-#include <algorithm>
+#include <array>
+#include <cerrno>
 #include <chrono>
-#include <cmath>
-#include <cstdint>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <optional>
-#include <regex>
-#include <sstream>
-#include <string>
+#include <memory>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-#include <vector>
 
 namespace {
 
+using namespace inferd;
+using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
+using Tokens = std::vector<llama_token>;
 
-struct Point {
-    double x = 0.0;
-    double y = 0.0;
-    bool valid = false;
+double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+struct Deleter {
+    void operator()(llama_batch_ext * b) const { llama_batch_ext_free(b); }
+    void operator()(mtmd_bitmap * b) const { mtmd_bitmap_free(b); }
+    void operator()(mtmd_input_chunks * c) const { mtmd_input_chunks_free(c); }
+    void operator()(mtmd_batch * b) const { mtmd_batch_free(b); }
+};
+template <class T> using Owned = std::unique_ptr<T, Deleter>;
+
+const char * const kPointPrompt =
+    "You are a GUI agent. Locate the screen element for this instruction and answer only "
+    "with its click point as (x, y) in relative coordinates from 0 to 1000.\nInstruction: ";
+
+struct Options {
+    std::string model, mmproj, socket, bench_rgb, bench_instr = "Click Save";
+    int bench_w = 0, bench_h = 0, bench_iters = 3;
+    int ngl = 99, ctx = 5120, slots = 2, threads = 4, ubatch = 512;
+    int image_min_tokens = 1024, image_max_tokens = 0, max_edge = 1536;
+    int crop_zoom = 1024, cascade_tight = 512;
+    double agree = 0.03;
+    double confident = 1.1;  // skip the zoom stages when stage 1 is at least this sure (above 1: never)
+    bool verify_tile = false, free_decode = false, screen_cache = true;
 };
 
-struct Box {
-    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    int w() const { return std::max(1, x1 - x0); }
-    int h() const { return std::max(1, y1 - y0); }
+// One model call: where the time went, what it read, how sure it was.
+struct Call {
+    std::string text;
+    int img_w = 0, img_h = 0, image_tokens = 0, text_tokens = 0, steps = 0;
+    bool cached = false;
+    double confidence = 0;  // PointGrammar::confidence; 0 with free decoding
+    double prep_ms = 0, encode_ms = 0, image_ms = 0, text_ms = 0, decode_ms = 0;
+    std::vector<float> digit_p;  // probability of each chosen digit among the legal characters
 };
 
-struct RgbImage {
-    int w = 0;
-    int h = 0;
-    std::vector<uint8_t> data; // w * h * 3 RGB24
-};
-
-// Fast nearest/box downscale for full-screen Stage-1 pass (keeps aspect ratio within max_edge).
-RgbImage downscale_rgb(const RgbImage & src, int max_edge) {
-    if (std::max(src.w, src.h) <= max_edge) {
-        return src;
-    }
-    double scale = static_cast<double>(max_edge) / static_cast<double>(std::max(src.w, src.h));
-    int nw = std::max(16, static_cast<int>(std::round(src.w * scale)));
-    int nh = std::max(16, static_cast<int>(std::round(src.h * scale)));
-    RgbImage dst{nw, nh, std::vector<uint8_t>(static_cast<size_t>(nw) * nh * 3)};
-    double sx = static_cast<double>(src.w) / nw;
-    double sy = static_cast<double>(src.h) / nh;
-    for (int y = 0; y < nh; ++y) {
-        int oy = std::min(src.h - 1, static_cast<int>(y * sy));
-        const uint8_t * srow = src.data.data() + static_cast<size_t>(oy) * src.w * 3;
-        uint8_t * drow = dst.data.data() + static_cast<size_t>(y) * nw * 3;
-        for (int x = 0; x < nw; ++x) {
-            int ox = std::min(src.w - 1, static_cast<int>(x * sx));
-            const uint8_t * sp = srow + ox * 3;
-            uint8_t * dp = drow + x * 3;
-            dp[0] = sp[0];
-            dp[1] = sp[1];
-            dp[2] = sp[2];
-        }
-    }
-    return dst;
-}
-
-Box crop_box_around(Point pt, int w, int h, int crop_w, int crop_h) {
-    int cw = std::min(w, crop_w);
-    int ch = std::min(h, crop_h);
-    int x0 = std::clamp(static_cast<int>(std::round(pt.x - cw * 0.5)), 0, w - cw);
-    int y0 = std::clamp(static_cast<int>(std::round(pt.y - ch * 0.5)), 0, h - ch);
-    return {x0, y0, x0 + cw, y0 + ch};
-}
-
-RgbImage crop_rgb(const RgbImage & src, Box b) {
-    int cw = b.w(), ch = b.h();
-    RgbImage dst{cw, ch, std::vector<uint8_t>(static_cast<size_t>(cw) * ch * 3)};
-    for (int y = 0; y < ch; ++y) {
-        const uint8_t * srow = src.data.data() + (static_cast<size_t>(b.y0 + y) * src.w + b.x0) * 3;
-        uint8_t * drow = dst.data.data() + static_cast<size_t>(y) * cw * 3;
-        std::memcpy(drow, srow, static_cast<size_t>(cw) * 3);
-    }
-    return dst;
-}
-
-void set_px(RgbImage & im, int x, int y, uint8_t r, uint8_t g, uint8_t b) {
-    if (x < 0 || y < 0 || x >= im.w || y >= im.h) return;
-    uint8_t * p = im.data.data() + (static_cast<size_t>(y) * im.w + x) * 3;
-    p[0] = r; p[1] = g; p[2] = b;
-}
-
-RgbImage draw_crosshair_crop(const RgbImage & src, Point pt, int size = 448) {
-    Box b = crop_box_around(pt, src.w, src.h, size, size);
-    RgbImage crop = crop_rgb(src, b);
-    int lx = static_cast<int>(std::round(pt.x - b.x0));
-    int ly = static_cast<int>(std::round(pt.y - b.y0));
-    auto draw_ring_and_arms = [&](int thick, uint8_t r, uint8_t g, uint8_t bl) {
-        const int rad = 14;
-        for (int dy = -rad - thick; dy <= rad + thick; ++dy) {
-            for (int dx = -rad - thick; dx <= rad + thick; ++dx) {
-                double d = std::hypot(dx, dy);
-                if (std::abs(d - rad) <= thick * 0.6) {
-                    set_px(crop, lx + dx, ly + dy, r, g, bl);
-                }
-            }
-        }
-        for (int t = -thick / 2; t <= thick / 2; ++t) {
-            for (int d = 6; d <= 24; ++d) {
-                set_px(crop, lx - d, ly + t, r, g, bl);
-                set_px(crop, lx + d, ly + t, r, g, bl);
-                set_px(crop, lx + t, ly - d, r, g, bl);
-                set_px(crop, lx + t, ly + d, r, g, bl);
-            }
-        }
-    };
-    draw_ring_and_arms(3, 255, 255, 255);
-    draw_ring_and_arms(1, 255, 40, 40);
-    return crop;
-}
-
-std::vector<Box> quadrant_tiles(int w, int h, double overlap = 0.15) {
-    int ov_x = static_cast<int>(std::round(w * overlap * 0.5));
-    int ov_y = static_cast<int>(std::round(h * overlap * 0.5));
-    int mx = w / 2, my = h / 2;
-    return {
-        {0, 0, std::min(w, mx + ov_x), std::min(h, my + ov_y)},
-        {std::max(0, mx - ov_x), 0, w, std::min(h, my + ov_y)},
-        {0, std::max(0, my - ov_y), std::min(w, mx + ov_x), h},
-        {std::max(0, mx - ov_x), std::max(0, my - ov_y), w, h},
-    };
-}
-
-bool needs_tight_refinement(Point p1, Point p2, Box b, int w, int h, double agree_thresh = 0.03) {
-    double dist = std::hypot((p2.x - p1.x) / std::max(1, w), (p2.y - p1.y) / std::max(1, h));
-    if (dist > agree_thresh) return true;
-    double rx = (p2.x - b.x0) / b.w();
-    double ry = (p2.y - b.y0) / b.h();
-    return (rx < 0.15 && b.x0 > 0) || (rx > 0.85 && b.x1 < w) ||
-           (ry < 0.15 && b.y0 > 0) || (ry > 0.85 && b.y1 < h);
-}
-
-Point parse_point_1000(const std::string & text, int w, int h) {
-    static const std::regex pt_re(R"(\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\))");
-    static const std::regex xy_re(R"(['"]?x['"]?\s*[:=]\s*(-?\d+(?:\.\d+)?).*?['"]?y['"]?\s*[:=]\s*(-?\d+(?:\.\d+)?))");
-    std::smatch m;
-    if (!std::regex_search(text, m, pt_re) && !std::regex_search(text, m, xy_re)) {
-        return {};
-    }
-    double x = std::stod(m[1].str());
-    double y = std::stod(m[2].str());
-    if (x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0) {
-        return {x * w, y * h, true};
-    }
-    return {(x / 1000.0) * w, (y / 1000.0) * h, true};
-}
-
-int parse_yes_no(const std::string & text) {
-    std::string low;
-    low.reserve(text.size());
-    for (char c : text) low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    size_t start = low.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return -1;
-    std::string head = low.substr(start, 6);
-    if (head.rfind("yes", 0) == 0 || head.rfind("true", 0) == 0) return 1;
-    if (head.rfind("no", 0) == 0 || head.rfind("false", 0) == 0) return 0;
-    return -1;
-}
-
-std::string json_escape(const std::string & s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(c); }
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else if (c == '\t') out += "\\t";
-        else out.push_back(c);
-    }
-    return out;
-}
-
-std::optional<std::string> extract_json_str(const std::string & js, const std::string & key) {
-    std::string pat = "\"" + key + "\"";
-    auto p = js.find(pat);
-    if (p == std::string::npos) return std::nullopt;
-    p = js.find(':', p + pat.size());
-    if (p == std::string::npos) return std::nullopt;
-    p = js.find('"', p + 1);
-    if (p == std::string::npos) return std::nullopt;
-    std::string out;
-    for (size_t i = p + 1; i < js.size(); ++i) {
-        if (js[i] == '\\' && i + 1 < js.size()) {
-            char nxt = js[++i];
-            if (nxt == 'n') out.push_back('\n');
-            else out.push_back(nxt);
-        } else if (js[i] == '"') {
-            return out;
-        } else {
-            out.push_back(js[i]);
-        }
-    }
-    return std::nullopt;
-}
-
-int extract_json_int(const std::string & js, const std::string & key, int def_val) {
-    std::string pat = "\"" + key + "\"";
-    auto p = js.find(pat);
-    if (p == std::string::npos) return def_val;
-    p = js.find(':', p + pat.size());
-    if (p == std::string::npos) return def_val;
-    char * endp = nullptr;
-    long v = std::strtol(js.c_str() + p + 1, &endp, 10);
-    return endp == js.c_str() + p + 1 ? def_val : static_cast<int>(v);
-}
-
-class ObuntuInferEngine {
+class Engine {
 public:
-    bool init(const std::string & model_path, const std::string & mmproj_path,
-              int n_gpu_layers, int n_ctx, int n_threads, int image_min_tokens) {
-        ggml_backend_load_all();
-        if (const char * bdir = std::getenv("OBUNTU_BACKEND_DIR"); bdir && *bdir) {
-            ggml_backend_load_all_from_path(bdir);
-        } else {
-            ggml_backend_load_all_from_path(OBUNTU_DEFAULT_BACKEND_DIR);
-        }
-        llama_backend_init();
+    explicit Engine(const Options & o) : o_(o) {}
 
-        auto mparams = llama_model_default_params();
-        mparams.n_gpu_layers = n_gpu_layers;
-        model_ = llama_model_load_from_file(model_path.c_str(), mparams);
-        if (!model_) {
-            std::cerr << "[obuntu-inferd] failed to load model: " << model_path << "\n";
-            return false;
-        }
-        vocab_ = llama_model_get_vocab(model_);
-
-        auto cparams = llama_context_default_params();
-        cparams.n_ctx = static_cast<uint32_t>(n_ctx);
-        cparams.n_batch = 1024;
-        cparams.n_ubatch = 512;
-        cparams.n_threads = n_threads;
-        cparams.n_threads_batch = n_threads;
-        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-        cparams.type_k = GGML_TYPE_Q8_0;
-        cparams.type_v = GGML_TYPE_Q8_0;
-
-        ctx_ = llama_init_from_model(model_, cparams);
-        if (!ctx_) {
-            std::cerr << "[obuntu-inferd] failed to create llama_context\n";
-            return false;
-        }
-
-        if (!mmproj_path.empty()) {
-            auto mp = mtmd_context_params_default();
-            mp.use_gpu = (n_gpu_layers > 0);
-            mp.n_threads = n_threads;
-            mp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-            mp.image_min_tokens = image_min_tokens;
-            mp.warmup = true;
-            mp.print_timings = false;
-            mtmd_ = mtmd_init_from_file(mmproj_path.c_str(), model_, mp);
-            if (!mtmd_) {
-                std::cerr << "[obuntu-inferd] failed to load mmproj: " << mmproj_path << "\n";
-                return false;
-            }
-        }
-
-        auto sparams = llama_sampler_chain_default_params();
-        sampler_ = llama_sampler_chain_init(sparams);
-        llama_sampler_chain_add(sampler_, llama_sampler_init_greedy());
-
-        // Pre-fill & permanently pin the static Qwen3-VL system prefix in KV cache!
-        pin_system_prefix("<|im_start|>system\nYou are a precise Obuntu Linux GUI grounding agent.<|im_end|>\n");
-        return true;
-    }
-
-    ~ObuntuInferEngine() {
-        if (sampler_) llama_sampler_free(sampler_);
+    ~Engine() {
         if (mtmd_) mtmd_free(mtmd_);
         if (ctx_) llama_free(ctx_);
         if (model_) llama_model_free(model_);
         llama_backend_free();
     }
 
-    std::string infer_vision(const RgbImage & img, const std::string & user_text, int max_tokens = 40) {
-        // Keep pinned system prefix [0 .. sys_prefix_pos_), evict only previous turn KV!
-        llama_memory_seq_rm(llama_get_memory(ctx_), 0, sys_prefix_pos_, -1);
+    bool init() {
+        const char * dir = std::getenv("OBUNTU_BACKEND_DIR");
+        ggml_backend_load_all_from_path(dir && *dir ? dir : OBUNTU_DEFAULT_BACKEND_DIR);
+        llama_backend_init();
 
-        std::string marker = mtmd_default_marker();
-        std::string prompt = "<|im_start|>user\n" + marker + "\n" + user_text + "<|im_end|>\n<|im_start|>assistant\n";
+        auto mp = llama_model_default_params();
+        mp.n_gpu_layers = o_.ngl;
+        model_ = llama_model_load_from_file(o_.model.c_str(), mp);
+        if (!model_) return fail("cannot load model " + o_.model);
+        vocab_ = llama_model_get_vocab(model_);
 
-        mtmd_bitmap * bmp = mtmd_bitmap_init(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), img.data.data());
-        if (!bmp) return "";
+        auto cp = llama_context_default_params();
+        cp.n_ctx = static_cast<uint32_t>(o_.ctx);
+        cp.n_batch = 2048;
+        cp.n_ubatch = static_cast<uint32_t>(o_.ubatch);
+        cp.n_seq_max = static_cast<uint32_t>(o_.slots);
+        cp.kv_unified = false;  // one KV stream per slot: a cached screen adds no attention cost to a crop
+        cp.n_threads = cp.n_threads_batch = o_.threads;
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        cp.type_k = cp.type_v = GGML_TYPE_Q8_0;
+        ctx_ = llama_init_from_model(model_, cp);
+        if (!ctx_) return fail("cannot create context");
+        slot_ctx_ = static_cast<int>(llama_n_ctx(ctx_)) / o_.slots;
 
-        mtmd_input_chunks * chunks = mtmd_input_chunks_init();
-        mtmd_input_text inp{};
-        inp.text = prompt.c_str();
-        inp.text_len = prompt.size();
-        inp.add_special = (sys_prefix_pos_ == 0);
-        inp.parse_special = true;
+        auto vp = mtmd_context_params_default();
+        vp.use_gpu = o_.ngl > 0;
+        vp.n_threads = o_.threads;
+        vp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        vp.image_min_tokens = o_.image_min_tokens;
+        if (o_.image_max_tokens > 0) vp.image_max_tokens = o_.image_max_tokens;
+        vp.print_timings = false;
+        mtmd_ = mtmd_init_from_file(o_.mmproj.c_str(), model_, vp);
+        if (!mtmd_) return fail("cannot load vision projector " + o_.mmproj);
 
-        const mtmd_bitmap * bmps[1] = {bmp};
-        int32_t tok_rc = mtmd_tokenize(mtmd_, chunks, &inp, bmps, 1);
-        mtmd_bitmap_free(bmp);
-        if (tok_rc != 0) {
-            mtmd_input_chunks_free(chunks);
-            return "";
+        slots_.resize(o_.slots);
+        // Forced decoding relies on every character of an answer being its own token.
+        const Tokens probe = tokenize("(123, 4567890)");
+        const std::string chars = "(123, 4567890)";
+        char_tok_.fill(LLAMA_TOKEN_NULL);
+        if (probe.size() == chars.size()) {
+            for (size_t i = 0; i < chars.size(); ++i) char_tok_[static_cast<unsigned char>(chars[i])] = probe[i];
+        } else if (!o_.free_decode) {
+            std::cerr << "[obuntu-inferd] tokenizer merges digits: forced decoding is off\n";
+            o_.free_decode = true;
         }
-
-        llama_pos n_past = sys_prefix_pos_;
-        int32_t eval_rc = mtmd_helper_eval_chunks(mtmd_, ctx_, chunks, n_past, 0, 512, true, &n_past);
-        mtmd_input_chunks_free(chunks);
-        if (eval_rc != 0) return "";
-
-        std::string out;
-        out.reserve(128);
-        llama_sampler_reset(sampler_);
-
-        for (int i = 0; i < max_tokens; ++i) {
-            llama_token tok = llama_sampler_sample(sampler_, ctx_, -1);
-            if (llama_vocab_is_eog(vocab_, tok)) break;
-            char piece[256];
-            int n = llama_token_to_piece(vocab_, tok, piece, sizeof(piece), 0, false);
-            if (n > 0) out.append(piece, static_cast<size_t>(n));
-            if (out.find(')') != std::string::npos && out.find('(') != std::string::npos) {
-                break; // Early stop immediately after closing coordinate paren!
-            }
-            llama_batch b = llama_batch_get_one(&tok, 1);
-            if (llama_decode(ctx_, b) != 0) break;
-        }
-        return out;
+        return true;
     }
 
-    struct GroundResult {
-        Point pt;
-        int stages = 1;
-        bool tile_rescued = false;
-        double ms = 0.0;
-        std::string raw;
-    };
+    // One question about one image. `point` asks for "(x, y)"; otherwise free greedy text.
+    std::optional<Call> ask(RgbImage img, const std::string & question, bool point, int max_tokens) {
+        Call c;
+        auto t = Clock::now();
+        c.img_w = img.w;
+        c.img_h = img.h;
+        // Same bytes as the model's own chat template for [image, text] with no system message.
+        const Tokens pre = tokenize("<|im_start|>user\n");
+        const Tokens post = tokenize(question + "<|im_end|>\n<|im_start|>assistant\n");
+        const bool forced = point && !o_.free_decode;
 
-    GroundResult ground_cascade(const RgbImage & full_rgb, const std::string & instr,
-                                int crop_zoom = 1024, int cascade_tight = 512,
-                                bool verify_tile = false) {
-        auto t0 = Clock::now();
-        GroundResult res;
-        const std::string prompt =
-            "You are a GUI agent. Locate the screen element for this instruction and answer only "
-            "with its click point as (x, y) in relative coordinates from 0 to 1000.\nInstruction: " + instr;
-
-        RgbImage s1_im = downscale_rgb(full_rgb, 1536);
-        res.raw = infer_vision(s1_im, prompt, 36);
-        Point pt = parse_point_1000(res.raw, full_rgb.w, full_rgb.h);
-
-        if (pt.valid && crop_zoom > 0 && std::max(full_rgb.w, full_rgb.h) >= static_cast<int>(crop_zoom * 1.4)) {
-            Point p1 = pt;
-            Box b2 = crop_box_around(p1, full_rgb.w, full_rgb.h, crop_zoom, static_cast<int>(crop_zoom * 0.65));
-            RgbImage c2 = crop_rgb(full_rgb, b2);
-            std::string r2 = infer_vision(c2, prompt, 36);
-            res.stages = 2;
-            Point pt2 = parse_point_1000(r2, b2.w(), b2.h());
-            if (pt2.valid) {
-                Point p2{b2.x0 + pt2.x, b2.y0 + pt2.y, true};
-                pt = p2;
-                res.raw = r2;
-                if (cascade_tight > 0 && needs_tight_refinement(p1, p2, b2, full_rgb.w, full_rgb.h)) {
-                    Box b3 = crop_box_around(p2, full_rgb.w, full_rgb.h, cascade_tight, static_cast<int>(cascade_tight * 0.65));
-                    RgbImage c3 = crop_rgb(full_rgb, b3);
-                    std::string r3 = infer_vision(c3, prompt, 36);
-                    res.stages = 3;
-                    Point pt3 = parse_point_1000(r3, b3.w(), b3.h());
-                    if (pt3.valid) {
-                        pt = {b3.x0 + pt3.x, b3.y0 + pt3.y, true};
-                        res.raw = r3;
-                    }
-                }
+        Slot * slot = nullptr;
+        if (o_.screen_cache) {
+            for (auto & s : slots_) if (s.ready && s.img == img) slot = &s;
+        }
+        c.cached = slot != nullptr;
+        if (!slot) {
+            slot = &*std::min_element(slots_.begin(), slots_.end(), [](auto & a, auto & b) { return a.used < b.used; });
+            if (!load_image(*slot, std::move(img), pre, c, t)) {
+                slot->ready = false;
+                return std::nullopt;
             }
         }
+        c.image_tokens = slot->image_tokens;
+        slot->used = ++clock_;
 
-        if (verify_tile && pt.valid && std::max(full_rgb.w, full_rgb.h) >= 1600) {
-            const std::string v_prompt =
-                "Look at the red crosshair in this zoomed desktop screenshot. "
-                "Is the center of the red crosshair pointing directly at the UI element for: " + instr +
-                "\nAnswer ONLY YES or NO.";
-            RgbImage v_im = draw_crosshair_crop(full_rgb, pt, 448);
-            std::string v_rep = infer_vision(v_im, v_prompt, 8);
-            if (parse_yes_no(v_rep) == 0) {
-                const std::string t_prompt =
-                    "You are a GUI agent inspecting one zoomed quadrant of a desktop screen. "
-                    "If the UI element for the instruction below is clearly visible in this quadrant, "
-                    "answer ONLY with its click point as (x, y) from 0 to 1000. "
-                    "If the element is NOT in this quadrant, answer ONLY: NONE\nInstruction: " + instr;
-                for (const Box & qb : quadrant_tiles(full_rgb.w, full_rgb.h, 0.15)) {
-                    RgbImage q_im = downscale_rgb(crop_rgb(full_rgb, qb), 1536);
-                    std::string q_rep = infer_vision(q_im, t_prompt, 24);
-                    if (q_rep.find("NONE") != std::string::npos || q_rep.find("none") != std::string::npos) continue;
-                    Point qp = parse_point_1000(q_rep, qb.w(), qb.h());
-                    if (!qp.valid) continue;
-                    Point cand{qb.x0 + qp.x, qb.y0 + qp.y, true};
-                    RgbImage cv = draw_crosshair_crop(full_rgb, cand, 448);
-                    if (parse_yes_no(infer_vision(cv, v_prompt, 8)) == 1) {
-                        Box rb = crop_box_around(cand, full_rgb.w, full_rgb.h, 512, 332);
-                        Point rp = parse_point_1000(infer_vision(crop_rgb(full_rgb, rb), prompt, 36), rb.w(), rb.h());
-                        pt = rp.valid ? Point{rb.x0 + rp.x, rb.y0 + rp.y, true} : cand;
-                        res.tile_rescued = true;
-                        res.stages = 4;
-                        break;
-                    }
-                }
-            }
+        t = Clock::now();
+        Tokens text = slot->tail;  // "<|vision_end|>" and friends
+        text.insert(text.end(), post.begin(), post.end());
+        PointGrammar g;
+        if (forced) {
+            g.push('(');
+            text.push_back(tok('('));
         }
+        if (slot->cells + static_cast<int>(text.size()) + max_tokens > slot_ctx_) {
+            std::cerr << "[obuntu-inferd] question too long for the context\n";
+            return std::nullopt;
+        }
+        size_t same = 0;
+        while (same < slot->text.size() && same + 1 < text.size() && slot->text[same] == text[same]) ++same;
+        const llama_seq_id seq = static_cast<llama_seq_id>(slot - slots_.data());
+        llama_memory_seq_rm(llama_get_memory(ctx_), seq, slot->text_pos + static_cast<llama_pos>(same), -1);
+        slot->text.assign(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(same));
+        if (!feed(*slot, seq, Tokens(text.begin() + static_cast<std::ptrdiff_t>(same), text.end()))) return std::nullopt;
+        llama_synchronize(ctx_);
+        c.text_tokens = static_cast<int>(text.size() - same);
+        c.text_ms = ms_since(t);
 
-        res.pt = pt;
-        res.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-        return res;
+        t = Clock::now();
+        const bool ok = forced ? decode_point(*slot, seq, g, c) : decode_free(*slot, seq, point, max_tokens, c);
+        c.decode_ms = ms_since(t);
+        if (!ok) return std::nullopt;
+        return c;
     }
 
-    llama_pos pinned_prefix_tokens() const { return sys_prefix_pos_; }
+    const Options & options() const { return o_; }
 
 private:
-    void pin_system_prefix(const std::string & sys_text) {
-        std::vector<llama_token> toks(sys_text.size() + 16);
-        int n = llama_tokenize(vocab_, sys_text.c_str(), static_cast<int32_t>(sys_text.size()),
-                               toks.data(), static_cast<int32_t>(toks.size()), true, true);
-        if (n <= 0) return;
-        toks.resize(static_cast<size_t>(n));
-        llama_batch b = llama_batch_get_one(toks.data(), n);
-        if (llama_decode(ctx_, b) == 0) {
-            sys_prefix_pos_ = n;
-        }
+    struct Slot {
+        bool ready = false;
+        RgbImage img;
+        Tokens tail;      // tokens libmtmd puts between the image and the text
+        Tokens text;      // tokens in KV after the image
+        llama_pos text_pos = 0;
+        int cells = 0;    // KV cells used up to and including the image
+        int image_tokens = 0;
+        uint64_t used = 0;
+    };
+
+    static bool fail(const std::string & why) {
+        std::cerr << "[obuntu-inferd] " << why << "\n";
+        return false;
     }
 
+    llama_token tok(char c) const { return char_tok_[static_cast<unsigned char>(c)]; }
+
+    Tokens tokenize(const std::string & s) const {
+        Tokens t(s.size() + 8);
+        const int n = llama_tokenize(vocab_, s.c_str(), static_cast<int32_t>(s.size()), t.data(), static_cast<int32_t>(t.size()), false, true);
+        t.resize(static_cast<size_t>(std::max(0, n)));
+        return t;
+    }
+
+    bool load_image(Slot & s, RgbImage img, const Tokens & pre, Call & c, Clock::time_point t) {
+        const llama_seq_id seq = static_cast<llama_seq_id>(&s - slots_.data());
+        s.ready = false;
+        s.text.clear();
+        llama_memory_seq_rm(llama_get_memory(ctx_), seq, -1, -1);
+
+        Owned<mtmd_bitmap> bmp(mtmd_bitmap_init(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), img.data.data()));
+        Owned<mtmd_input_chunks> chunks(mtmd_input_chunks_init());
+        const char * marker = mtmd_default_marker();
+        mtmd_input_text in{marker, std::strlen(marker), false, true};
+        const mtmd_bitmap * bmps[1] = {bmp.get()};
+        if (mtmd_tokenize(mtmd_, chunks.get(), &in, bmps, 1) != 0) return fail("image preprocessing failed");
+
+        Tokens head = pre;
+        const mtmd_input_chunk * image = nullptr;
+        s.tail.clear();
+        for (size_t i = 0; i < mtmd_input_chunks_size(chunks.get()); ++i) {
+            const mtmd_input_chunk * ch = mtmd_input_chunks_get(chunks.get(), i);
+            if (mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+                size_t n = 0;
+                const llama_token * p = mtmd_input_chunk_get_tokens_text(ch, &n);
+                Tokens & dst = image ? s.tail : head;
+                dst.insert(dst.end(), p, p + n);
+            } else if (image) {
+                return fail("models that split an image into several chunks are not supported");
+            } else {
+                image = ch;
+            }
+        }
+        if (!image) return fail("no image chunk");
+        s.image_tokens = static_cast<int>(mtmd_input_chunk_get_n_tokens(image));
+        s.cells = static_cast<int>(head.size()) + s.image_tokens;
+        if (s.cells >= slot_ctx_) return fail("image does not fit the context");
+        c.prep_ms = ms_since(t);
+
+        t = Clock::now();
+        Owned<mtmd_batch> batch(mtmd_batch_init(mtmd_));
+        if (mtmd_batch_add_chunk(batch.get(), image) != 0 || mtmd_batch_encode(batch.get()) != 0) return fail("vision encode failed");
+#ifndef INFERD_HAS_BATCH_CHUNK
+        float * embd = mtmd_batch_get_output_embd(batch.get(), image);
+#endif
+        c.encode_ms = ms_since(t);
+
+        t = Clock::now();
+        s.text_pos = 0;
+        if (!feed(s, seq, head)) return false;
+        llama_pos past = static_cast<llama_pos>(head.size());
+        const int n_batch = static_cast<int>(llama_n_batch(ctx_));
+#ifdef INFERD_HAS_BATCH_CHUNK  // newer libmtmd: embeddings stay on the GPU
+        const int rc = mtmd_helper_decode_batch_chunk(mtmd_, ctx_, image, batch.get(), past, seq, n_batch, &past, nullptr, nullptr);
+#else
+        const int rc = mtmd_helper_decode_image_chunk(mtmd_, ctx_, image, embd, past, seq, n_batch, &past, nullptr, nullptr);
+#endif
+        if (rc != 0) return fail("image prefill failed");
+        llama_synchronize(ctx_);
+        c.image_ms = ms_since(t);
+        s.text.clear();
+        s.text_pos = past;
+        s.img = std::move(img);
+        s.ready = true;
+        return true;
+    }
+
+    // Decode tokens after what the slot already holds; logits for the last one.
+    bool feed(Slot & s, llama_seq_id seq, const Tokens & toks) {
+        if (!batch_) batch_.reset(llama_batch_ext_init(ctx_));
+        const size_t cap = llama_n_batch(ctx_);
+        for (size_t at = 0; at < toks.size(); at += cap) {
+            llama_batch_ext_clear(batch_.get());
+            const size_t end = std::min(toks.size(), at + cap);
+            for (size_t i = at; i < end; ++i) {
+                const int32_t idx = llama_batch_ext_add_token(batch_.get(), seq, toks[i]);
+                if (idx < 0) return fail("batch rejected a token");
+                const llama_pos pos = s.text_pos + static_cast<llama_pos>(s.text.size());
+                llama_batch_ext_set_pos(batch_.get(), idx, &pos);
+                if (i + 1 == toks.size()) llama_batch_ext_set_output_logits(batch_.get(), idx, true);
+                s.text.push_back(toks[i]);
+            }
+            if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_.get()) != 0) {
+                s.ready = false;
+                return fail("decode failed");
+            }
+        }
+        return true;
+    }
+
+    bool decode_point(Slot & s, llama_seq_id seq, PointGrammar & g, Call & c) {
+        Tokens pending;
+        for (std::string legal; !(legal = g.allowed()).empty();) {
+            char pick = legal[0];
+            double p = 1.0;
+            if (legal.size() > 1) {
+                if (!pending.empty()) {
+                    if (!feed(s, seq, pending)) return false;
+                    pending.clear();
+                    ++c.steps;
+                }
+                const float * logits = llama_get_logits_ith(ctx_, -1);
+                if (!logits) return false;
+                float best = -INFINITY;
+                for (char ch : legal) if (const float v = logits[tok(ch)]; v > best) { best = v; pick = ch; }
+                double z = 0;
+                for (char ch : legal) z += std::exp(static_cast<double>(logits[tok(ch)] - best));
+                p = 1.0 / z;
+                c.digit_p.push_back(static_cast<float>(p));
+            }
+            g.push(pick, p);
+            pending.push_back(tok(pick));
+        }
+        c.text = g.text();
+        c.confidence = g.confidence();
+        return true;
+    }
+
+    bool decode_free(Slot & s, llama_seq_id seq, bool point, int max_tokens, Call & c) {
+        const int n_vocab = llama_vocab_n_tokens(vocab_);
+        for (int i = 0; i < max_tokens; ++i) {
+            const float * logits = llama_get_logits_ith(ctx_, -1);
+            if (!logits) return false;
+            const llama_token best = static_cast<llama_token>(std::max_element(logits, logits + n_vocab) - logits);
+            if (llama_vocab_is_eog(vocab_, best)) break;
+            char piece[256];
+            const int n = llama_token_to_piece(vocab_, best, piece, sizeof(piece), 0, false);
+            if (n > 0) c.text.append(piece, static_cast<size_t>(n));
+            if (point && c.text.find('(') != std::string::npos && c.text.find(')') != std::string::npos) break;
+            if (!feed(s, seq, {best})) return false;
+            ++c.steps;
+        }
+        return true;
+    }
+
+    Options o_;
     llama_model * model_ = nullptr;
     const llama_vocab * vocab_ = nullptr;
     llama_context * ctx_ = nullptr;
     mtmd_context * mtmd_ = nullptr;
-    llama_sampler * sampler_ = nullptr;
-    llama_pos sys_prefix_pos_ = 0;
+    Owned<llama_batch_ext> batch_;
+    std::vector<Slot> slots_;
+    std::array<llama_token, 256> char_tok_{};
+    int slot_ctx_ = 0;
+    uint64_t clock_ = 0;
 };
 
+RgbImage draw_crosshair_crop(const RgbImage & src, Point pt, int size = 448) {
+    const Box b = crop_box_around(pt, src.w, src.h, size, size);
+    RgbImage im = crop_rgb(src, b);
+    const int lx = py_round(pt.x - b.x0), ly = py_round(pt.y - b.y0);
+    auto px = [&](int x, int y, const uint8_t * c) {
+        if (x >= 0 && y >= 0 && x < im.w && y < im.h) std::memcpy(&im.data[(static_cast<size_t>(y) * im.w + x) * 3], c, 3);
+    };
+    auto draw = [&](int thick, const uint8_t * col) {
+        const int rad = 14;
+        for (int dy = -rad - thick; dy <= rad + thick; ++dy)
+            for (int dx = -rad - thick; dx <= rad + thick; ++dx)
+                if (std::abs(std::hypot(dx, dy) - rad) <= thick * 0.6) px(lx + dx, ly + dy, col);
+        for (int t = -thick / 2; t <= thick / 2; ++t)
+            for (int d = 6; d <= 24; ++d) {
+                px(lx - d, ly + t, col);
+                px(lx + d, ly + t, col);
+                px(lx + t, ly - d, col);
+                px(lx + t, ly + d, col);
+            }
+    };
+    const uint8_t white[3] = {255, 255, 255}, red[3] = {255, 40, 40};
+    draw(3, white);
+    draw(1, red);
+    return im;
+}
+
+struct Request {
+    std::string instruction;
+    int crop_zoom, cascade_tight;
+    double agree, confident;
+    bool verify_tile;
+    std::optional<Point> start;  // "refine": stage 1 was answered elsewhere, start from its point
+};
+
+json call_json(const Call & c, const char * stage) {
+    auto r = [](double v) { return std::round(v * 100) / 100; };
+    return {{"stage", stage}, {"img", {c.img_w, c.img_h}}, {"image_tokens", c.image_tokens}, {"text_tokens", c.text_tokens},
+            {"cached", c.cached}, {"steps", c.steps}, {"prep_ms", r(c.prep_ms)}, {"encode_ms", r(c.encode_ms)},
+            {"image_ms", r(c.image_ms)}, {"text_ms", r(c.text_ms)}, {"decode_ms", r(c.decode_ms)}, {"confidence", c.confidence}, {"digit_p", c.digit_p}, {"text", c.text}};
+}
+
+json ground(Engine & eng, const RgbImage & full, const Request & rq) {
+    const auto t0 = Clock::now();
+    const int w = full.w, h = full.h;
+    json calls = json::array();
+    const std::string prompt = kPointPrompt + rq.instruction;
+    std::string raw;
+    double resize_ms = 0;
+    double sure = 0;
+    bool failed = false;  // the engine broke: never report that as "not on this screen"
+
+    // Ask about `im` (a view of the screen at `view`); returns the answer in screen pixels.
+    auto locate = [&](RgbImage im, Box view, const std::string & question, const char * stage) -> Point {
+        const auto t = Clock::now();
+        im = thumbnail(im, eng.options().max_edge);
+        resize_ms += ms_since(t);
+        const auto c = eng.ask(std::move(im), question, true, 48);
+        if (!c) {
+            failed = true;
+            return {};
+        }
+        calls.push_back(call_json(*c, stage));
+        const Point p = parse_point_1000(c->text, view.w(), view.h());
+        if (!p.valid) return {};
+        raw = c->text;
+        sure = c->confidence;
+        return {view.x0 + p.x, view.y0 + p.y, true};
+    };
+    auto confirm = [&](Point p) {
+        const std::string q = "Look at the red crosshair in this zoomed desktop screenshot. "
+                              "Is the center of the red crosshair pointing directly at the UI element for: " + rq.instruction +
+                              "\nAnswer ONLY YES or NO.";
+        const auto c = eng.ask(draw_crosshair_crop(full, p), q, false, 8);
+        failed |= !c;
+        if (c) calls.push_back(call_json(*c, "verify"));
+        return c ? parse_yes_no(c->text) : -1;
+    };
+
+    int stages = 0;
+    bool rescued = false;
+    Point pt;
+    if (rq.start) {
+        pt = *rq.start;
+    } else {
+        pt = locate(full, {0, 0, w, h}, prompt, "screen");
+        ++stages;
+    }
+    if (pt.valid && sure < rq.confident && rq.crop_zoom > 0 && std::max(w, h) >= static_cast<int>(rq.crop_zoom * 1.4)) {
+        const Point p1 = pt;
+        const Box b2 = crop_box_around(p1, w, h, rq.crop_zoom, static_cast<int>(rq.crop_zoom * 0.65));
+        const Point p2 = locate(crop_rgb(full, b2), b2, prompt, "crop");
+        ++stages;
+        if (p2.valid) {
+            pt = p2;
+            if (rq.cascade_tight > 0 && needs_tight_refinement(p1, p2, b2, w, h, rq.agree)) {
+                const Box b3 = crop_box_around(p2, w, h, rq.cascade_tight, static_cast<int>(rq.cascade_tight * 0.65));
+                const Point p3 = locate(crop_rgb(full, b3), b3, prompt, "tight");
+                ++stages;
+                if (p3.valid) pt = p3;
+            }
+        }
+    }
+
+    if (rq.verify_tile && pt.valid && std::max(w, h) >= 1600 && confirm(pt) == 0) {
+        const std::string q = "You are a GUI agent inspecting one zoomed quadrant of a desktop screen. "
+                              "If the UI element for the instruction below is clearly visible in this quadrant, "
+                              "answer ONLY with its click point as (x, y) from 0 to 1000. "
+                              "If the element is NOT in this quadrant, answer ONLY: NONE\nInstruction: " + rq.instruction;
+        for (const Box & qb : quadrant_tiles(w, h)) {
+            const auto c = eng.ask(thumbnail(crop_rgb(full, qb), eng.options().max_edge), q, false, 48);
+            failed |= !c;
+            if (!c) continue;
+            calls.push_back(call_json(*c, "tile"));
+            const Point qp = parse_point_1000(c->text, qb.w(), qb.h());
+            if (!qp.valid) continue;  // "NONE"
+            const Point cand{qb.x0 + qp.x, qb.y0 + qp.y, true};
+            if (confirm(cand) != 1) continue;
+            const Box rb = crop_box_around(cand, w, h, 512, 332);
+            const Point rp = locate(crop_rgb(full, rb), rb, prompt, "tight");
+            pt = rp.valid ? rp : cand;
+            rescued = true;
+            ++stages;
+            break;
+        }
+    }
+    if (failed) return {{"ok", false}, {"error", "engine_failed"}};
+    return {{"ok", pt.valid}, {"x", pt.x}, {"y", pt.y}, {"stages", stages}, {"tile_rescued", rescued},
+            {"ms", ms_since(t0)}, {"resize_ms", resize_ms}, {"raw", raw}, {"calls", calls}};
+}
+
 bool read_exact(int fd, void * dst, size_t n) {
-    uint8_t * p = static_cast<uint8_t *>(dst);
+    auto * p = static_cast<uint8_t *>(dst);
     while (n > 0) {
-        ssize_t r = ::read(fd, p, n);
+        const ssize_t r = ::read(fd, p, n);
+        if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return false;
         p += r;
         n -= static_cast<size_t>(r);
@@ -466,9 +503,10 @@ bool read_exact(int fd, void * dst, size_t n) {
 }
 
 bool write_exact(int fd, const void * src, size_t n) {
-    const uint8_t * p = static_cast<const uint8_t *>(src);
+    const auto * p = static_cast<const uint8_t *>(src);
     while (n > 0) {
-        ssize_t w = ::write(fd, p, n);
+        const ssize_t w = ::write(fd, p, n);
+        if (w < 0 && errno == EINTR) continue;
         if (w <= 0) return false;
         p += w;
         n -= static_cast<size_t>(w);
@@ -476,128 +514,149 @@ bool write_exact(int fd, const void * src, size_t n) {
     return true;
 }
 
-} // namespace
+// Frame: u32 json length, json, u32 pixel length, RGB24 pixels -> u32 json length, json.
+json handle(Engine & eng, int fd) {
+    const auto error = [](const char * why) { return json{{"ok", false}, {"error", why}}; };
+    constexpr uint32_t kMaxPixels = 16384u * 8192u;
+    uint32_t meta_len = 0, rgb_len = 0;
+    if (!read_exact(fd, &meta_len, 4) || meta_len == 0 || meta_len > (1u << 20)) return error("bad_header");
+    std::string text(meta_len, '\0');
+    if (!read_exact(fd, text.data(), meta_len) || !read_exact(fd, &rgb_len, 4)) return error("bad_header");
+    const json m = json::parse(text, nullptr, false);
+    if (!m.is_object()) return error("bad_json");
+    const auto t = Clock::now();
+    try {
+        const std::string op = m.value("op", "ground");
+        if (op == "health") return {{"ok", true}, {"status", "ok"}, {"model", eng.options().model}, {"protocol", 2}};
+        const int64_t w = m.value("w", int64_t{0}), h = m.value("h", int64_t{0});
+        if ((op != "ground" && op != "refine") || w < 16 || h < 16 || w > 16384 || h > 16384 || w * h > kMaxPixels ||
+            static_cast<int64_t>(rgb_len) != w * h * 3) {
+            return error("invalid_frame");
+        }
+        RgbImage im{static_cast<int>(w), static_cast<int>(h), std::vector<uint8_t>(rgb_len)};
+        if (!read_exact(fd, im.data.data(), rgb_len)) return error("short_frame");
+        const double recv_ms = ms_since(t);
+        const Options & o = eng.options();
+        Request rq{m.value("instruction", ""), m.value("crop_zoom", o.crop_zoom), m.value("cascade_tight", o.cascade_tight),
+                   m.value("agree", o.agree), m.value("confident", o.confident), m.value("verify_tile", o.verify_tile ? 1 : 0) != 0, std::nullopt};
+        if (op == "refine") {
+            const double x = m.at("x").get<double>(), y = m.at("y").get<double>();
+            if (!(x >= 0 && y >= 0 && x < w && y < h)) return error("point_off_screen");
+            rq.start = Point{x, y, true};
+        }
+        json r = ground(eng, im, rq);
+        r["recv_ms"] = recv_ms;
+        return r;
+    } catch (const std::exception &) {  // wrong JSON types: the client's mistake, not ours
+        return error("bad_request");
+    }
+}
+
+// Resolved before the model loads, so a bad path fails at once.
+bool socket_address(std::string path, sockaddr_un & addr) {
+    if (path.empty()) {
+        const char * xdg = std::getenv("XDG_RUNTIME_DIR");
+        if (!xdg || !*xdg) {
+            std::cerr << "[obuntu-inferd] XDG_RUNTIME_DIR is not set: pass --socket\n";
+            return false;
+        }
+        path = std::string(xdg) + "/obuntu-inferd.sock";
+    }
+    addr = {};
+    addr.sun_family = AF_UNIX;
+    if (path.size() >= sizeof(addr.sun_path)) {
+        std::cerr << "[obuntu-inferd] socket path too long\n";
+        return false;
+    }
+    std::memcpy(addr.sun_path, path.c_str(), path.size());
+    return true;
+}
+
+int serve(Engine & eng, const sockaddr_un & addr) {
+    ::unlink(addr.sun_path);
+    const int srv = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const mode_t old = ::umask(0177);  // screens are private: this user only
+    const bool up = srv >= 0 && ::bind(srv, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0 && ::listen(srv, 16) == 0;
+    ::umask(old);
+    if (!up) {
+        std::perror("[obuntu-inferd] socket");
+        return 1;
+    }
+    std::signal(SIGPIPE, SIG_IGN);  // a client that hangs up must not stop the engine
+    std::cerr << "[obuntu-inferd] listening on " << addr.sun_path << "\n";
+    while (true) {
+        const int fd = ::accept4(srv, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd < 0) continue;
+        const timeval limit{5, 0};  // a stalled client must not block the next one
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+        const std::string out = handle(eng, fd).dump(-1, ' ', false, json::error_handler_t::replace);
+        const uint32_t n = static_cast<uint32_t>(out.size());
+        if (write_exact(fd, &n, 4)) write_exact(fd, out.data(), n);
+        ::close(fd);
+    }
+}
+
+int usage(int rc) {
+    (rc ? std::cerr : std::cout) <<
+        "obuntu-inferd -m MODEL.gguf --mmproj MMPROJ.gguf [--socket PATH | --bench-rgb FILE --bench-w W --bench-h H]\n"
+        "  --ngl N --ctx N --slots N --threads N --ubatch N --image-min-tokens N --image-max-tokens N --max-edge N\n"
+        "  --crop-zoom N --cascade-tight N --agree F --confident F --verify-tile --free-decode --no-screen-cache\n"
+        "  --bench-instr TEXT --bench-iters N\n";
+    return rc;
+}
+
+}  // namespace
 
 int main(int argc, char ** argv) {
-    std::string model_path;
-    std::string mmproj_path;
-    std::string sock_path;
-    std::string bench_rgb;
-    std::string bench_instr = "Click Save";
-    int bench_w = 0, bench_h = 0, bench_iters = 3;
-    int n_gpu_layers = 99, n_ctx = 4096, n_threads = 6, image_min_tokens = 1024;
-    int crop_zoom = 1024, cascade_tight = 512;
-    bool verify_tile = false;
-
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : ""; };
-        if (a == "-m" || a == "--model") model_path = next();
-        else if (a == "--mmproj") mmproj_path = next();
-        else if (a == "--socket") sock_path = next();
-        else if (a == "--ngl") n_gpu_layers = std::stoi(next());
-        else if (a == "--ctx") n_ctx = std::stoi(next());
-        else if (a == "--threads") n_threads = std::stoi(next());
-        else if (a == "--image-min-tokens") image_min_tokens = std::stoi(next());
-        else if (a == "--crop-zoom") crop_zoom = std::stoi(next());
-        else if (a == "--cascade-tight") cascade_tight = std::stoi(next());
-        else if (a == "--verify-tile") verify_tile = true;
-        else if (a == "--bench-rgb") bench_rgb = next();
-        else if (a == "--bench-w") bench_w = std::stoi(next());
-        else if (a == "--bench-h") bench_h = std::stoi(next());
-        else if (a == "--bench-instr") bench_instr = next();
-        else if (a == "--bench-iters") bench_iters = std::stoi(next());
-        else if (a == "-h" || a == "--help") {
-            std::cout << "obuntu-inferd -m MODEL.gguf --mmproj MMPROJ.gguf [--socket PATH | --bench-rgb FILE --bench-w W --bench-h H]\n";
-            return 0;
+    Options o;
+    const std::vector<std::pair<std::string, std::string *>> strs = {
+        {"-m", &o.model}, {"--model", &o.model}, {"--mmproj", &o.mmproj}, {"--socket", &o.socket},
+        {"--bench-rgb", &o.bench_rgb}, {"--bench-instr", &o.bench_instr}};
+    const std::vector<std::pair<std::string, int *>> ints = {
+        {"--ngl", &o.ngl}, {"--ctx", &o.ctx}, {"--slots", &o.slots}, {"--threads", &o.threads}, {"--ubatch", &o.ubatch},
+        {"--image-min-tokens", &o.image_min_tokens}, {"--image-max-tokens", &o.image_max_tokens}, {"--max-edge", &o.max_edge},
+        {"--crop-zoom", &o.crop_zoom}, {"--cascade-tight", &o.cascade_tight}, {"--bench-w", &o.bench_w},
+        {"--bench-h", &o.bench_h}, {"--bench-iters", &o.bench_iters}};
+    try {
+        for (int i = 1; i < argc; ++i) {
+            const std::string a = argv[i];
+            auto named = [&](auto & table) {
+                return std::find_if(table.begin(), table.end(), [&](auto & e) { return e.first == a; });
+            };
+            if (a == "-h" || a == "--help") return usage(0);
+            if (a == "--verify-tile") o.verify_tile = true;
+            else if (a == "--free-decode") o.free_decode = true;
+            else if (a == "--no-screen-cache") o.screen_cache = false;
+            else if (i + 1 >= argc) return usage(2);
+            else if (auto s = named(strs); s != strs.end()) *s->second = argv[++i];
+            else if (auto n = named(ints); n != ints.end()) *n->second = std::stoi(argv[++i]);
+            else if (a == "--agree") o.agree = std::stod(argv[++i]);
+            else if (a == "--confident") o.confident = std::stod(argv[++i]);
+            else return usage(2);
         }
+    } catch (const std::exception &) {
+        return usage(2);
     }
+    if (o.model.empty() || o.mmproj.empty() || o.slots < 1) return usage(2);
 
-    if (model_path.empty()) {
-        std::cerr << "Error: -m MODEL.gguf is required\n";
-        return 2;
-    }
-
-    ObuntuInferEngine eng;
-    if (!eng.init(model_path, mmproj_path, n_gpu_layers, n_ctx, n_threads, image_min_tokens)) {
-        return 1;
-    }
-    std::cerr << "[obuntu-inferd] ready (pinned_prefix_tokens=" << eng.pinned_prefix_tokens()
-              << ", ngl=" << n_gpu_layers << ", image_min_tokens=" << image_min_tokens << ")\n";
-
-    if (!bench_rgb.empty()) {
-        std::ifstream f(bench_rgb, std::ios::binary);
-        if (!f) { std::cerr << "Cannot open " << bench_rgb << "\n"; return 1; }
-        RgbImage im{bench_w, bench_h, std::vector<uint8_t>(static_cast<size_t>(bench_w) * bench_h * 3)};
-        f.read(reinterpret_cast<char *>(im.data.data()), static_cast<std::streamsize>(im.data.size()));
-        for (int it = 0; it < bench_iters; ++it) {
-            auto r = eng.ground_cascade(im, bench_instr, crop_zoom, cascade_tight, verify_tile);
-            std::cout << "{\"iter\":" << (it + 1)
-                      << ",\"valid\":" << (r.pt.valid ? "true" : "false")
-                      << ",\"x\":" << r.pt.x << ",\"y\":" << r.pt.y
-                      << ",\"stages\":" << r.stages
-                      << ",\"ms\":" << r.ms
-                      << ",\"raw\":\"" << json_escape(r.raw) << "\"}\n" << std::flush;
-        }
-        return 0;
-    }
-
-    if (sock_path.empty()) {
-        const char * xdg = std::getenv("XDG_RUNTIME_DIR");
-        sock_path = std::string(xdg ? xdg : "/tmp") + "/obuntu-inferd.sock";
-    }
-    ::unlink(sock_path.c_str());
-    int srv = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (srv < 0) { std::perror("socket"); return 1; }
     sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
-    if (::bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
-        std::perror("bind");
+    if (o.bench_rgb.empty() && !socket_address(o.socket, addr)) return 1;
+    Engine eng(o);
+    if (!eng.init()) return 1;
+    std::cerr << "[obuntu-inferd] ready (ngl=" << o.ngl << ", slots=" << o.slots << ", ctx=" << o.ctx
+              << ", forced_decode=" << !eng.options().free_decode << ")\n";
+    if (o.bench_rgb.empty()) return serve(eng, addr);
+
+    RgbImage im{o.bench_w, o.bench_h, std::vector<uint8_t>(static_cast<size_t>(o.bench_w) * o.bench_h * 3)};
+    std::ifstream f(o.bench_rgb, std::ios::binary);
+    if (im.data.empty() || !f.read(reinterpret_cast<char *>(im.data.data()), static_cast<std::streamsize>(im.data.size()))) {
+        std::cerr << "cannot read " << o.bench_rgb << "\n";
         return 1;
     }
-    if (::listen(srv, 16) != 0) { std::perror("listen"); return 1; }
-    std::cerr << "[obuntu-inferd] listening on unix://" << sock_path << "\n";
-
-    while (true) {
-        int cli = ::accept(srv, nullptr, nullptr);
-        if (cli < 0) continue;
-        uint32_t meta_len = 0;
-        if (read_exact(cli, &meta_len, 4) && meta_len > 0 && meta_len < (1u << 20)) {
-            std::string meta(meta_len, '\0');
-            uint32_t rgb_len = 0;
-            if (read_exact(cli, meta.data(), meta_len) && read_exact(cli, &rgb_len, 4)) {
-                int w = extract_json_int(meta, "w", 0);
-                int h = extract_json_int(meta, "h", 0);
-                int cz = extract_json_int(meta, "crop_zoom", crop_zoom);
-                int ct = extract_json_int(meta, "cascade_tight", cascade_tight);
-                int vt = extract_json_int(meta, "verify_tile", verify_tile ? 1 : 0);
-                std::string instr = extract_json_str(meta, "instruction").value_or("");
-                std::string resp;
-                if (w > 0 && h > 0 && rgb_len == static_cast<uint32_t>(w) * h * 3) {
-                    RgbImage im{w, h, std::vector<uint8_t>(rgb_len)};
-                    if (read_exact(cli, im.data.data(), rgb_len)) {
-                        auto r = eng.ground_cascade(im, instr, cz, ct, vt != 0);
-                        std::ostringstream os;
-                        os << "{\"ok\":" << (r.pt.valid ? "true" : "false")
-                           << ",\"x\":" << r.pt.x << ",\"y\":" << r.pt.y
-                           << ",\"stages\":" << r.stages
-                           << ",\"tile_rescued\":" << (r.tile_rescued ? "true" : "false")
-                           << ",\"ms\":" << r.ms
-                           << ",\"raw\":\"" << json_escape(r.raw) << "\"}";
-                        resp = os.str();
-                    }
-                } else if (extract_json_str(meta, "op").value_or("") == "health") {
-                    resp = "{\"status\":\"ok\",\"pinned_prefix_tokens\":" + std::to_string(eng.pinned_prefix_tokens()) + "}";
-                } else {
-                    resp = "{\"ok\":false,\"error\":\"invalid_frame\"}";
-                }
-                uint32_t rlen = static_cast<uint32_t>(resp.size());
-                write_exact(cli, &rlen, 4);
-                write_exact(cli, resp.data(), rlen);
-            }
-        }
-        ::close(cli);
+    for (int i = 0; i < o.bench_iters; ++i) {
+        std::cout << ground(eng, im, {o.bench_instr, o.crop_zoom, o.cascade_tight, o.agree, o.confident, o.verify_tile, std::nullopt}).dump(
+                         -1, ' ', false, json::error_handler_t::replace) << std::endl;
     }
     return 0;
 }

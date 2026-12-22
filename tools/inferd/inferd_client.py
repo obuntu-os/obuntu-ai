@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-copy binary Unix-socket client for native C++20 `obuntu-inferd`."""
+"""Unix-socket client for `obuntu-inferd` (length-prefixed JSON plus raw RGB24, no image encoding)."""
 from __future__ import annotations
 
 import json
@@ -49,9 +49,15 @@ def ground_rgb(
     cascade_tight: int = 512,
     verify_tile: bool = False,
     sock_path: str | None = None,
+    agree: float = 0.03,
+    start: tuple[float, float] | None = None,
+    timeout: float = 30.0,
 ) -> dict[str, Any]:
+    """Find `instruction` on the screen. With `start` (a pixel) stage 1 is skipped and only the zoom stages run."""
     return call_inferd(
         {
+            **({"op": "refine", "x": start[0], "y": start[1]} if start else {"op": "ground"}),
+            "agree": agree,
             "w": width,
             "h": height,
             "instruction": instruction,
@@ -61,4 +67,5 @@ def ground_rgb(
         },
         rgb_bytes=rgb_bytes,
         sock_path=sock_path,
+        timeout=timeout,
     )
