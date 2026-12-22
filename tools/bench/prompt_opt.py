@@ -11,6 +11,8 @@ runtime JSON schema, thinking off, temperature 0.
     python3 tools/bench/prompt_opt.py propose --data ~/obuntu-models/intent-kinds --work W --proposer-gguf Q.gguf
     # 2. search: score the candidates on the DEV sample of the TRAIN split, pick the best within the token budget
     python3 tools/bench/prompt_opt.py search  --data ~/obuntu-models/intent-kinds --work W --serve auto
+    # 2b. round 2: best kind accuracy with set-capability and open_app-target no worse than now (DEV), same budget
+    python3 tools/bench/prompt_opt.py constrained --data ~/obuntu-models/intent-kinds --work W2
     # 3. judge the winner ONCE on the full held-out split against the current prompt, per request, then the gate
     python3 tools/bench/prompt_opt.py final   --data ~/obuntu-models/intent-kinds --work W --serve auto
     # inspect without a model
@@ -251,12 +253,14 @@ def _pick_one(rows: list[dict[str, Any]], rng: random.Random, taken: set[str]) -
     return None
 
 
-def contrast_examples(pool: list[dict[str, Any]], n: int, seed: int = SEED) -> list[dict[str, Any]]:
+def contrast_examples(pool: list[dict[str, Any]], n: int, seed: int = SEED, set_weight: bool = False) -> list[dict[str, Any]]:
     """n requests that contrast the kinds that get confused, in this order, drawn only from POOL rows:
       1  "open the <x> settings" (open_app) next to a `set` request about <x>
       2  an in-app request next to the open_app request for the same app ("skip this song" / "open spotify")
       3  an "open ..." request that is in-app ("open a new tab"), a negation, an open_url, a bare value
-    Deterministic for (pool, n, seed)."""
+    set_weight: every other example is a `set` request, each for a different capability (round 2: the
+    examples a model copies a capability id from).
+    Deterministic for (pool, n, seed, set_weight)."""
     rng = random.Random(f"contrast|{seed}")
     taken: set[str] = set()
     by = lambda f: [r for r in pool if f(r)]  # noqa: E731
@@ -269,6 +273,7 @@ def contrast_examples(pool: list[dict[str, Any]], n: int, seed: int = SEED) -> l
     neg = by(lambda r: r["category"] == "set" and "hard:negation" in r["tags"])
     urls = by(lambda r: r["category"] == "open_url")
     out: list[dict[str, Any]] = []
+    caps: set[str] = set()
 
     def add(r: dict[str, Any] | None) -> None:
         if r is not None:
@@ -281,7 +286,16 @@ def contrast_examples(pool: list[dict[str, Any]], n: int, seed: int = SEED) -> l
         panel = (p["accept"][0] or "").split()[0] if p["accept"] else ""
         mates = [r for r in sets if panel and panel in r["text"].lower()] or sets
         add(p)
-        add(_pick_one(mates, rng, taken))
+        mate = _pick_one(mates, rng, taken)
+        add(mate)
+        if mate is not None:
+            caps.add(mate["first"]["capability"])
+
+    def set_new() -> None:
+        r = _pick_one([x for x in sets if x["first"]["capability"] not in caps], rng, taken)
+        if r is not None:
+            caps.add(r["first"]["capability"])
+            add(r)
 
     def app_pair(background: bool) -> None:
         r = _pick_one(in_bg if background else in_fg, rng, taken)
@@ -295,6 +309,10 @@ def contrast_examples(pool: list[dict[str, Any]], n: int, seed: int = SEED) -> l
                                        lambda: add(_pick_one(in_open, rng, taken)), lambda: add(_pick_one(neg, rng, taken)),
                                        lambda: add(_pick_one(urls, rng, taken)), lambda: add(_pick_one(in_open, rng, taken)),
                                        lambda: app_pair(False), lambda: add(_pick_one(sets, rng, taken))]
+    if set_weight:
+        steps = [panel_pair, set_new, lambda: app_pair(False), set_new, lambda: add(_pick_one(in_open, rng, taken)), set_new,
+                 panel_pair, lambda: app_pair(True), lambda: add(_pick_one(neg, rng, taken)), set_new,
+                 lambda: add(_pick_one(urls, rng, taken))]
     for step in itertools.cycle(steps):
         if len(out) >= n or len(taken) > 6 * n + 40:
             break
@@ -392,6 +410,63 @@ def with_proposals(base: Draft, proposals: dict[str, str], best_f: str | None, p
     block, ids = fewshot_variants(pool, seed)[best_f.removesuffix("@end")]
     return [make(base.with_block("end", text, f"K:{name}@end").with_block("end", block, best_f), ids, "proposed by a local model")
             for name, text in proposals.items()]
+
+
+# ------------------------------------------------------------------------------------------------ round 2
+COPY_REMINDER = "For set, copy the capability id exactly from Settings: below."
+
+
+def fewshot_variants_r2(pool: list[dict[str, Any]], seed: int = SEED) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Round-2 example blocks: the round-1 winner's 8 contrasts, 6 plain, and 4 / 6 with `set` contrasts weighted in."""
+    out = {}
+    for label, n, weighted in (("F:contrast8", 8, False), ("F:contrast6", 6, False), ("F:cset6", 6, True), ("F:cset4", 4, True)):
+        rows = contrast_examples(pool, n, seed, set_weight=weighted)
+        out[label] = (fewshot_block(rows), tuple(r["id"] for r in rows))
+    return out
+
+
+def constrained_candidates(base: Draft, pool: list[dict[str, Any]], seed: int = SEED) -> list[Candidate]:
+    """Round 2 (docs/models/prompt-optimisation.md): the round-1 winner's pieces (the settings-page rule `K:panel`,
+    the contrast examples) with the rule and the examples BEFORE the settings catalog, so the catalog is the last
+    thing before the user turn; fewer examples with `set` contrasts weighted in; and a one-line reminder to copy the
+    capability id from the catalog. The first candidate is the round-1 winner itself, as the reference."""
+    rule, shots = KIND_RULES["panel"], fewshot_variants_r2(pool, seed)
+
+    def build(parts: list[tuple[str, str]], reminder: bool = False) -> Candidate:
+        d, ids = base, ()
+        for label, slot in parts:
+            if label == "K:panel":
+                d = d.with_block(slot, rule, f"K:panel@{slot}")
+            else:
+                d = d.with_block(slot, shots[label][0], f"{label}@{slot}")
+                ids = shots[label][1]
+        if reminder:
+            d = d.with_block("after_settings", COPY_REMINDER, "R:copy@after_settings")
+        return make(d, ids)
+
+    A, R, E_ = "after_settings", "after_rules", "end"
+    plans: list[tuple[list[tuple[str, str]], bool]] = [
+        ([("K:panel", E_), ("F:contrast8", E_)], False),              # round-1 winner
+        ([("K:panel", A), ("F:contrast8", A)], False),
+        ([("K:panel", R), ("F:contrast8", A)], False),
+        ([("K:panel", A), ("F:contrast6", A)], False),
+        ([("K:panel", A), ("F:cset6", A)], False),
+        ([("K:panel", A), ("F:cset4", A)], False),
+        ([("K:panel", R), ("F:cset6", A)], False),
+        ([("F:cset6", A)], False),
+        ([("K:panel", A)], True),
+        ([("K:panel", A), ("F:cset6", A)], True),
+        ([("K:panel", A), ("F:cset4", A)], True),
+        ([("K:panel", R), ("F:cset6", A)], True),
+        ([("K:panel", A), ("F:contrast8", A)], True),                 # over the round-1 budget by the reminder's tokens
+    ]
+    return [build(parts, rem) for parts, rem in plans]
+
+
+def constrained_ranking(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Eligible (within budget, no drop at all on set capability or open_app target against the current prompt on
+    DEV) first, then kind accuracy, then fewer tokens."""
+    return sorted(results, key=lambda r: (bool(r["ineligible"]), -r["scores"]["kind"], r["tokens"], r["name"]))
 
 
 # ------------------------------------------------------------------------------------------------ budget
@@ -798,6 +873,67 @@ def cmd_search(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_constrained(a: argparse.Namespace) -> int:
+    """Round 2: maximise DEV kind accuracy subject to set-capability and open_app-target accuracy >= the current
+    prompt's on DEV (--max-drop 0) and tokens <= the budget. Every candidate is scored on all of DEV."""
+    term_to_exit()
+    work = pathlib.Path(a.work).expanduser()
+    work.mkdir(parents=True, exist_ok=True)
+    splits = load_splits(a.data.expanduser(), a.dev_n, a.tune_n, a.seed)
+    dev, pool = splits["dev"], splits["pool"]
+    base_draft = Draft(split_prompt(runtime_prompt()))
+    log = work / "search.log"
+
+    def say(msg: str) -> None:
+        print(msg, flush=True)
+        with log.open("a") as f:
+            f.write(msg + "\n")
+
+    cands = [make(base_draft)] + constrained_candidates(base_draft, pool, a.seed)
+    known = {c.sha: c for c in cands}
+    with Serving(a.actor_gguf, a.port, threads=a.threads, memory=a.memory, parallel=a.parallel, servers=a.servers,
+                 engine=a.engine, endpoint=a.endpoint) as s:
+        chat = new_chat(s)
+        base_tokens = chat.count_tokens(cands[0].system)
+        limit = budget(base_tokens, a.extra_tokens)
+        say(f"round 2: DEV {len(dev)} rows, train split only; current prompt {base_tokens} tokens, budget {limit}; "
+            f"constraint: set-capability and open_app-target >= current on DEV")
+        results = []
+        for c in cands:
+            tokens = chat.count_tokens(c.system)
+            if not within_budget(tokens, base_tokens, a.extra_tokens):
+                say(f"[r2] {c.name:70s} {tokens:5d} tok  SKIPPED: over the token budget {limit}")
+                results.append({"name": c.name, "sha": c.sha, "edits": list(c.edits), "tokens": tokens, "skipped": "over the token budget",
+                                "scores": {"kind": 0.0}, "ineligible": ["over the token budget"]})
+                continue
+            r = evaluate_candidate(chat, c, dev, work, a.servers * a.parallel, tokens)
+            results.append(r)
+            d = r["scores"]
+            say(f"[r2] {c.name:70s} {tokens:5d} tok  kind {pct(d['kind'])}  set-cap {pct(d['set_capability'])}  "
+                f"app-target {pct(d['open_app_target'])}  {r['seconds']:.0f}s")
+    base_res = results[0]
+    base_res["ineligible"] = []
+    for r in results[1:]:
+        if not r.get("skipped"):
+            r["ineligible"] = eligible(r["scores"], base_res["scores"], r["tokens"], base_tokens, a.extra_tokens, a.max_drop)
+            r["vs_base"] = paired_vs_base(base_res["suites"]["kind"], r["suites"]["kind"])
+    ranked = constrained_ranking(results)
+    best = ranked[0]
+    best_cand = known[best["sha"]]
+    (work / "best_prompt.json").write_text(json.dumps({"name": best_cand.name, "sha": best_cand.sha, "system": best_cand.system,
+                                                        "edits": list(best_cand.edits), "examples": list(best_cand.examples)}, indent=1))
+    (work / "best_prompt.txt").write_text(best_cand.system)
+    (work / "base_prompt.txt").write_text(base_draft.render())
+    (work / "search.json").write_text(json.dumps({
+        "round": 2, "dev_rows": len(dev), "seed": a.seed, "extra_tokens": a.extra_tokens, "max_drop_pts": a.max_drop,
+        "base_tokens": base_tokens, "best": best["name"], "best_vs_base_on_dev": best.get("vs_base"),
+        "dev": [{k: v for k, v in r.items() if k != "suites"} for r in ranked]}, indent=1))
+    for r in ranked:
+        say(f"rank {r['name']:70s} kind {pct(r['scores']['kind'])}  {'; '.join(r['ineligible']) or 'eligible'}")
+    say(f"best on DEV under the constraints: {best['name']}  {best.get('vs_base')}")
+    return 0
+
+
 # ------------------------------------------------------------------------------------------------ final
 def cmd_final(a: argparse.Namespace) -> int:
     """The only place the held-out split is opened: the winner and the current prompt, once each, per request."""
@@ -921,12 +1057,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--llm-combine", type=int, default=2, help="proposals that are also tried next to the best few-shot block")
     p.add_argument("--extra-tokens", type=int, default=450, help="token budget: the current prompt plus this many")
     p.add_argument("--max-drop", type=float, default=1.0, help="largest DEV drop (points) of set-capability or open_app-target accuracy")
+    p = sub.add_parser("constrained", help="round 2: best DEV kind accuracy with set-capability and open_app-target no worse than the current prompt")
+    common(p)
+    serving(p)
+    p.add_argument("--extra-tokens", type=int, default=291, help="token budget: the current prompt plus this many (291 = the round-1 winner's 921)")
+    p.add_argument("--max-drop", type=float, default=0.0, help="largest DEV drop (points) of set-capability or open_app-target accuracy")
     p = sub.add_parser("final", help="the winner vs the current prompt on the full held-out split, then promotion_gate.py")
     common(p)
     serving(p)
     p.add_argument("--force", action="store_true")
     a = ap.parse_args(argv)
-    return {"candidates": cmd_candidates, "propose": cmd_propose, "search": cmd_search, "final": cmd_final}[a.cmd](a)
+    return {"candidates": cmd_candidates, "propose": cmd_propose, "search": cmd_search, "constrained": cmd_constrained, "final": cmd_final}[a.cmd](a)
 
 
 if __name__ == "__main__":

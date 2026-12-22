@@ -303,6 +303,56 @@ class Records(Data):
                 E.load_prompt_file(t)
 
 
+class RoundTwo(Data):
+    """Round 2: the rule and the examples go before the settings catalog; set contrasts weighted in; the constraint."""
+
+    def cands(self, seed=7):
+        return P.constrained_candidates(P.Draft(P.split_prompt(SYSTEM)), self.splits["pool"], seed)
+
+    def test_deterministic_and_the_first_candidate_is_the_round_one_winner(self):
+        a, b = self.cands(), self.cands()
+        self.assertEqual([(c.name, c.system) for c in a], [(c.name, c.system) for c in b])
+        self.assertEqual(len({c.sha for c in a}), len(a))
+        self.assertEqual(a[0].name, "K:panel@end+F:contrast8@end")
+        r1 = P.Draft(P.split_prompt(SYSTEM)).with_block("end", P.KIND_RULES["panel"], "K:panel@end")
+        r1 = r1.with_block("end", P.fewshot_variants(self.splits["pool"])["F:contrast8"][0], "F:contrast8@end")
+        self.assertEqual(a[0].system, r1.render())
+
+    def test_catalog_is_the_last_thing_before_the_user_turn_unless_placed_at_the_end(self):
+        for c in self.cands()[1:]:
+            tail = c.system[c.system.rindex("Settings: "):]
+            self.assertEqual(tail, P.split_prompt(SYSTEM).catalog, c.name)       # nothing after the catalog
+            self.assertLess(c.system.index("Opening a settings page is open_app") if "K:panel" in c.name else 0,
+                            c.system.rindex("Settings: "))
+
+    def test_set_weighted_examples_have_more_set_requests_with_different_capabilities(self):
+        pool = self.splits["pool"]
+        plain, weighted = P.contrast_examples(pool, 6), P.contrast_examples(pool, 6, set_weight=True)
+        n_set = lambda rows: sum(r["category"] == "set" for r in rows)  # noqa: E731
+        self.assertGreater(n_set(weighted), n_set(plain) - 1)
+        self.assertGreaterEqual(n_set(weighted), 3)
+        caps = [r["first"]["capability"] for r in weighted if r["category"] == "set"]
+        self.assertEqual(len(caps), len(set(caps)))
+        self.assertEqual([r["id"] for r in weighted], [r["id"] for r in P.contrast_examples(pool, 6, set_weight=True)])
+        self.assertLessEqual({r["id"] for r in weighted}, {r["id"] for r in pool})
+
+    def test_reminder_names_the_catalog_and_sits_before_it(self):
+        withr = [c for c in self.cands() if "R:copy" in c.name]
+        self.assertTrue(withr)
+        for c in withr:
+            self.assertLess(c.system.index(P.COPY_REMINDER), c.system.rindex("Settings: "))
+        self.assertIn("copy the capability id exactly from Settings:", P.COPY_REMINDER)
+
+    def test_constraint_rejects_any_drop_and_the_budget_binds(self):
+        base = {"kind": 0.8, "set_capability": 0.7, "open_app_target": 0.5}
+        self.assertEqual(P.eligible(dict(base, kind=0.9, open_app_target=0.6), base, 900, 630, 291, 0.0), [])
+        self.assertTrue(P.eligible(dict(base, kind=0.9, set_capability=0.699), base, 900, 630, 291, 0.0))
+        self.assertTrue(P.eligible(dict(base, kind=0.9), base, 922, 630, 291, 0.0))
+        r = [{"name": "a", "scores": {"kind": 0.95}, "tokens": 900, "ineligible": ["set_capability -1.0 pts"]},
+             {"name": "b", "scores": {"kind": 0.85}, "tokens": 900, "ineligible": []}]
+        self.assertEqual(P.constrained_ranking(r)[0]["name"], "b")
+
+
 class FakeServer:
     """An OpenAI-compatible endpoint on 127.0.0.1 that answers like a model that understands the rules block:
     right when the system prompt contains it, a settings-page open_app for every other request."""
