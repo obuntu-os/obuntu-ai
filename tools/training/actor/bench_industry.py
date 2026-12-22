@@ -9,7 +9,9 @@ Supported benchmarks (strictly read-only; directories must carry an `.EVAL_ONLY`
   - groundcua-dev  : internal, six held-out GroundCUA apps (tools/datasets/groundcua_it.py); use this one for tuning
 
 Supports evaluating either a local HF+LoRA checkpoint on GPU (`--adapter` or base) or a running
-OpenAI-compatible `llama-server` GGUF endpoint (`--server http://127.0.0.1:8080/v1`).
+OpenAI-compatible `llama-server` GGUF endpoint (`--server http://127.0.0.1:8080/v1`), or Obuntu's own engine
+(`--inferd SOCKET`, tools/inferd), which runs the same cascade in process. Every item records its latency (`ms`,
+image loading excluded), so two engines can be compared on speed as well as on accuracy.
 """
 from __future__ import annotations
 
@@ -320,25 +322,29 @@ def open_item_image(item: dict[str, Any]) -> Image.Image:
 
 
 class ServerBackend:
-    def __init__(self, base_url: str, max_edge: int = 1536, model: str = "obuntu-actor"):
+    def __init__(self, base_url: str, max_edge: int = 1536, model: str = "obuntu-actor", image_format: str = "PNG",
+                 crop_slot: bool = False):
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.max_edge = max_edge
         self.model = model
+        self.image_format = image_format
+        self.crop_slot = crop_slot  # llama-server --parallel 2: crops use slot 1, so slot 0 keeps the screen's KV
 
-    def predict(self, im: Image.Image, instruction: str, prompt_tmpl: str = PROMPT_TMPL) -> str:
+    def predict(self, im: Image.Image, instruction: str, prompt_tmpl: str = PROMPT_TMPL, crop: bool = False) -> str:
         work = im.copy()
         work.thumbnail((self.max_edge, self.max_edge))
         buf = io.BytesIO()
-        work.save(buf, format="PNG")
+        work.save(buf, format=self.image_format, **({"quality": 82} if self.image_format == "JPEG" else {}))
         b64 = base64.b64encode(buf.getvalue()).decode()
         body = json.dumps({
             "model": self.model,
             "temperature": 0.0,
             "max_tokens": 48,
+            **({"id_slot": int(crop)} if self.crop_slot else {}),
             "messages": [{
                 "role": "user",
                 "content": [
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:image/{self.image_format.lower()};base64,{b64}"}},
                     {"type": "text", "text": prompt_tmpl.format(instr=instruction)},
                 ],
             }],
@@ -347,6 +353,23 @@ class ServerBackend:
         with urllib.request.urlopen(req, timeout=180) as r:
             data = json.loads(r.read())
         return str(data["choices"][0]["message"]["content"] or "")
+
+
+class InferdBackend:
+    """Obuntu's own engine: one raw-RGB request per item, the cascade runs inside the engine."""
+
+    def __init__(self, sock_path: str):
+        sys.path.insert(0, str(HERE.parents[1] / "inferd"))
+        import inferd_client
+        self.client = inferd_client
+        self.sock_path = sock_path
+
+    def ground(self, im: Image.Image, instruction: str, crop_zoom: int, cascade_tight: int, agree: float) -> dict[str, Any]:
+        r = self.client.ground_rgb(im.tobytes(), im.width, im.height, instruction, crop_zoom, cascade_tight,
+                                   agree=agree, sock_path=self.sock_path, timeout=180)
+        if "error" in r:  # an engine fault must stop the run, not count as a wrong answer
+            raise RuntimeError(f"obuntu-inferd: {r['error']}")
+        return r
 
 
 class TorchBackend:
@@ -391,6 +414,10 @@ def run_suite(
     verify_crosshair: bool = False,
     tile_scan: bool = False,
 ) -> dict[str, Any]:
+    in_engine = hasattr(backend, "ground")
+    as_crop = {"crop": True} if isinstance(backend, ServerBackend) else {}
+    if in_engine and (verify_crosshair or tile_scan):
+        raise ValueError("--verify-crosshair/--tile-scan are not wired up for --inferd")
     t0 = time.monotonic()
     ok = unparsed = stage3_count = tile_count = verify_rescued = 0
     by_group: dict[str, list[int]] = collections.defaultdict(list)
@@ -400,13 +427,21 @@ def run_suite(
         im = open_item_image(item)
         w, h = im.size
         instr = item["instruction"]
-        reply = backend.predict(im, instr)
-        pt = parse_point_1000(reply, w, h)
-        if pt is not None and crop_zoom > 0 and max(w, h) >= int(crop_zoom * 1.4):
+        extra: dict[str, Any] = {}
+        t_item = time.monotonic()
+        if in_engine:
+            r = backend.ground(im, instr, crop_zoom, cascade_tight, cascade_agree_thresh)
+            pt = (float(r["x"]), float(r["y"])) if r["ok"] else None
+            stage3_count += r["stages"] >= 3
+            extra = {"engine_ms": round(r["ms"], 1), "resize_ms": round(r["resize_ms"], 2),
+                     "recv_ms": round(r["recv_ms"], 2), "calls": r["calls"]}
+        else:
+            pt = parse_point_1000(backend.predict(im, instr), w, h)
+        if not in_engine and pt is not None and crop_zoom > 0 and max(w, h) >= int(crop_zoom * 1.4):
             p1 = pt
             cx0, cy0, cx1, cy1 = crop_box_around(p1, w, h, crop_zoom, int(crop_zoom * 0.65))
             crop_im = im.crop((cx0, cy0, cx1, cy1))
-            reply2 = backend.predict(crop_im, instr)
+            reply2 = backend.predict(crop_im, instr, **as_crop)
             pt2 = parse_point_1000(reply2, cx1 - cx0, cy1 - cy0)
             if pt2 is not None:
                 p2 = (cx0 + pt2[0], cy0 + pt2[1])
@@ -417,7 +452,7 @@ def run_suite(
                     stage3_count += 1
                     tx0, ty0, tx1, ty1 = crop_box_around(p2, w, h, cascade_tight, int(cascade_tight * 0.65))
                     tight_im = im.crop((tx0, ty0, tx1, ty1))
-                    reply3 = backend.predict(tight_im, instr)
+                    reply3 = backend.predict(tight_im, instr, **as_crop)
                     pt3 = parse_point_1000(reply3, tx1 - tx0, ty1 - ty0)
                     if pt3 is not None:
                         pt = (tx0 + pt3[0], ty0 + pt3[1])
@@ -452,12 +487,14 @@ def run_suite(
                         break
                 pt = best_pt
 
+        ms = (time.monotonic() - t_item) * 1e3
         if pt is None:
             unparsed += 1
         hit = int(hit_target(pt, item))
         ok += hit
-        records.append({"i": i - 1, "key": hashlib.sha1(str(instr).encode("utf-8")).hexdigest()[:12], "hit": hit,
-                        "pt": None if pt is None else [round(float(pt[0]), 1), round(float(pt[1]), 1)]})
+        records.append({"i": item.get("index", i - 1), "key": hashlib.sha1(str(instr).encode("utf-8")).hexdigest()[:12], "hit": hit,
+                        "pt": None if pt is None else [round(float(pt[0]), 1), round(float(pt[1]), 1)],
+                        "ms": round(ms, 1), **extra})
         by_group[item["group"]].append(hit)
         if "split" in item:
             by_split[item["split"]].append(hit)
@@ -498,6 +535,11 @@ def main(argv=None) -> int:
     ap.add_argument("--base", default="mPLUG/GUI-Owl-1.5-2B-Instruct")
     ap.add_argument("--adapter", default=None, help="LoRA adapter path (omit for base model eval)")
     ap.add_argument("--server", default=None, help="OpenAI-compatible server base URL instead of PyTorch GPU")
+    ap.add_argument("--image-format", default="PNG", choices=["PNG", "BMP", "JPEG"],
+                    help="--server: how screens are sent (PNG and BMP are the same pixels; JPEG is what the OS sends, quality 82)")
+    ap.add_argument("--max-edge", type=int, default=1536, help="--server: long edge the full screen is reduced to")
+    ap.add_argument("--crop-slot", action="store_true", help="--server with --parallel 2: crops do not evict the screen's KV")
+    ap.add_argument("--inferd", default=None, metavar="SOCKET", help="obuntu-inferd socket instead of a server")
     ap.add_argument("--max-pixels", type=int, default=1536 * 1024)
     ap.add_argument("--crop-zoom", type=int, default=0,
                     help="Optional 2-stage native-res crop zoom width (e.g. 1024) for high-res screens")
@@ -511,6 +553,8 @@ def main(argv=None) -> int:
                     help="GroundCascade v2: fall back to 2x2 overlapping 4K quadrant search when verification rejects")
     ap.add_argument("--limit", type=int, default=0,
                     help="Optional stratified cap per suite for rapid A/B ablations (0 = full suite)")
+    ap.add_argument("--shard", default="0/1", metavar="I/N",
+                    help="Run every N-th item starting at I: alternate engines shard by shard on a busy machine")
     ap.add_argument("--ui-vision-limit", type=int, default=300,
                     help="Per-split sample cap for UI-Vision (0 = full 5,479)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
@@ -519,8 +563,11 @@ def main(argv=None) -> int:
     if not (a.bench_dir / ".EVAL_ONLY").exists():
         raise SystemExit(f"Refusing to run: {a.bench_dir} is missing .EVAL_ONLY marker")
 
-    if a.server:
-        backend: Any = ServerBackend(a.server)
+    if a.inferd:
+        backend: Any = InferdBackend(a.inferd)
+        label = "inferd"
+    elif a.server:
+        backend = ServerBackend(a.server, max_edge=a.max_edge, image_format=a.image_format, crop_slot=a.crop_slot)
         label = f"server:{a.server}"
     else:
         os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
@@ -542,9 +589,13 @@ def main(argv=None) -> int:
         if not items:
             print(f"[skip] {s}: 0 items found", flush=True)
             continue
+        for n, it in enumerate(items):  # position in the full suite, so subsets and shards stay comparable
+            it["index"] = n
         if a.limit > 0 and len(items) > a.limit:
             step = max(1, len(items) // a.limit)
             items = items[::step][: a.limit]
+        shard, shards = (int(x) for x in a.shard.split("/"))
+        items = items[shard::shards]
         res = run_suite(
             s,
             items,
