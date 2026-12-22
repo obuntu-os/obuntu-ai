@@ -2,7 +2,7 @@
 
 **Training harness, synthetic/public dataset builders, offline Gym, benchmarks, and APT model packager for [Obuntu](https://github.com/obuntu-os/obuntu).**
 
-This repository contains **code and documentation only** — never training data, personal captures, screenshots, messages, or model weights. All built `.deb` model releases are picked up by Obuntu's release pipeline and published on the shared `obuntu.dev` signed APT repository alongside `obuntu-ai`.
+This repository contains **code and documentation only** — never training data, personal captures, screenshots, messages, or model weights. Most models are not published yet; [docs/models/README.md](docs/models/README.md) lists what you can download today. The plan is to publish the built `.deb` packages on the signed `obuntu.dev` APT repository alongside `obuntu-ai`.
 
 ## Layout
 
