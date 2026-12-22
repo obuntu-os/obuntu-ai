@@ -551,7 +551,9 @@ def export(a):
                       output_names=["heatmap", "size", "offset"], opset_version=17, dynamo=False,
                       dynamic_axes={"image": {2: "h", 3: "w"}, "heatmap": {2: "h4", 3: "w4"},
                                     "size": {2: "h4", 3: "w4"}, "offset": {2: "h4", 3: "w4"}})
-    meta = {"classes": CLASSES, "stride": STRIDE, "size": S, "mean": 0.5, "std": 0.25, "thresh": a.thresh, "eval": ck.get("eval")}
+    meta = {"classes": CLASSES, "stride": STRIDE, "size": S, "mean": 0.5, "std": 0.25, "thresh": a.thresh,
+            "threads": 4 if model.arch["head"].startswith("shared") else 8,      # fastest measured (docs/models/cpu-speed.md)
+            "eval": ck.get("eval")}
     pathlib.Path(a.out).with_suffix(".json").write_text(json.dumps(meta, indent=1))
     print(json.dumps({"onnx": a.out, **meta}))
 

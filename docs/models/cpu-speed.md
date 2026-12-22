@@ -35,7 +35,62 @@ Speed of candidate architectures, untrained weights, one interleaved run (4 thre
 | **shared / ReLU / 96** | 51 | 181 | 0.43 |
 | shared / ReLU / 64 | 51 | 154 | 0.35 |
 
-These are speeds only. Whether accuracy survives needs a retrain.
+These are speeds only; the trained result follows.
+
+### Trained: ReLU + one shared head
+
+Warm-started and distilled from the shipped model on Kaggle (210 min per variant on a T4, 25,471 screens; every held-out
+screen and its near-duplicates removed). The checkpoint and the 0.30 threshold were picked on a separate 332-screen dev
+set. Scored once through the OS's own `screen_det.py` (`tools/bench/screen_det_eval.py`); intervals are paired
+bootstraps over screens.
+
+| Model | F1, all 1,322 held-out | vs shipped (95%) | Class accuracy |
+|---|---|---|---|
+| shipped (dense, GELU) | 0.8172 | | 0.742 |
+| **n96** (shared, ReLU) | 0.8201 | +0.0029 (-0.0001 to +0.0058) | 0.708 |
+| n64 | 0.8172 | +0.0000 (-0.0028 to +0.0028) | 0.704 |
+| n96 int8 (48 calibration screens) | 0.8157 | -0.0015 (-0.0043 to +0.0013) | 0.707 |
+
+At the old 0.34 threshold n96 and n64 lose significantly (-0.0061 and -0.0127).
+
+**The held-out set favours the shipped model.** 1,028 of the 1,322 screens have a near-duplicate (256-bit difference
+hash within 10 bits) in the shipped model's training data, 335 an identical hash. On the 294 without one:
+
+| Model | F1, 294 clean screens | vs shipped (95%) | Class accuracy |
+|---|---|---|---|
+| shipped | 0.7628 | | 0.692 |
+| n96 | 0.7798 | +0.0170 (+0.0102 to +0.0244) | 0.708 |
+
+So 0.8172 overstates how the shipped detector does on screens it has not seen, and the class-accuracy "loss" is on
+screens it had nearly seen in training.
+
+Speed, 1024x576, interleaved, median ratio to shipped at the same thread count's run (load 38-45 on 28 CPUs):
+
+| Threads | shipped best / median ms | n96 | n96 int8 | Rounds |
+|---|---|---|---|---|
+| 1 | 500 / 815 | 138 / 195 | 102 / 123 | 16 |
+| 2 | 271 / 428 | 82 / 121 | 63 / 87 | 16 |
+| 4 | 195 / 354 | 61 / 104 | 65 / 142 | 31 |
+| 8 | 135 / 253 | 71 / 168 | 67 / 183 | 31 |
+
+n96 is about 3.2x faster at 4 threads and gains nothing from 8, so its card asks for 4.
+
+**Padding matters.** The desktop pads a screen only to a multiple of 32; training padded to a black 1024 square. The same
+n96 checkpoint scores 1.2 F1 points higher on dev with the black square, so it had learned to use the border.
+`TightBatches` / `tight()` now train on the desktop's shape.
+
+## int8 detector: why the two earlier results disagreed
+
+In the old int8 model only 31% of the time is `QLinearConv`. The rest is GELU, taken apart into Erf, Div and Mul with
+quantise and dequantise steps around them (Erf 23%, DequantizeLinear 17%, QuantizeLinear 10%). What it wins in the
+convolutions it loses there, so the result swings with machine load. With ReLU the int8 model is 72% convolution and
+wins clearly on 1-2 threads (4.9x shipped at 1), but not at 4 or more.
+
+## Other runtimes
+
+Shipped detector, 4 threads, n=24, load 38: ONNX Runtime 166 / 228 ms (best / median), LiteRT 2.5.0 233 / 312 (1.39x
+slower), OpenVINO 2026.5.1 488 / 546 (2.58x slower). OpenVINO was also 3.3x slower on the ReLU detector and 12x on S1
+(2 threads, n=143, load 65). The laptop has not been idle for any of these, but no run favours a new runtime.
 
 ## S1 router: one kernel per attention
 
