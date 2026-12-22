@@ -21,7 +21,19 @@ Only the **latest** build of each model is published prior to the first official
 
 ## Industry Benchmark Scorecard (Strictly `.EVAL_ONLY`)
 
-Every external benchmark below is held strictly outside all training, tuning, and vocabulary-pruning pipelines.
+No benchmark file is used for training, tuning, or vocabulary pruning. Some public training sets do contain
+near-identical screens, however. Compared by 256-bit difference hash with Actor Pro's 2,683 real SFT training screens
+(GroundCUA, OS-Atlas, Jedi; checked 2026-12-22, GRPO's extra Jedi rows not included):
+
+| Benchmark | Items on a closely matching screen (≤ 4 bits) | Looser match (≤ 10 bits, includes look-alikes) |
+|---|---:|---:|
+| ScreenSpot-Pro (`n=1,581`) | 0 | 2 |
+| OSWorld-G (`n=510`) | 3 (0.6%) | 6 (1.2%) |
+| UI-Vision (`n=900`) | 20 (2.2%) | 51 (5.7%) |
+
+Leaving those items out does not move OSWorld-G (68.82% → 68.84% in the paired rerun). The effect on UI-Vision has not
+been measured yet, so read that score with this in mind. New training rows drop such screens
+(`tools/datasets/groundcua_it.py`).
 
 ### Visual Computer-Use Grounding (4,263 Unseen Screens, 0 Unparsed)
 
