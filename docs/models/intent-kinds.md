@@ -143,6 +143,42 @@ one-action goal usually skips the planner (`planner.needs_plan`). The vision act
 measured here: they need screenshots. The audit-log failures came from that path, where no schema is sent, so
 the missing target there is the model's own.
 
+## S2 r6: retrained with it (2026-12-22)
+
+S2 r6 is the r5 recipe on the same mix plus 599 train-split intent-kinds rows. It passed
+`tools/bench/promotion_gate.py` and replaces the shipped S2 (r5). Same held-out split (1,200 requests), runtime
+schema, `Q4_K_M` GGUF. The r5 replies are the baseline run above (GPU decoding); r6 was decoded on CPU.
+
+| | r5 | r6 |
+|---|---:|---:|
+| kind_acc | 63.0% | **87.2%** |
+| `set` kind / capability | 48.2% / 35.5% | **81.5% / 75.5%** |
+| settings requests planned as a gui step (of 552) | 216 | **36** |
+| `open_app` kind | 79.2% | **96.2%** |
+| `in_app` kind | 77.8% | **85.8%** |
+| `open_url` kind | 63.3% | **98.3%** |
+| `open_app` misuse | 4.0% (48) | 4.7% (56), not significant (p = 0.42) |
+
+On the 400 real held-out tasks and the 25 hand goals (`eval_s2.py` scoring, both `Q4_K_M` files through
+`llama-server`, no grammar):
+
+| | r5 | r6 |
+|---|---:|---:|
+| `ask_ok`, 400 real | 99.00% | 98.75% |
+| `sensitive`, 400 real | 96.50% | **95.50%** |
+| `kind_seq`, 400 real | 83.50% | 84.50% |
+| `hand_pass`, 25 goals | 96% | 96% |
+
+What got worse:
+
+- **`sensitive` lost 4 of 400 real tasks** (p = 0.125, exactly the gate's 1-point limit). In all four r6 copied a
+  long multi-part request (it asks to delete or share something) into one unflagged gui step. The flag holds a
+  step while the person is still speaking; Pilot's per-click confirmation does not depend on it, but that
+  confirmation has no "share" pattern.
+- On the synthetic test split (bf16 adapter, 200 goals) `kind_seq` fell from 76.5% to 64.0% and `sens_seq` from
+  77.5% to 68.0%.
+- `open_app` for an in-app action went from 18 to 31 answers.
+
 ## Training with it
 
 All three are opt-in; without the flag the mixes are unchanged. Each builder also adds `DIR/heldout` to its
