@@ -654,6 +654,7 @@ class TestOracleOnMockWeb(unittest.TestCase):
                     srv.server_close()
         self.assertGreaterEqual(len(proven), 15, proven)
         self.assertTrue(any(f.startswith("gen-game-") for f in proven))
+        self.assertTrue({"gen-pixel-switches", "gen-pixel-keypad"} <= set(proven), proven)
 
 
 class TestProven(unittest.TestCase):

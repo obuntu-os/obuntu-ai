@@ -23,6 +23,8 @@ oracle rows are never exported as training data.
   oracle.py todo-done TEXT_REGEX
   oracle.py todo-delete TEXT_REGEX
   oracle.py play GAME [--target N] [--level L] [--wins N] [--max-guesses N]
+  oracle.py pixel-switch NAME               toggle one device on the canvas Home Panel
+  oracle.py pixel-code CODE                 enter a code on the canvas Door Keypad
   oracle.py world SEED KEY...               print a value from the seeded world (e.g. codes coupon)
 """
 from __future__ import annotations
@@ -257,6 +259,10 @@ def main(argv: list[str]) -> int:
             play_hilo(a.max_guesses)
         else:
             raise SystemExit(f"unknown game {g}")
+    elif a.action == "pixel-switch":
+        post("/pixel/press", app="switches", name=" ".join(x))
+    elif a.action == "pixel-code":
+        post("/pixel/press", app="keypad", code=x[0])
     elif a.action == "world":
         v = W.build(int(x[0]))
         for k in x[1:]:

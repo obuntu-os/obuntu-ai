@@ -18,6 +18,8 @@ python3 tools/gym/gym.py run --dry-run --out /tmp/gym-dry  # the whole flow with
 python3 tools/gym/gym.py run --attempts 3 --split train \
     --agent 'obuntu-computer run --json --no-confirm --backend local-vlm --task-id {task_id} --max-steps {max_steps} -- {goal}'
 python3 tools/gym/gym.py report ~/obuntu-models/gym/run-<date>
+python3 tools/gym/clicks.py report ~/obuntu-models/gym/run-<date>       # per-click and per-app-type numbers
+python3 tools/gym/clicks.py compare RUN_A RUN_B                         # paired A/B (McNemar) between two runs
 python3 tools/gym/gym.py export ~/obuntu-models/gym/run-<date> --out ~/obuntu-models/data/gym-<date>
 python3 tools/gym/tests/test_gym.py
 ```
@@ -33,7 +35,9 @@ repository.
 | `checkers.py` | deterministic checkers; each gets a runner `run(cmd) -> (rc, stdout)` |
 | `mockweb/server.py` | the offline web apps: Chat, Shop, Social, Wiki, Calendar, To-do and Games on 127.0.0.1:8765 |
 | `mockweb/games.py`, `mockweb/world.py` | the six small games; seeded worlds for `/reset seed=N` |
-| `gen_tasks.py` | the task generator (66 families, thousands of tasks, written outside git) |
+| `gen_tasks.py` | the task generator (72 families, thousands of tasks, written outside git) |
+| `clicks.py` | per-click numbers from Pilot's `clicks.jsonl`, by app type and failure cause; paired A/B of two runs |
+| `mockweb/pixel.py` | the pure-pixel canvas apps (Home Panel switches, Door Keypad) |
 | `guest/oracle.py` | scripted solutions that prove checkers (`run --oracle`) |
 | `recorder.py` | records every judged attempt as a trajectory (train / failures / eval), with a dataset card |
 | `proven.json` | which generated tasks' checkers are proven in the VM (`gym.py proven`) |
@@ -137,7 +141,7 @@ extra fictional wiki articles, chat messages with codes, posts, events, to-dos).
 
 ## The generated task pool (`gen_tasks.py`)
 
-The hand-written tasks in `tasks/` are the reviewed core. `gen_tasks.py` turns 66 template families into
+The hand-written tasks in `tasks/` are the reviewed core. `gen_tasks.py` turns 72 template families into
 thousands of varied tasks (default 80 per family, about 3,900) **outside git**:
 
 ```bash
@@ -157,11 +161,16 @@ deterministic for a given `--seed`.
 Install/remove tasks note whether the package was in the base image and put it back in teardown, so
 a later task in the same VM (say, one that needs a text editor) still finds it.
 
-**Held-out families (never trained on).** The split is by family. These 12 generated families are
+**Pure-pixel apps.** `/pixel/switches` (Home Panel: small on/off toggles by label) and `/pixel/keypad` (Door Keypad:
+30 px keys, sometimes scrambled) are drawn on one `<canvas>`: no accessibility tree or DOM names the controls, so an
+agent has only the picture, as with canvas apps, games and Electron apps without accessibility. The layout moves with
+the seed. Families `gen-pixel-switches` (train) and `gen-pixel-keypad` (heldout), tag `pixel`.
+
+**Held-out families (never trained on).** The split is by family. These 13 generated families are
 heldout, and `gen_tasks.py` writes them to `heldout/` with an `EVAL_ONLY` marker:
 `gen-files-rename`, `gen-text-delete-line`, `gen-window-fullscreen`, `gen-dock-size`, `gen-night-light`,
 `gen-theme-named`, `gen-install-launch`, `gen-shop-cheapest`, `gen-social-post`,
-`gen-multi-chat-to-calendar`, `gen-game-wordlock`, `gen-real-osm`. Six of them practise the same
+`gen-multi-chat-to-calendar`, `gen-game-wordlock`, `gen-real-osm`, `gen-pixel-keypad`. Six of them practise the same
 skill as a hand-written heldout family; the other six are whole skills (install-then-launch, price
 comparison, a Chat invite into the Calendar, word guessing, a map site, deleting a line) that appear
 in no train family, to measure generalisation.

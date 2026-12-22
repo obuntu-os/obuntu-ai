@@ -58,7 +58,7 @@ import checkers as K  # noqa: E402
 import recorder as REC  # noqa: E402
 
 SCHEMA_ID = "obuntu-gym/1"
-TAGS = ("settings", "files", "apps", "web", "multi-app", "planner", "install", "games", "internet")
+TAGS = ("settings", "files", "apps", "web", "multi-app", "planner", "install", "games", "internet", "pixel")
 SPLITS = ("train", "heldout")
 DEFAULT_TASKS = str(HERE / "tasks" / "*.json")
 DEFAULT_AGENT = "obuntu-computer run --json --no-confirm --task-id {task_id} --max-steps {max_steps} -- {goal}"
@@ -188,7 +188,7 @@ class VmBackend:
 
     def __init__(self, vm_dir: pathlib.Path, *, cpus: int = 4, mem_mb: int = 8192, sync: bool = True,
                  keep: bool = False, host_model_port: int = 0, guest_model_port: int = 8080,
-                 vsock: bool = False, vsock_port: int = 0) -> None:
+                 vsock: bool = False, vsock_port: int = 0, guest_prep: list[str] | None = None) -> None:
         _paths.add_vm_tools()
         import obuntu_vm  # noqa: E402
         self.V = obuntu_vm
@@ -204,6 +204,7 @@ class VmBackend:
         # --vsock (UNTESTED on a real VM): reach the guest's obuntu-agentd over virtio-vsock, ssh as fallback
         self.vsock, self.vsock_port, self.vsock_cid = vsock, int(vsock_port or 0), 0
         self.agent: Any = None
+        self.guest_prep = list(guest_prep or [])   # commands run once in the guest session after boot (a run condition)
 
     def start(self) -> None:
         V = self.V
@@ -239,6 +240,9 @@ class VmBackend:
         # no "choose a password for the new keyring" prompt in front of the browser (best effort)
         V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "gym/guest/gym_guest.py",
                                         "browser-prep"], check=False, timeout=60)
+        for cmd in self.guest_prep:
+            rc, out = self.run(cmd, timeout=300)
+            print(f"gym: guest prep {cmd!r}: rc={rc} {out.strip()[-200:]}", file=sys.stderr)
         if self.host_model_port:
             self._tunnel = self.open_model_tunnel()
 
@@ -593,6 +597,7 @@ def run_suite(tasks: list[dict[str, Any]], backend: Any, *, agent: str = DEFAULT
     out_dir.mkdir(parents=True, exist_ok=True)
     res_path = out_dir / "results.jsonl"
     meta = {"started": time.time(), "backend": backend.name, "agent": agent, "attempts": attempts,
+            "guest_prep": list(getattr(backend, "guest_prep", []) or []),
             "phrasing": phrasing, "tasks": [t["id"] for t in tasks]}
     (out_dir / "run.json").write_text(json.dumps(meta, indent=1))
     rec = REC.Recorder(record) if record else None
@@ -791,6 +796,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host-model-port", type=int, default=0,
                    help="a model server on the host's 127.0.0.1:PORT, shown to the guest as 127.0.0.1:8080 "
                         "(ssh reverse tunnel), e.g. for --agent '... --provider local-openai --model M ...'")
+    p.add_argument("--guest-prep", action="append", default=[], metavar="CMD",
+                   help="a command run once in the guest session after boot, before any task (a run condition, "
+                        "e.g. 'obuntu-agent-layer on'); repeatable, recorded in run.json")
     p.add_argument("--dry-run", action="store_true", help="execute nothing: check task schema and the run flow")
     p.add_argument("--oracle", action="store_true",
                    help="run each task's scripted oracle solution instead of an agent (checker test)")
@@ -887,7 +895,8 @@ def main(argv: list[str] | None = None) -> int:
         backend = DryRunBackend() if a.dry_run else VmBackend(a.vm_dir.expanduser(), cpus=a.cpus, mem_mb=a.mem,
                                                               sync=not a.no_sync, keep=a.keep_vm,
                                                               host_model_port=a.host_model_port,
-                                                              vsock=a.vsock, vsock_port=a.vsock_port)
+                                                              vsock=a.vsock, vsock_port=a.vsock_port,
+                                                              guest_prep=a.guest_prep)
         record = None if (a.no_record or a.dry_run) else a.record.expanduser().resolve()
         if record and (record == REPO or REPO in record.parents):
             print("refusing to record trajectories inside the repository", file=sys.stderr)
