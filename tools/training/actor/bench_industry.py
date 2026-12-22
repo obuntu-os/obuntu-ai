@@ -331,6 +331,11 @@ class ServerBackend:
         self.crop_slot = crop_slot  # llama-server --parallel 2: crops use slot 1, so slot 0 keeps the screen's KV
 
     def predict(self, im: Image.Image, instruction: str, prompt_tmpl: str = PROMPT_TMPL, crop: bool = False) -> str:
+        return self.predict_scored(im, instruction, prompt_tmpl, crop)[0]
+
+    def predict_scored(self, im: Image.Image, instruction: str, prompt_tmpl: str = PROMPT_TMPL, crop: bool = False,
+                       temperature: float = 0.0, seed: int = 0) -> tuple[str, float]:
+        """(reply, confidence): confidence is the lowest probability among the reply's digit tokens (1.0 if none)."""
         work = im.copy()
         work.thumbnail((self.max_edge, self.max_edge))
         buf = io.BytesIO()
@@ -338,7 +343,10 @@ class ServerBackend:
         b64 = base64.b64encode(buf.getvalue()).decode()
         body = json.dumps({
             "model": self.model,
-            "temperature": 0.0,
+            "temperature": temperature,
+            "seed": seed,
+            "logprobs": True,
+            "top_logprobs": 1,
             "max_tokens": 48,
             **({"id_slot": int(crop)} if self.crop_slot else {}),
             "messages": [{
@@ -352,7 +360,19 @@ class ServerBackend:
         req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=180) as r:
             data = json.loads(r.read())
-        return str(data["choices"][0]["message"]["content"] or "")
+        ch = data["choices"][0]
+        return str(ch["message"]["content"] or ""), digit_confidence((ch.get("logprobs") or {}).get("content") or [])
+
+
+def digit_confidence(tokens: list[dict[str, Any]]) -> float:
+    """Lowest probability of a token that carries a digit of the coordinates: a hesitant digit is a hesitant click."""
+    ps = [math.exp(float(t["logprob"])) for t in tokens if any(c.isdigit() for c in str(t.get("token", "")))]
+    return min(ps) if ps else 1.0
+
+
+def medoid(points: list[tuple[float, float]]) -> tuple[float, float]:
+    """The candidate with the smallest summed distance to the others (a vote that keeps a real click point)."""
+    return min(points, key=lambda p: sum(math.hypot(p[0] - q[0], p[1] - q[1]) for q in points))
 
 
 class InferdBackend:
@@ -413,13 +433,21 @@ def run_suite(
     cascade_agree_thresh: float = 0.03,
     verify_crosshair: bool = False,
     tile_scan: bool = False,
+    micro: int = 0,
+    micro_conf: float = 1.0,
+    vote: int = 0,
+    vote_conf: float = 0.0,
 ) -> dict[str, Any]:
+    """micro: a fourth, closer crop of this width when the last answer's confidence is below micro_conf.
+    vote: when the first answer's confidence is below vote_conf, sample `vote` more answers on the last crop
+    (temperature 0.7) and click the medoid of them and the greedy answer."""
     in_engine = hasattr(backend, "ground")
     as_crop = {"crop": True} if isinstance(backend, ServerBackend) else {}
     if in_engine and (verify_crosshair or tile_scan):
         raise ValueError("--verify-crosshair/--tile-scan are not wired up for --inferd")
     t0 = time.monotonic()
-    ok = unparsed = stage3_count = tile_count = verify_rescued = 0
+    ok = unparsed = stage3_count = tile_count = verify_rescued = micro_count = vote_count = 0
+    scored = isinstance(backend, ServerBackend)
     by_group: dict[str, list[int]] = collections.defaultdict(list)
     by_split: dict[str, list[int]] = collections.defaultdict(list)
     records: list[dict[str, Any]] = []  # per item, so two runs can be compared paired (compare_runs.py)
@@ -436,26 +464,55 @@ def run_suite(
             extra = {"engine_ms": round(r["ms"], 1), "resize_ms": round(r["resize_ms"], 2),
                      "recv_ms": round(r["recv_ms"], 2), "calls": r["calls"]}
         else:
-            pt = parse_point_1000(backend.predict(im, instr), w, h)
+            if scored:
+                rep1, conf1 = backend.predict_scored(im, instr)
+                extra["conf1"] = round(conf1, 4)
+            else:
+                rep1 = backend.predict(im, instr)
+            pt = parse_point_1000(rep1, w, h)
+        last_box, last_conf = None, 1.0
         if not in_engine and pt is not None and crop_zoom > 0 and max(w, h) >= int(crop_zoom * 1.4):
             p1 = pt
             cx0, cy0, cx1, cy1 = crop_box_around(p1, w, h, crop_zoom, int(crop_zoom * 0.65))
             crop_im = im.crop((cx0, cy0, cx1, cy1))
-            reply2 = backend.predict(crop_im, instr, **as_crop)
+            reply2, last_conf = backend.predict_scored(crop_im, instr, crop=True) if scored else (
+                backend.predict(crop_im, instr, **as_crop), 1.0)
             pt2 = parse_point_1000(reply2, cx1 - cx0, cy1 - cy0)
             if pt2 is not None:
                 p2 = (cx0 + pt2[0], cy0 + pt2[1])
                 pt = p2
+                last_box = (cx0, cy0, cx1, cy1)
                 if cascade_tight > 0 and needs_tight_refinement(
                     p1, p2, (cx0, cy0, cx1, cy1), w, h, agree_thresh=cascade_agree_thresh
                 ):
                     stage3_count += 1
                     tx0, ty0, tx1, ty1 = crop_box_around(p2, w, h, cascade_tight, int(cascade_tight * 0.65))
                     tight_im = im.crop((tx0, ty0, tx1, ty1))
-                    reply3 = backend.predict(tight_im, instr, **as_crop)
+                    reply3, conf3 = backend.predict_scored(tight_im, instr, crop=True) if scored else (
+                        backend.predict(tight_im, instr, **as_crop), 1.0)
                     pt3 = parse_point_1000(reply3, tx1 - tx0, ty1 - ty0)
                     if pt3 is not None:
                         pt = (tx0 + pt3[0], ty0 + pt3[1])
+                        last_box, last_conf = (tx0, ty0, tx1, ty1), conf3
+            if scored and micro > 0 and pt is not None and last_conf < micro_conf:
+                micro_count += 1
+                mx0, my0, mx1, my1 = crop_box_around(pt, w, h, micro, int(micro * 0.65))
+                rep4, conf4 = backend.predict_scored(im.crop((mx0, my0, mx1, my1)), instr, crop=True)
+                pt4 = parse_point_1000(rep4, mx1 - mx0, my1 - my0)
+                if pt4 is not None:
+                    pt = (mx0 + pt4[0], my0 + pt4[1])
+                    last_box, last_conf = (mx0, my0, mx1, my1), conf4
+            if scored and vote > 0 and pt is not None and last_box is not None and extra.get("conf1", 1.0) < vote_conf:
+                vote_count += 1
+                bx0, by0, bx1, by1 = last_box
+                cands = [pt]
+                for k in range(vote):
+                    rk, _ = backend.predict_scored(im.crop(last_box), instr, crop=True, temperature=0.7, seed=k + 1)
+                    pk = parse_point_1000(rk, bx1 - bx0, by1 - by0)
+                    if pk is not None:
+                        cands.append((bx0 + pk[0], by0 + pk[1]))
+                pt = medoid(cands)
+            extra["conf_last"] = round(last_conf, 4)
 
         # GroundCascade v2: Crosshair visual self-verification + adaptive 2x2 high-res tile scan
         if verify_crosshair and tile_scan and pt is not None and max(w, h) >= 1600:
@@ -520,6 +577,8 @@ def run_suite(
         "stage3_triggered": stage3_count,
         "tile_scan_triggered": tile_count,
         "verify_rescued": verify_rescued,
+        "micro": micro, "micro_conf": micro_conf, "micro_triggered": micro_count,
+        "vote": vote, "vote_conf": vote_conf, "vote_triggered": vote_count,
         "seconds": round(time.monotonic() - t0, 1),
         "by_split": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_split.items())},
         "by_group": {k: [round(sum(v) / len(v), 4), len(v)] for k, v in sorted(by_group.items())},
@@ -551,6 +610,10 @@ def main(argv=None) -> int:
                     help="GroundCascade v2: self-verify predicted click point on a 448px red-crosshair crop")
     ap.add_argument("--tile-scan", action="store_true",
                     help="GroundCascade v2: fall back to 2x2 overlapping 4K quadrant search when verification rejects")
+    ap.add_argument("--micro", type=int, default=0, help="width of a 4th, closer crop for unsure answers (e.g. 256)")
+    ap.add_argument("--micro-conf", type=float, default=1.0, help="run --micro when the last answer's confidence is below")
+    ap.add_argument("--vote", type=int, default=0, help="extra sampled answers on the last crop for unsure items")
+    ap.add_argument("--vote-conf", type=float, default=0.0, help="vote when the first answer's confidence is below")
     ap.add_argument("--limit", type=int, default=0,
                     help="Optional stratified cap per suite for rapid A/B ablations (0 = full suite)")
     ap.add_argument("--shard", default="0/1", metavar="I/N",
@@ -605,6 +668,10 @@ def main(argv=None) -> int:
             cascade_agree_thresh=a.cascade_agree_thresh,
             verify_crosshair=a.verify_crosshair,
             tile_scan=a.tile_scan,
+            micro=a.micro,
+            micro_conf=a.micro_conf,
+            vote=a.vote,
+            vote_conf=a.vote_conf,
         )
         (a.out / f"{s}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
         summary["benchmarks"][s] = {
