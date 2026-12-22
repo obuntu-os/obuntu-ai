@@ -161,7 +161,7 @@ def convert_backbone(backbone: pathlib.Path, out: pathlib.Path, outtype: str, ll
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backbone", type=pathlib.Path, required=True, help="HF LlamaForCausalLM dir (hf-backbone/)")
-    ap.add_argument("--engram", type=pathlib.Path, required=True, help="engram.pt")
+    ap.add_argument("--engram", type=pathlib.Path, help="engram.pt (required unless --plain)")
     ap.add_argument("--llama-src", type=pathlib.Path, required=True, help="llama.cpp source tree (convert_hf_to_gguf.py, gguf-py)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--outtype", choices=("f16", "f32"), default="f16")
@@ -173,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
         convert_backbone(a.backbone, a.out, a.outtype, a.llama_src, pre)
         print(json.dumps({"out": str(a.out), "engram_layers": [], "pre": pre}))
         return 0
+    if a.engram is None:
+        ap.error("--engram is required unless --plain")
     meta, tensors = engram_part(a.engram)
     with tempfile.TemporaryDirectory() as td:
         base = pathlib.Path(td) / "backbone.gguf"
