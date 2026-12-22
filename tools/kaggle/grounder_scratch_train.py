@@ -249,11 +249,15 @@ def centernet_focal_loss(logits, target):
     import torch
     import torch.nn.functional as F
 
-    prob = torch.sigmoid(logits).clamp(1e-6, 1.0 - 1e-6)
+    # float32 log-sigmoids. In float16, 1 - 1e-6 rounds to 1.0, so a confident hit (logit >= ~9) gave
+    # log(0) * 0 = NaN in neg_loss (grounder v4, epoch 5).
+    logits = logits.float()
+    target = target.float()
+    prob = torch.sigmoid(logits)
     pos_mask = target.eq(1.0).float()
     neg_weights = torch.pow(1.0 - target, 4.0)
-    pos_loss = -torch.log(prob) * torch.pow(1.0 - prob, 2.0) * pos_mask
-    neg_loss = -torch.log(1.0 - prob) * torch.pow(prob, 2.0) * neg_weights * (1.0 - pos_mask)
+    pos_loss = -F.logsigmoid(logits) * torch.pow(1.0 - prob, 2.0) * pos_mask
+    neg_loss = -F.logsigmoid(-logits) * torch.pow(prob, 2.0) * neg_weights * (1.0 - pos_mask)
     num_pos = pos_mask.sum().clamp(min=1.0)
     return (pos_loss.sum() + neg_loss.sum()) / num_pos
 
@@ -266,6 +270,8 @@ def _items_from_manifest(
     train_items: list[dict[str, Any]] = []
     val_items: list[dict[str, Any]] = []
     for split, out, drop_held_out in (("train", train_items, True), ("val", val_items, False)):
+        # the cap is a training choice: a capped val set made v4's score incomparable with v3's
+        limit = max_pairs_per_screen if split == "train" else None
         for rec in manifest.get(split, []):
             jpg = get_jpg(rec["img"])
             if not jpg:
@@ -273,7 +279,7 @@ def _items_from_manifest(
             app = str(rec.get("app") or "")
             if drop_held_out and is_held_out_app(app):
                 continue
-            for txt, bb in (rec.get("pairs") or [])[:max_pairs_per_screen]:
+            for txt, bb in (rec.get("pairs") or [])[:limit]:
                 out.append({"jpg": jpg, "text": str(txt), "bbox": tuple(float(v) for v in bb), "app": app})
     return train_items, val_items, len(manifest.get("train", []))
 
@@ -524,6 +530,12 @@ def maybe_relaunch_ddp(torch: Any) -> int | None:
     cmd = ddp_launch_command(sys.executable, script, n_gpus, sys.argv[1:])
     print(f"Launching DDP on {n_gpus} GPUs: {' '.join(cmd)}", flush=True)
     return subprocess.call(cmd, env=env)
+
+
+def window_is_broken(bad_steps: float, steps: int) -> bool:
+    """More than half of a window's losses were NaN/inf. A few are normal (GradScaler skips them and lowers the
+    scale); a run of them means the weights or the scale are gone and will not recover by themselves."""
+    return steps > 0 and bad_steps > 0.5 * steps
 
 
 def should_stop(elapsed_min: float, epoch_min: float, budget_min: float, stale: int, patience: int) -> str:
@@ -790,9 +802,14 @@ def main() -> int:
     patience = int(os.environ.get("OBUNTU_GROUNDER_PATIENCE", "3"))
     min_gain = float(os.environ.get("OBUNTU_GROUNDER_MIN_GAIN", "0.002"))
     stale = 0
+    guard_every = int(os.environ.get("OBUNTU_GROUNDER_GUARD_EVERY", "200"))
+    good = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    win_bad = torch.zeros((), device=device)
+    recoveries = 0
     for ep in range(1, epochs + 1):
         train_model.train()
         train_sampler.set_epoch(ep)
+        ep_bad = torch.zeros((), device=device)
         ep_loss = torch.zeros((), device=device)  # accumulated on the GPU: no per-step host sync
         n_batches = 0
         t_ep = time.time()
@@ -827,18 +844,39 @@ def main() -> int:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 opt.step()
 
-            ep_loss += loss.detach().float()
+            l_det = loss.detach().float()
+            bad = (~torch.isfinite(l_det)).float()
+            ep_loss += torch.nan_to_num(l_det, nan=0.0, posinf=0.0, neginf=0.0)
+            ep_bad += bad
+            win_bad += bad
             n_batches += 1
+
+            if step % guard_every == 0:
+                if ddp:
+                    dist.all_reduce(win_bad)
+                if window_is_broken(float(win_bad), guard_every * world):
+                    recoveries += 1
+                    log(json.dumps({"recovered": recoveries, "step": step, "bad": int(win_bad)}))
+                    if recoveries > 5:
+                        raise SystemExit("training keeps diverging; the best checkpoint so far is saved")
+                    model.load_state_dict(good)
+                    opt.state.clear()
+                    scaler = torch.amp.GradScaler("cuda", enabled=scaler.is_enabled())
+                elif float(win_bad) == 0:
+                    good = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                win_bad.zero_()
 
         if ddp:
             dist.all_reduce(ep_loss)  # every rank has the same number of batches
             ep_loss /= world
+            dist.all_reduce(ep_bad)
         ep_loss_v = float(ep_loss)
         train_s = time.time() - t_ep
         ev = evaluate(val_items) if rank == 0 else {"hit_acc": 0.0, "n": 0}
         log(json.dumps({
             "epoch": ep, "of": epochs,
-            "loss": round(ep_loss_v / max(1, n_batches), 4),
+            "loss": round(ep_loss_v / max(1.0, n_batches - float(ep_bad) / world), 4),
+            "bad_steps": int(ep_bad),
             "unseen_app_acc": ev["hit_acc"], "val_n": ev["n"],
             "samples_s": round(n_batches * global_bs / max(1e-6, train_s), 1),
             "min": round((time.time() - t0) / 60.0, 1),

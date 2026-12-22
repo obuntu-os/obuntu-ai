@@ -40,6 +40,35 @@ class ScratchGrounderTests(unittest.TestCase):
         self.assertAlmostEqual(py, 0.75, places=3)
         self.assertGreater(conf, 0.9)
 
+    def test_window_is_broken_only_for_a_run_of_bad_steps(self) -> None:
+        self.assertFalse(GS.window_is_broken(0, 200))
+        self.assertFalse(GS.window_is_broken(3, 200))
+        self.assertTrue(GS.window_is_broken(150, 200))
+        self.assertFalse(GS.window_is_broken(0, 0))
+
+    def test_pair_cap_applies_to_training_only(self) -> None:
+        pairs = [[f"button {i}", [0.1, 0.1, 0.2, 0.2]] for i in range(10)]
+        man = {"train": [{"img": "a", "app": "x", "pairs": pairs}], "val": [{"img": "b", "app": "gimp", "pairs": pairs}]}
+        train, val, _ = GS._items_from_manifest(man, lambda k: b"jpg", 4)
+        self.assertEqual((len(train), len(val)), (4, 10))
+
+    def test_focal_loss_is_finite_for_a_confident_hit_in_float16(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        target = torch.zeros(1, 4, 4)
+        target[0, 1, 1] = 1.0
+        for peak in (5.0, 9.0, 12.0, 30.0):
+            hm = torch.full((1, 4, 4), -6.0, dtype=torch.float16)
+            hm[0, 1, 1] = peak
+            hm.requires_grad_()
+            with torch.amp.autocast("cpu", dtype=torch.float16):
+                loss = GS.centernet_focal_loss(hm, target)
+            loss.backward()
+            self.assertTrue(torch.isfinite(loss).item(), peak)
+            self.assertTrue(torch.isfinite(hm.grad).all().item(), peak)
+
     def test_should_stop_budget_and_plateau(self) -> None:
         self.assertEqual(GS.should_stop(500.0, 40.0, 600.0, 0, 3), "")
         self.assertEqual(GS.should_stop(570.0, 40.0, 600.0, 0, 3), "time_budget")  # next epoch would overrun
