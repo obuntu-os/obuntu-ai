@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python3 -m pip install --quiet pillow numpy
+        run: python3 -m pip install --quiet pillow numpy onnx onnxruntime
       - name: Run dataset, Gym, and OCR unit tests
         working-directory: obuntu-ai
         env:
