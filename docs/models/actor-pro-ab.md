@@ -42,3 +42,21 @@ but OSWorld-G did not move (67.84%, 20 wins / 25 losses, p = 0.55).
 **Conclusion: stop GRPO on Jedi `os_layout`.** Rising training reward with a flat benchmark means the policy is fitting
 that dataset, not improving general grounding. Further RL needs in-distribution prompts (desktop screens like OSWorld's
 apps, from the throwaway Gym VM or GroundCUA train apps), not more steps or a higher resolution on the same rows.
+
+## GRPO v4: GroundCUA instructions and cascade crops (2026-12-22)
+
+From the GRPO v1 adapter; 5,545 rows from `tools/datasets/groundcua_it.py` (81 apps, 40% 1024/512 px crops), G=6,
+prompts whose rollouts all agree skipped, 4 informative prompts per update, 240 minutes. IQ4_XS + imatrix.
+
+| Suite | Shipped (GRPO v1) | GRPO v4 | wins / losses | McNemar p |
+|---|---:|---:|---:|---:|
+| OSWorld-G (510) | 68.82% | 70.00% (+1.18) | 29 / 23 | 0.49 |
+| groundcua-dev (741, six held-out apps) | 63.43% | **66.94%** (+3.51) | 45 / 19 | **0.0016** |
+
+- **Not promoted:** the gate asks for a significant OSWorld-G gain.
+- **First GRPO run here with a significant gain on unseen apps.** The dev set comes from the same source and instruction
+  styles as the training rows, so it is an easier transfer than OSWorld-G.
+- **Not isolated:** v4 was quantised with an imatrix and the shipped file was not. v1 with an imatrix still has to be
+  scored on the dev set.
+- **Most of the time was wasted:** about 80% of the prompts were unanimous, so 830 prompts gave about 41 updates.
+  `tools/training/actor/filter_rows.py` now finds the informative prompts with cheap llama-server rollouts first.
