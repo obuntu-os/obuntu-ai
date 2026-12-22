@@ -66,6 +66,7 @@ struct Options {
     std::string model, mmproj, socket, alias, bench_rgb, bench_instr = "Click Save";
     int bench_w = 0, bench_h = 0, bench_iters = 3;
     int ngl = 99, ctx = 5120, slots = 2, threads = 4, ubatch = 512;
+    int guess = 0;  // repeated tokens to check per step in a chat; faster, but not bit-identical to one by one
     int port = 0;  // OpenAI-compatible HTTP on 127.0.0.1 (0: off)
     int image_min_tokens = 1024, image_max_tokens = 0, max_edge = 1536;
     int crop_zoom = 1024, cascade_tight = 512;
@@ -495,7 +496,7 @@ private:
             }
             run = {out.back()};
             const size_t room = static_cast<size_t>(max_tokens) - out.size();
-            const Tokens guess = guess_next(past_, out, std::min<size_t>(kMaxGuess, room));
+            const Tokens guess = guess_next(past_, out, std::min<size_t>(static_cast<size_t>(std::max(0, o_.guess)), room));
             run.insert(run.end(), guess.begin(), guess.end());
             if (!feed(s, seq, run, true)) return false;
             ready = static_cast<int>(run.size());
@@ -506,7 +507,6 @@ private:
         return true;
     }
 
-    static constexpr size_t kMaxGuess = 10;
     Options o_;
     std::deque<Tokens> past_;  // latest answers, newest first
     bool too_long_ = false;
@@ -838,7 +838,7 @@ int serve(Engine & eng, const sockaddr_un & addr) {
 int usage(int rc) {
     (rc ? std::cerr : std::cout) <<
         "obuntu-inferd -m MODEL.gguf --mmproj MMPROJ.gguf [--socket PATH | --bench-rgb FILE --bench-w W --bench-h H]\n"
-        "  --port N (OpenAI-compatible chat on 127.0.0.1) --alias NAME\n"
+        "  --port N (OpenAI-compatible chat on 127.0.0.1) --alias NAME --guess N\n"
         "  --ngl N --ctx N --slots N --threads N --ubatch N --image-min-tokens N --image-max-tokens N --max-edge N\n"
         "  --crop-zoom N --cascade-tight N --agree F --confident F --verify-tile --free-decode --no-screen-cache\n"
         "  --bench-instr TEXT --bench-iters N\n";
@@ -853,7 +853,7 @@ int main(int argc, char ** argv) {
         {"-m", &o.model}, {"--model", &o.model}, {"--mmproj", &o.mmproj}, {"--socket", &o.socket}, {"--alias", &o.alias},
         {"--bench-rgb", &o.bench_rgb}, {"--bench-instr", &o.bench_instr}};
     const std::vector<std::pair<std::string, int *>> ints = {
-        {"--ngl", &o.ngl}, {"--ctx", &o.ctx}, {"--slots", &o.slots}, {"--threads", &o.threads}, {"--ubatch", &o.ubatch}, {"--port", &o.port},
+        {"--ngl", &o.ngl}, {"--ctx", &o.ctx}, {"--slots", &o.slots}, {"--threads", &o.threads}, {"--ubatch", &o.ubatch}, {"--port", &o.port}, {"--guess", &o.guess},
         {"--image-min-tokens", &o.image_min_tokens}, {"--image-max-tokens", &o.image_max_tokens}, {"--max-edge", &o.max_edge},
         {"--crop-zoom", &o.crop_zoom}, {"--cascade-tight", &o.cascade_tight}, {"--bench-w", &o.bench_w},
         {"--bench-h", &o.bench_h}, {"--bench-iters", &o.bench_iters}};
