@@ -257,13 +257,32 @@ python3 tools/llamacpp/engram/convert_engram_gguf.py --backbone RUN/hf-backbone 
 python3 tools/llamacpp/engram/parity.py --backbone RUN/hf-backbone --engram RUN/engram.pt --server http://127.0.0.1:PORT
 ```
 
-Two things to settle before shipping a trained model, neither measured here:
-- File size. The table is the larger part of the model: at the S2-scratch shape a 1x table is 113.6M values, 217 MB
-  in bf16 against roughly 70 MB for the Q4 dense weights (estimate). llama.cpp can gather rows from a quantised
-  tensor; whether the gain survives 8- or 4-bit rows is untested.
-- Speed. Per token the memory costs 32 row reads and two 768 x 1536 products at the S2-scratch shape, and the FFN is
-  narrower by the same number of multiplications, so FLOPs per token do not rise. Reading rows from a memory-mapped
-  file on a small device has not been timed.
+### Size and speed at the S2-scratch shape
+
+Random weights (speed and size do not depend on the values) at the S2-scratch shape: 16 layers, 768 wide, a
+16k vocabulary, a 1x table, and Engram at blocks 1 and 8. Run on the patched CPU build with `llama-bench`, 4 threads,
+64 generated tokens. The laptop was in use during the runs, so the four Q4_K_M models were timed in turn over 6
+rounds. "Same round" is the median of each model's speed divided by the plain model's speed in the same round.
+
+| Model | FFN | head_dim | Q4_K_M file | Q4_K_M tg, same round vs plain | f16 file | f16 tg |
+| --- | --- | --- | --- | --- | --- | --- |
+| Plain | 2048 | | 71 MB | 1.00 (median 159 tok/s) | 227 MB | 63.1 tok/s |
+| Engram as the recipe builds it | 1983 | 48 | 330 MB | 0.82 | 682 MB | 60.9 tok/s |
+| Engram, head_dim 64 | 1952 | 64 | 196 MB | 0.88 | | |
+| Engram, head_dim 64 | 1792 | 64 | 188 MB | 0.95 | | |
+
+The recipe's shapes do not quantise. `llama-quantize` keeps a tensor in f16 when its row length does not fit the
+quant block: 256 values for the K-quants, 32 for the legacy types they fall back to. At FFN 1983 all 16
+`ffn_down` matrices stay f16, and at head_dim 48 the table does too. That makes the Q4_K_M file 4.6x the plain
+one and slows generation by 18%. In f16, where nothing falls back, the memory costs 4% of generation speed. With head_dim 64 the
+table quantises to Q8_0 (113.6M values, about 120 MB). At FFN 1952, a multiple of 32, `ffn_down` falls back only to
+q5_0/q8_0. At FFN 1792, a multiple of 256, everything is a K-quant, and generation is within 5% of the plain model.
+
+For an Engram model meant to ship: head_dim a multiple of 32, and the equal-FLOPs FFN rounded down to a multiple of
+256 if the budget allows, otherwise to a multiple of 32. At the S2-scratch shape with head_dim 64 the equal-FLOPs
+bound is 1962. Rounding to 1952 gives up 10 columns; rounding to 1792 gives up 170, 8% of the FFN, which is then not an
+equal-FLOPs comparison. Not measured: quality after quantising a trained table, a device slower than this laptop,
+and a table read from storage instead of the page cache.
 
 ## S2-scratch recipe (Kaggle, the sharded pipeline)
 
