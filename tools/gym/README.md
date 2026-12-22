@@ -217,7 +217,11 @@ same reason (`NO_LAUNCH`).
       2. **Pre-check.** The check must *fail* right after setup. If it passes, the task would reward
          doing nothing, so it is discarded with status `discarded_precheck` and its other attempts are
          skipped.
-      3. **Agent.** The `--agent` template runs in the guest session with a timeout.
+      3. **Agent.** The `--agent` template runs in the guest session, in its own process group, with a
+         timeout. On timeout the whole group is killed (rc 124), so a stuck agent can't keep Pilot's
+         control and stall every later task. A Pilot task that waits `--handoff-grace` seconds (default
+         30) for a person (a handoff or a question) is ended too (rc 125, `agent.handed_off`): nobody
+         answers in the Gym.
       4. **Check.**
       5. **Collect.** It saves the agent's stdout, the check details, the final `hyprctl clients`, and
          Pilot's `$XDG_RUNTIME_DIR/obuntu/computer/tasks/<task_id>/` folder (`steps.jsonl` and
