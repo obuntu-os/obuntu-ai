@@ -1,9 +1,12 @@
 """Unit tests for tools/training/actor/bench_industry.py."""
 from __future__ import annotations
 
+import io
 import pathlib
 import sys
 import unittest
+
+from PIL import Image
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import bench_industry as BI  # noqa: E402
@@ -56,6 +59,17 @@ class BenchIndustryTests(unittest.TestCase):
         self.assertEqual(crop.size, (448, 448))
         # Red crosshair ring pixels drawn near center
         self.assertGreater(crop.getpixel((224 + 14, 224))[0], 200)
+
+    def test_engine_backend_runs_the_cascade_itself(self):
+        class Engine:
+            def ground(self, im, instr, crop_zoom, cascade_tight, agree):
+                return {"ok": instr != "gone", "x": 5.0, "y": 5.0, "stages": 3, "ms": 1.0, "resize_ms": 0.1, "recv_ms": 0.1, "calls": []}
+        buf = io.BytesIO()
+        Image.new("RGB", (40, 30)).save(buf, format="PNG")
+        items = [{"image_bytes": buf.getvalue(), "instruction": i, "bbox": [0, 0, 9, 9], "group": "g"} for i in ("here", "gone")]
+        r = BI.run_suite("t", items, Engine(), crop_zoom=1024, cascade_tight=512)
+        self.assertEqual((r["accuracy"], r["unparsed"], r["stage3_triggered"]), (0.5, 1, 2))
+        self.assertIn("ms", r["items"][0])
 
 
 if __name__ == "__main__":
