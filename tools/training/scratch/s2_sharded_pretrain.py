@@ -27,6 +27,15 @@ model starts function-identical], OBUNTU_S2_GROW_OPT [reset|copy] (Adam state), 
 phase and OBUNTU_S2_TOTAL_TOKENS is the total of the whole run, before and after growth (`grow.py plan` gives the
 equal-compute split; OBUNTU_S2_PAUSE_AT_TOKENS stops the small model exactly at the growth point). Training FLOPs
 (6 * params * tokens per phase) are logged and saved with every checkpoint.
+
+Engram n-gram memory (engram.py). OBUNTU_S2_ENGRAM_TABLE_MULT [0 = off] adds hashed 2/3-gram tables with that many
+times the dense model's parameters: OBUNTU_S2_ENGRAM_LAYERS [1 and depth // 2] (blocks whose input gets the memory),
+OBUNTU_S2_ENGRAM_LR_MULT [5] (table lr / schedule lr), OBUNTU_S2_ENGRAM_HOST_TABLE [0; 1 keeps the table in host
+RAM]. The FFN is narrowed until backbone + Engram projections have no more parameters than the plain model, so the
+run costs the same FLOPs per token; `params` and `train_flops` count those, the table is reported separately. One
+process on one GPU only (set CUDA_VISIBLE_DEVICES), not with model growth. A resumed run takes its Engram settings
+from the checkpoint. The result is `hf-backbone/` + `engram.pt`: the backbone alone is not the trained model, and
+neither the SFT stage nor the GGUF export reads the memory yet.
 """
 from __future__ import annotations
 
@@ -68,30 +77,69 @@ def hyperparams(env=os.environ, n_gpus: int = 1) -> dict:
         "grow_opt": env.get("OBUNTU_S2_GROW_OPT", "reset"),
         "grow_rewarm_tokens": int(float(env["OBUNTU_S2_GROW_REWARM_TOKENS"])) if env.get("OBUNTU_S2_GROW_REWARM_TOKENS") else None,
         "grow_rewarm_from": float(env.get("OBUNTU_S2_GROW_REWARM_FROM", "0.1")),
+        "engram_mult": float(env.get("OBUNTU_S2_ENGRAM_TABLE_MULT", "0")),
+        "engram_layers": ([int(i) for i in env["OBUNTU_S2_ENGRAM_LAYERS"].split(",")]
+                          if env.get("OBUNTU_S2_ENGRAM_LAYERS") else None),
+        "engram_lr_mult": float(env.get("OBUNTU_S2_ENGRAM_LR_MULT", "5")),
+        "engram_host": env.get("OBUNTU_S2_ENGRAM_HOST_TABLE", "0") not in ("", "0"),
     }
 
 
-def build_model(vocab: int, eos_id: int, small: bool = False, layers: int | None = None):
-    """The same 135M Llama as s2_scratch_train.py (`small` = tiny CPU smoke config; `layers` overrides the depth)."""
-    from transformers import LlamaConfig, LlamaForCausalLM
+def llama_config(vocab: int, eos_id: int, small: bool = False, layers: int | None = None, ffn: int | None = None):
+    """Config of the 135M Llama of s2_scratch_train.py (`small` = tiny CPU smoke config; `layers` overrides the
+    depth, `ffn` the SwiGLU width)."""
+    from transformers import LlamaConfig
     dims = dict(hidden_size=64, intermediate_size=128, num_hidden_layers=2, num_attention_heads=4,
                 num_key_value_heads=2) if small else dict(hidden_size=768, intermediate_size=2048,
                                                           num_hidden_layers=16, num_attention_heads=12,
                                                           num_key_value_heads=4)
     if layers:
         dims["num_hidden_layers"] = layers
-    cfg = LlamaConfig(vocab_size=vocab, max_position_embeddings=2048, rms_norm_eps=1e-5, rope_theta=10000.0,
-                      tie_word_embeddings=True, bos_token_id=1, eos_token_id=eos_id, pad_token_id=0, **dims)
-    return LlamaForCausalLM(cfg)
+    if ffn:
+        dims["intermediate_size"] = ffn
+    return LlamaConfig(vocab_size=vocab, max_position_embeddings=2048, rms_norm_eps=1e-5, rope_theta=10000.0,
+                       tie_word_embeddings=True, bos_token_id=1, eos_token_id=eos_id, pad_token_id=0, **dims)
 
 
-def build_optimizer(model, lr: float, fused: bool):
-    """AdamW with weight decay on matrices only (shared with growth_experiment.py)."""
+def build_model(vocab: int, eos_id: int, small: bool = False, layers: int | None = None, ffn: int | None = None):
+    from transformers import LlamaForCausalLM
+    return LlamaForCausalLM(llama_config(vocab, eos_id, small, layers, ffn))
+
+
+def build_optimizer(model, lr: float, fused: bool, params=None):
+    """AdamW with weight decay on matrices only (shared with growth_experiment.py). `params` restricts it to a
+    list of parameters (an Engram model: everything but the table)."""
     import torch
-    decay_p = [p for p in model.parameters() if p.dim() >= 2]
-    other_p = [p for p in model.parameters() if p.dim() < 2]
+    params = list(model.parameters()) if params is None else params
+    decay_p = [p for p in params if p.dim() >= 2]
+    other_p = [p for p in params if p.dim() < 2]
     return torch.optim.AdamW([{"params": decay_p, "weight_decay": 0.05}, {"params": other_p, "weight_decay": 0.0}],
                              lr=lr, betas=(0.9, 0.95), fused=fused)
+
+
+def build_engram_model(vocab: int, eos_id: int, small: bool, layers: int, hp: dict, tokenizer_file, saved: dict | None):
+    """(EngramLlama, the `engram` entry of the checkpoint's extra). A fresh run sizes the table as
+    OBUNTU_S2_ENGRAM_TABLE_MULT x the plain model's parameters and narrows the FFN to pay for the projections; a
+    resumed run rebuilds exactly what `saved` describes."""
+    import engram as E
+    if saved:
+        cfg, ffn = E.EngramConfig.from_dict(saved["config"]), saved["ffn"]
+        host, lr_mult = saved["host_table"], saved["lr_mult"]
+    else:
+        plain = llama_config(vocab, eos_id, small, layers)
+        d, n_plain = plain.hidden_size, E.llama_params(vocab, plain.hidden_size, plain.intermediate_size, layers,
+                                                       plain.num_attention_heads, plain.num_key_value_heads)
+        tok = pathlib.Path(tokenizer_file) if tokenizer_file else None
+        token_map = E.token_map_from_tokenizer(tok)[0] if tok and tok.is_file() else list(range(vocab))
+        e_layers = hp["engram_layers"] or sorted({min(1, layers - 1), layers // 2})
+        head_dim = max(1, d // 16)                 # 2 orders x 8 heads x d/16 = d values per position and layer
+        rows = E.rows_for_table_params(hp["engram_mult"] * n_plain, len(e_layers), 3, 8, head_dim)
+        cfg = E.EngramConfig(hidden_size=d, token_map=tuple(token_map), layers=tuple(e_layers), max_ngram=3, heads=8,
+                             head_dim=head_dim, rows_per_head=rows, pad_id=0, seed=hp["seed"], norm_eps=1e-5)
+        ffn = E.ffn_for_equal_flops(plain.intermediate_size, d, layers, cfg.dense_params())
+        host, lr_mult = hp["engram_host"], hp["engram_lr_mult"]
+    model = E.EngramLlama(build_model(vocab, eos_id, small, layers, ffn=ffn), cfg, host_table=host)
+    return model, {"config": cfg.to_dict(), "ffn": ffn, "host_table": host, "lr_mult": lr_mult}
 
 
 def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, max_steps: int | None = None) -> int:
@@ -130,11 +178,30 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
                       pathlib.Path(hp["resume_dir"]).resolve() != out_dir.resolve() else [])
     states = [s for s in (c.load() for c in cands) if s is not None]
     state = max(states, key=lambda s: s["tokens_seen"]) if states else None
-    had_layers = G.count_layers(state["model"]) if state else None
+    saved_engram = ((state.get("extra") or {}).get("engram") if state else None)
+    had_layers = (G.count_layers(state["model"], "lm." + G.LLAMA_LAYERS[0] if saved_engram else G.LLAMA_LAYERS[0])
+                  if state else None)
+    use_engram = bool(saved_engram) or hp["engram_mult"] > 0
+    if use_engram and state and not saved_engram:
+        raise SystemExit("the checkpoint has no Engram tables; OBUNTU_S2_ENGRAM_TABLE_MULT cannot add them mid-run")
+    if use_engram and (distributed or n_gpus > 1):
+        raise SystemExit("Engram runs in one process on one GPU: set CUDA_VISIBLE_DEVICES to a single device")
 
     torch.manual_seed(hp["seed"])
-    model = build_model(vocab, eos_id, small, had_layers or hp["layers"]).to(dev)
-    opt = build_optimizer(model, hp["peak_lr"], cuda)
+    tab = engram_meta = None
+    if use_engram:
+        import engram as E
+        model, engram_meta = build_engram_model(vocab, eos_id, small, had_layers or hp["layers"] or (2 if small else 16),
+                                                hp, manifest.parent / str(man["tokenizer"].get("file") or ""),
+                                                saved_engram)
+        model.to(dev)
+        dense_params = model.dense_parameters()
+        tab = E.TableAdam(model)
+    else:
+        model = build_model(vocab, eos_id, small, had_layers or hp["layers"]).to(dev)
+        dense_params = list(model.parameters())
+    opt = build_optimizer(model, hp["peak_lr"], cuda, dense_params)
+    n_params = sum(p.numel() for p in dense_params)        # what a token is multiplied with; an Engram table is not
     tokens_seen = step = 0
     flops = 0.0
     if state:
@@ -143,8 +210,12 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
             raise SystemExit("cannot resume with this schedule:\n  " + "\n  ".join(problems))
         tokens_seen, step = R.apply_state(state, model, opt, scaler, pre)
         extra = state.get("extra") or {}
-        flops = float(extra.get("train_flops", G.train_flops(G.n_params(model), tokens_seen)))
+        flops = float(extra.get("train_flops", G.train_flops(n_params, tokens_seen)))
+        if tab:
+            tab.load_state_dict(saved_engram["table_opt"])
         want_layers = hp["layers"] or had_layers
+        if tab and want_layers != had_layers:
+            raise SystemExit("model growth is not supported with Engram tables")
         if want_layers < had_layers:
             raise SystemExit(f"the checkpoint has {had_layers} layers; OBUNTU_S2_LAYERS={want_layers} would shrink it")
         if want_layers > had_layers:                          # model growth: continue as the deeper model
@@ -166,7 +237,15 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
         elif state["sched"].get("rewarm_tokens"):             # an already-grown run keeps its re-warm window
             sched = G.GrownWSD.from_dict({**sched.to_dict(), **{k: state["sched"][k] for k in
                                                                 ("grow_at", "rewarm_tokens", "rewarm_from")}})
-    n_params = G.n_params(model)
+    if not tab:
+        dense_params = list(model.parameters())               # growth may have replaced the model
+        n_params = G.n_params(model)
+    if tab:
+        ea = E.account(model)
+        log(f"Engram: layers {list(model.cfg.layers)}, table {ea['table_params'] / 1e6:.1f}M params "
+            f"({ea['table_over_flop_params']:.2f}x the {ea['flop_params'] / 1e6:.1f}M that cost FLOPs), "
+            f"{ea['lookups_per_token']} row reads/token, FFN {engram_meta['ffn']}, "
+            f"table in {'host RAM' if model.host_table else 'device memory'}, table lr x{engram_meta['lr_mult']:g}")
     if state:
         log(f"resumed at {tokens_seen:,} tokens (step {step}); plan {hp['total_tokens']:,} tokens, "
             f"decay starts at {sched.decay_start:,}")
@@ -190,8 +269,10 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
     def save() -> None:
         ls = loader_states()
         if rank == 0:
-            ckpt.save(R.make_state(model, opt, scaler, sched, ls, tokens_seen, step,
-                                   {"n_params": n_params, "train_flops": flops}))
+            extra = {"n_params": n_params, "train_flops": flops}
+            if tab:
+                extra["engram"] = {**engram_meta, "table_opt": tab.state_dict()}
+            ckpt.save(R.make_state(model, opt, scaler, sched, ls, tokens_seen, step, extra))
             log(f"checkpoint at {tokens_seen:,} tokens, step {step}")
 
     def loader_states():
@@ -227,6 +308,8 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
         for g in opt.param_groups:
             g["lr"] = lr
         opt.zero_grad(set_to_none=True)
+        if tab:
+            tab.zero_grad()
         loss_sum = 0.0
         for micro in range(hp["accum"]):
             x = pre.next().to(dev, non_blocking=True)
@@ -240,12 +323,16 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
             loss_sum += float(loss.detach())
         if scaler.is_enabled():
             scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(dense_params, 1.0)
         if scaler.is_enabled():
             scaler.step(opt)
+            if tab:
+                tab.step(lr * engram_meta["lr_mult"], scaler)
             scaler.update()
         else:
             opt.step()
+            if tab:
+                tab.step(lr * engram_meta["lr_mult"])
         tokens_seen += tokens_per_step
         flops += G.train_flops(n_params, tokens_per_step)
         step += 1
@@ -277,9 +364,15 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
         return 0
     save()
     if rank == 0:
+        final_val = val_loss()                 # while the model is still on the device the held-out batches go to
         model.eval().cpu()
-        hf_dir = out_dir / "hf-pretrained"
-        model.save_pretrained(hf_dir)
+        lm = model.lm if tab else model
+        hf_dir = out_dir / ("hf-backbone" if tab else "hf-pretrained")     # the backbone alone is not the model
+        lm.save_pretrained(hf_dir)
+        if tab:
+            torch.save({"config": engram_meta["config"], "ffn": engram_meta["ffn"],
+                        "state_dict": {k: v for k, v in model.state_dict().items() if not k.startswith("lm.")}},
+                       out_dir / "engram.pt")
         tok_file = man["tokenizer"].get("file")
         if tok_file:
             from transformers import PreTrainedTokenizerFast
@@ -287,9 +380,13 @@ def run(manifest, out_dir, *, env=os.environ, small: bool = False, device=None, 
                                     eos_token="<|eos|>", pad_token="<|pad|>", unk_token="<|unk|>").save_pretrained(hf_dir)
         meta = {"name": "obuntu-s2-scratch-pretrain", "params": n_params, "pretrain_tokens": tokens_seen,
                 "tokens_per_param": round(tokens_seen / n_params, 2), "train_flops": flops,
-                "layers": model.config.num_hidden_layers, "steps": step, "schedule": sched.to_dict(),
+                "layers": lm.config.num_hidden_layers, "steps": step, "schedule": sched.to_dict(),
                 "tokenizer_sha256": man["tokenizer"]["sha256"], "source_mix": man["totals"]["mix"],
-                "val_loss": val_loss()}
+                "val_loss": final_val}
+        if tab:
+            meta["engram"] = {**{k: v for k, v in E.account(model).items() if k != "table_bytes"},
+                              "layers": list(model.cfg.layers), "ffn": engram_meta["ffn"],
+                              "lr_mult": engram_meta["lr_mult"], "host_table": model.host_table}
         (out_dir / "pretrain_metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
         log("PRETRAIN DONE:", json.dumps(meta))
     pre.close()

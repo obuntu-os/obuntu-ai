@@ -13,6 +13,8 @@ limited, so the corpus is tokenised once into uint16 shards and every 12-hour se
 | `s2_sharded_pretrain.py` | The training loop that ties them together (single GPU, DataParallel, or DDP under torchrun). |
 | `grow.py` | Model growth: depth stacking (G_stack, arXiv 2405.15319) with an optional function-preserving init, Llama width growth, Adam-state carry, the re-warmed WSD continuation and equal-FLOPs planning. See [Growing the model mid-run](#growing-the-model-mid-run). |
 | `growth_experiment.py` | The equal-FLOPs comparison of small / big-from-scratch / small-then-grown on a proxy model. |
+| `engram.py` | Engram hashed n-gram memory: parameters that cost a table lookup instead of FLOPs. See [Engram n-gram memory](#engram-n-gram-memory) and [engram-ngram-memory.md](engram-ngram-memory.md). |
+| `engram_experiment.py` | The equal-FLOPs comparison of dense / dense + Engram tables on the same proxy. |
 
 ## Workflow
 
@@ -24,8 +26,8 @@ shard_corpus.py shard --out shards --tokenizer tok/tokenizer.json --workers 8 \
 shard_corpus.py verify shards
 ```
 
-Upload `shards/` as a Kaggle dataset, together with `token_loader.py`, `wsd.py`, `resume.py`, `grow.py` and
-`s2_sharded_pretrain.py` (or set `OBUNTU_S2_SCRATCH_DIR` to a checkout). Each session then runs the existing kernel with:
+Upload `shards/` as a Kaggle dataset, together with `token_loader.py`, `wsd.py`, `resume.py`, `grow.py`, `engram.py`
+and `s2_sharded_pretrain.py` (or set `OBUNTU_S2_SCRATCH_DIR` to a checkout). Each session then runs the existing kernel with:
 
 ```
 OBUNTU_S2_SHARDS=/kaggle/input/<dataset>/manifest.json
@@ -126,6 +128,27 @@ OBUNTU_S2_WARMUP_TOKENS=27000000  OBUNTU_S2_HOLDOUT_SHARDS=1  OBUNTU_S2_GROW_MOD
 Pin `OBUNTU_S2_WARMUP_TOKENS`: its default is 1% of the total, and a changed warmup is refused on resume. Both arms end
 at the same `train_flops`; compare `val_loss` in their `pretrain_metrics.json`. Phase 1 is shared, so the test costs
 0.7 of one budget on top of the plain run. Kaggle T4s train in fp16; growth itself is independent of the precision.
+
+## Engram n-gram memory
+
+`OBUNTU_S2_ENGRAM_TABLE_MULT` makes `s2_sharded_pretrain.py` train the planner with Engram tables (`engram.py`):
+hashed 2- and 3-gram embedding rows added to the residual stream through a gate. The measurement, the sources and
+the on-device path are in [engram-ngram-memory.md](engram-ngram-memory.md).
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OBUNTU_S2_ENGRAM_TABLE_MULT` | 0 (off) | Table parameters as a multiple of the plain model's parameters. |
+| `OBUNTU_S2_ENGRAM_LAYERS` | `1,<depth // 2>` | Blocks whose input gets the memory. |
+| `OBUNTU_S2_ENGRAM_LR_MULT` | 5 | Table learning rate / schedule learning rate (lazy Adam, no weight decay). |
+| `OBUNTU_S2_ENGRAM_HOST_TABLE` | 0 | 1 keeps the table and its Adam moments in host RAM; only the rows of a step go to the GPU. |
+
+- The FFN is narrowed (2048 to 1983 at the S2-scratch shape) so that backbone + Engram projections have no more
+  parameters than the plain model. `params` and `train_flops` count those; the table is in `pretrain_metrics.json`
+  under `engram`.
+- One process on one GPU (`CUDA_VISIBLE_DEVICES`), not together with model growth. Resumed sessions take the Engram
+  settings from the checkpoint; the checkpoint also carries the table and its optimizer state.
+- A finished run writes `hf-backbone/` and `engram.pt` instead of `hf-pretrained/`: the backbone alone is not the
+  trained model. The SFT stage and the GGUF export do not read the memory yet.
 
 ## Notes
 
