@@ -453,6 +453,17 @@ Evidence for the regimes: 8-bit optimizers 2110.02861; GaLore 2403.03507 (7B pre
 - **Export constraint:** build it as a HF architecture llama.cpp already converts (Qwen3-MoE / Qwen2-MoE / Mixtral / OLMoE / GraniteMoE classes) so `convert_hf_to_gguf.py` works unchanged. A custom MoE module will not export.
 - **Risks at our scale:** router collapse and load imbalance, and small data. Upcycling helps most when continued for a meaningful fraction of the original tokens. Budget 2–3 K sessions after the dense model is good.
 
+- **Conditional memory / Engram** (2601.07372): hashed 2- and 3-gram embedding tables looked up in O(1) and added to
+  the residual stream through a gate. Parameters that cost a lookup, not FLOPs, and that can sit in host RAM.
+  - **Measured (2026-12-22, `scratch/engram.py` + `scratch/engram_experiment.py`):** on the 5.5M Llama proxy of §3.5
+    at equal training FLOPs, equal tokens and equal inference FLOPs per token, tables 2x the dense parameters lowered
+    held-out loss by 0.130 nats (2 seeds: -0.137, -0.123; the dense seeds differ by 0.030). A 13-layer dense model of
+    about the same total size ended 0.096 *behind* the baseline. Cost: 12% fewer tokens/s; cut to the dense arm's
+    GPU time it was still 0.115 ahead (one seed). The gain was 0.097 on a
+    1.26M model trained to 35 tokens/param and 0.098 with a 16k vocabulary, so expect less than 0.13 at S2-scratch's
+    24 tokens/param. Numbers, limits, the llama.cpp addition it needs and the Kaggle A/B recipe are in
+    [engram-ngram-memory.md](engram-ngram-memory.md). Not yet tested at S2-scratch size or in llama.cpp.
+
 ### 3.5 Parameter sharing, looped depth and model growth
 
 - **Model growth / G_stack** (2405.15319): train a shallow model, then duplicate its layers depthwise and continue. They report reaching a 7B baseline's loss with 194B instead of 300B tokens (54.6% speedup).
