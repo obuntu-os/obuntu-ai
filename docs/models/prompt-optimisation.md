@@ -5,9 +5,9 @@ action inside an app, a website: [intent-kinds.md](intent-kinds.md)) without mak
 `tools/bench/prompt_opt.py` searches for one automatically; the shipped prompt is replaced only if
 `tools/bench/promotion_gate.py` approves on the held-out split.
 
-**Result (2026-12-22): keep the current prompt.** The best candidate gains 3.4 points of kind accuracy on the
-held-out split (significant), but loses 2.4 points of set-capability accuracy, which is past the gate's 1-point limit.
-No OS PR was opened.
+**Result (2026-12-22): keep the current prompt, after two rounds.** Round 1's best candidate gains 3.4 points of kind
+accuracy on the held-out split (significant) but loses 2.4 points of set-capability accuracy, past the gate's 1-point
+limit. Round 2 (constrained, below) gains 3.75 points and loses 1.6: still past the limit. No OS PR was opened.
 
 ## What was searched
 
@@ -74,9 +74,61 @@ makes a few more capability mistakes, probably because 290 more tokens of exampl
 0.6B model that was fine-tuned on the old prompt. A further gain on in-app requests needs the intent-kinds rows in the
 Actor-lite training mix ([intent-kinds.md](intent-kinds.md#training-with-it)), not more prompt text.
 
+## Round 2: constrained search
+
+Round 1 lost set capability on the held-out split. Round 2 repeated the search with the constraint built in and the
+catalog moved. Selection objective on DEV (same 400 rows): maximise kind accuracy **subject to** set-capability and
+open_app-target accuracy no lower than the current prompt's on DEV (`--max-drop 0`), token budget at or below round 1's
+winner (921). Candidates are the round-1 winner's pieces (the `K:panel` rule and the contrast examples) with the rule
+and the examples placed BEFORE the settings catalog, so the catalog is the last text before the user turn; 4 or 6
+examples with `set` contrasts weighted in (each a different capability; `F:cset4`, `F:cset6`; plain `F:contrast6` as the
+control); and a one-line reminder, "For set, copy the capability id exactly from Settings: below." (`R:copy`). The
+reminder next to 8 examples (934 tokens) is over the budget and was skipped.
+
+| Candidate (DEV, 400 rows) | Tokens | Kind | Set cap. | App target | Eligible |
+|---|---:|---:|---:|---:|---|
+| current prompt | 630 | 82.8 | 73.2 | 46.7 | |
+| round-1 winner (`K:panel@end` + `F:contrast8@end`) | 921 | 85.8 | 74.5 | 67.3 | yes |
+| `K:panel@after_settings` + `F:contrast8@after_settings` | 921 | 85.8 | 73.2 | 67.3 | yes |
+| **`K:panel@after_rules` + `F:contrast8@after_settings`** (winner) | 921 | **86.2** | 74.5 | 71.0 | yes |
+| `K:panel@after_settings` + `F:contrast6` | 857 | 83.8 | 73.2 | 63.5 | yes |
+| `K:panel@after_settings` + `F:cset6` | 854 | 83.2 | 79.2 | 57.0 | yes |
+| `K:panel@after_rules` + `F:cset6@after_settings` | 854 | 84.0 | 79.9 | 60.8 | yes |
+| `K:panel@after_settings` + `F:cset4` | 796 | 85.2 | 71.1 | 60.8 | no: set cap. -2.0 |
+| `K:panel@after_settings` + `F:cset4` + `R:copy` | 809 | 85.2 | 73.2 | 62.6 | yes |
+| `K:panel@after_settings` + `F:cset6` + `R:copy` | 867 | 83.2 | 80.5 | 60.8 | yes |
+| `K:panel@after_settings` + `R:copy` (no examples) | 674 | 83.0 | 73.2 | 52.3 | yes |
+
+(The rest are in `search.json` of the work folder.) The winner beats the current prompt on DEV by +3.5 points
+(18 wins, 4 losses, p = 0.004) and the round-1 winner by 0.4 points, which is noise. Weighting `set` contrasts in
+raises DEV set capability to 79-80%, but those prompts give up kind accuracy or app-target accuracy; moving the
+catalog last changes little; the reminder adds nothing measurable.
+
+**Held-out check (second use), 1,200 requests, the winner vs the current prompt:**
+
+| | Current | Round-2 winner | Change |
+|---|---:|---:|---:|
+| kind accuracy (**target**) | 76.8% | 80.5% | **+3.75 pts** (56 wins / 11 losses, p < 0.001) |
+| set: capability (**guard**) | 63.9% | 62.3% | **-1.63 pts** (24 / 33, p = 0.29) |
+| open_app: target (**guard**) | 43.8% | 62.1% | +18.3 pts (48 / 4, p < 0.001) |
+| in_app kind / app | 42.7% / 19.8% | 49.0% / 23.3% | +6.3 / +3.5 |
+| open_url kind / url | 94.2% / 79.2% | 96.7% / 83.3% | +2.5 / +4.1 |
+| `open_app` misuse | 5.2% (62) | 5.3% (64) | +0.2 |
+
+`promotion_gate.py` (same target and guards, `--max-drop 1.0`) exits 1: `set_capability: dropped -1.63 pts (limit -1)`.
+The prompt stays and no OS PR was opened.
+
+**The held-out split has now been used twice for selection-stage decisions** (round 1's winner, then round 2 designed
+after seeing round 1's held-out result and gated on it), so its numbers are slightly optimistic for any candidate
+taken from this search, and a third look would not be an independent check. The DEV constraint did not predict the
+held-out drop: round 1's winner had a DEV set capability 1.3 points above the current prompt, yet lost 2.4 points
+held-out, so DEV (400 rows, train templates) is too small and too easy a proxy to guard a 1-point limit. The set
+capability gap is a few requests (-9 net of 552); closing it needs more evidence than a prompt search on this data can
+give, e.g. a larger DEV or training on the intent-kinds rows.
+
 ## Cost
 
-The prompt grew from 630 to 921 tokens (+46%). Measured on one single-thread server on a busy machine (load 20-100
+The prompt grew from 630 to 921 tokens (+46%) in both rounds. Measured on one single-thread server on a busy machine (load 20-100
 on 28 cores), 12 requests each, p50 per request:
 
 | | Current | Winner |
@@ -94,6 +146,7 @@ D=~/obuntu-models/intent-kinds; W=~/obuntu-models/prompt-opt/run1
 python3 tools/bench/prompt_opt.py candidates --data $D                       # list the candidates, no model
 python3 tools/bench/prompt_opt.py propose --data $D --work $W --proposer-gguf Q.gguf   # optional
 python3 tools/bench/prompt_opt.py search  --data $D --work $W --proposals $W/proposals.json
+python3 tools/bench/prompt_opt.py constrained --data $D --work $W2           # round 2: no drop in set capability / app target on DEV
 python3 tools/bench/prompt_opt.py final   --data $D --work $W                # the held-out split, once; runs the gate
 # any prompt through the eval, with per-request records for compare_runs.py / promotion_gate.py
 python3 tools/bench/intent_kinds_eval.py --data $D --adapter actor --serve auto --prompt-file $W/best_prompt.json --out B.json
