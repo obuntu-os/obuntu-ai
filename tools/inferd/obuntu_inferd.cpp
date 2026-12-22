@@ -61,6 +61,7 @@ struct Options {
     int image_min_tokens = 1024, image_max_tokens = 0, max_edge = 1536;
     int crop_zoom = 1024, cascade_tight = 512;
     double agree = 0.03;
+    double confident = 1.1;  // skip the zoom stages when stage 1 is at least this sure (above 1: never)
     bool verify_tile = false, free_decode = false, screen_cache = true;
 };
 
@@ -69,6 +70,7 @@ struct Call {
     std::string text;
     int img_w = 0, img_h = 0, image_tokens = 0, text_tokens = 0, steps = 0;
     bool cached = false;
+    double confidence = 0;  // PointGrammar::confidence; 0 with free decoding
     double prep_ms = 0, encode_ms = 0, image_ms = 0, text_ms = 0, decode_ms = 0;
     std::vector<float> digit_p;  // probability of each chosen digit among the legal characters
 };
@@ -305,6 +307,7 @@ private:
         Tokens pending;
         for (std::string legal; !(legal = g.allowed()).empty();) {
             char pick = legal[0];
+            double p = 1.0;
             if (legal.size() > 1) {
                 if (!pending.empty()) {
                     if (!feed(s, seq, pending)) return false;
@@ -317,12 +320,14 @@ private:
                 for (char ch : legal) if (const float v = logits[tok(ch)]; v > best) { best = v; pick = ch; }
                 double z = 0;
                 for (char ch : legal) z += std::exp(static_cast<double>(logits[tok(ch)] - best));
-                c.digit_p.push_back(static_cast<float>(1.0 / z));
+                p = 1.0 / z;
+                c.digit_p.push_back(static_cast<float>(p));
             }
-            g.push(pick);
+            g.push(pick, p);
             pending.push_back(tok(pick));
         }
         c.text = g.text();
+        c.confidence = g.confidence();
         return true;
     }
 
@@ -384,7 +389,7 @@ RgbImage draw_crosshair_crop(const RgbImage & src, Point pt, int size = 448) {
 struct Request {
     std::string instruction;
     int crop_zoom, cascade_tight;
-    double agree;
+    double agree, confident;
     bool verify_tile;
     std::optional<Point> start;  // "refine": stage 1 was answered elsewhere, start from its point
 };
@@ -393,7 +398,7 @@ json call_json(const Call & c, const char * stage) {
     auto r = [](double v) { return std::round(v * 100) / 100; };
     return {{"stage", stage}, {"img", {c.img_w, c.img_h}}, {"image_tokens", c.image_tokens}, {"text_tokens", c.text_tokens},
             {"cached", c.cached}, {"steps", c.steps}, {"prep_ms", r(c.prep_ms)}, {"encode_ms", r(c.encode_ms)},
-            {"image_ms", r(c.image_ms)}, {"text_ms", r(c.text_ms)}, {"decode_ms", r(c.decode_ms)}, {"digit_p", c.digit_p}, {"text", c.text}};
+            {"image_ms", r(c.image_ms)}, {"text_ms", r(c.text_ms)}, {"decode_ms", r(c.decode_ms)}, {"confidence", c.confidence}, {"digit_p", c.digit_p}, {"text", c.text}};
 }
 
 json ground(Engine & eng, const RgbImage & full, const Request & rq) {
@@ -403,6 +408,7 @@ json ground(Engine & eng, const RgbImage & full, const Request & rq) {
     const std::string prompt = kPointPrompt + rq.instruction;
     std::string raw;
     double resize_ms = 0;
+    double sure = 0;
     bool failed = false;  // the engine broke: never report that as "not on this screen"
 
     // Ask about `im` (a view of the screen at `view`); returns the answer in screen pixels.
@@ -419,6 +425,7 @@ json ground(Engine & eng, const RgbImage & full, const Request & rq) {
         const Point p = parse_point_1000(c->text, view.w(), view.h());
         if (!p.valid) return {};
         raw = c->text;
+        sure = c->confidence;
         return {view.x0 + p.x, view.y0 + p.y, true};
     };
     auto confirm = [&](Point p) {
@@ -440,7 +447,7 @@ json ground(Engine & eng, const RgbImage & full, const Request & rq) {
         pt = locate(full, {0, 0, w, h}, prompt, "screen");
         ++stages;
     }
-    if (pt.valid && rq.crop_zoom > 0 && std::max(w, h) >= static_cast<int>(rq.crop_zoom * 1.4)) {
+    if (pt.valid && sure < rq.confident && rq.crop_zoom > 0 && std::max(w, h) >= static_cast<int>(rq.crop_zoom * 1.4)) {
         const Point p1 = pt;
         const Box b2 = crop_box_around(p1, w, h, rq.crop_zoom, static_cast<int>(rq.crop_zoom * 0.65));
         const Point p2 = locate(crop_rgb(full, b2), b2, prompt, "crop");
@@ -531,7 +538,7 @@ json handle(Engine & eng, int fd) {
         const double recv_ms = ms_since(t);
         const Options & o = eng.options();
         Request rq{m.value("instruction", ""), m.value("crop_zoom", o.crop_zoom), m.value("cascade_tight", o.cascade_tight),
-                   m.value("agree", o.agree), m.value("verify_tile", o.verify_tile ? 1 : 0) != 0, std::nullopt};
+                   m.value("agree", o.agree), m.value("confident", o.confident), m.value("verify_tile", o.verify_tile ? 1 : 0) != 0, std::nullopt};
         if (op == "refine") {
             const double x = m.at("x").get<double>(), y = m.at("y").get<double>();
             if (!(x >= 0 && y >= 0 && x < w && y < h)) return error("point_off_screen");
@@ -594,7 +601,7 @@ int usage(int rc) {
     (rc ? std::cerr : std::cout) <<
         "obuntu-inferd -m MODEL.gguf --mmproj MMPROJ.gguf [--socket PATH | --bench-rgb FILE --bench-w W --bench-h H]\n"
         "  --ngl N --ctx N --slots N --threads N --ubatch N --image-min-tokens N --image-max-tokens N --max-edge N\n"
-        "  --crop-zoom N --cascade-tight N --agree F --verify-tile --free-decode --no-screen-cache\n"
+        "  --crop-zoom N --cascade-tight N --agree F --confident F --verify-tile --free-decode --no-screen-cache\n"
         "  --bench-instr TEXT --bench-iters N\n";
     return rc;
 }
@@ -625,6 +632,7 @@ int main(int argc, char ** argv) {
             else if (auto s = named(strs); s != strs.end()) *s->second = argv[++i];
             else if (auto n = named(ints); n != ints.end()) *n->second = std::stoi(argv[++i]);
             else if (a == "--agree") o.agree = std::stod(argv[++i]);
+            else if (a == "--confident") o.confident = std::stod(argv[++i]);
             else return usage(2);
         }
     } catch (const std::exception &) {
@@ -647,7 +655,7 @@ int main(int argc, char ** argv) {
         return 1;
     }
     for (int i = 0; i < o.bench_iters; ++i) {
-        std::cout << ground(eng, im, {o.bench_instr, o.crop_zoom, o.cascade_tight, o.agree, o.verify_tile, std::nullopt}).dump(
+        std::cout << ground(eng, im, {o.bench_instr, o.crop_zoom, o.cascade_tight, o.agree, o.confident, o.verify_tile, std::nullopt}).dump(
                          -1, ' ', false, json::error_handler_t::replace) << std::endl;
     }
     return 0;

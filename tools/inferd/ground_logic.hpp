@@ -91,10 +91,15 @@ public:
         if (num.size() == 3) return std::string(1, close);
         return std::string("0123456789") + close;
     }
-    void push(char c) {
+    // `p`: how sure the model was of this character among the legal ones (1 when it was forced).
+    void push(char c, double p = 1.0) {
+        if (c >= '0' && c <= '9' && number().size() < 2) axis_[second_] *= p;
         if (c == ',') second_ = true;
         out_.push_back(c);
     }
+    // Probability of the first two digits of the less certain axis: "is the target in this 1% of the screen?"
+    // The last digit is close to uniform even for perfect answers, so it carries no signal.
+    double confidence() const { return std::min(axis_[0], axis_[1]); }
     const std::string & text() const { return out_; }
 
 private:
@@ -104,6 +109,7 @@ private:
     }
     std::string out_;
     bool second_ = false;
+    double axis_[2] = {1.0, 1.0};
 };
 
 }  // namespace inferd
