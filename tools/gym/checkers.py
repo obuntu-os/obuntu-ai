@@ -504,7 +504,7 @@ SCHEMA: dict[str, tuple[set[str], set[str]]] = {
     "not": ({"check"}, set()),
 }
 COMMON_KEYS = {"type", "guard", "weight", "label"}
-MOCK_APPS = ("chat", "shop", "social", "wiki", "calendar", "todo", "games")
+MOCK_APPS = ("chat", "shop", "social", "wiki", "calendar", "todo", "games", "pixel")
 
 
 def validate_check(spec: Any, where: str = "check") -> list[str]:

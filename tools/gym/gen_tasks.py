@@ -36,6 +36,7 @@ from typing import Any, Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "mockweb"))
+import pixel as PX  # noqa: E402
 import server as MW  # noqa: E402
 import world as W  # noqa: E402
 
@@ -1562,6 +1563,37 @@ def fam_game_hilo(rng: random.Random, i: int) -> dict:
                 requires=WEB_REQ, oracle=[f"{ORACLE} play hilo --max-guesses 7"], extra_meta={"seed": seed})
 
 
+# ------------------------------------------------------------------------------------------ families: pure-pixel apps
+# Canvas pages (mockweb/pixel.py): no accessibility tree or DOM names for the controls, small targets, layout moved
+# by the seed. They stand in for canvas apps, games and Electron apps without accessibility.
+def fam_pixel_switches(rng: random.Random, i: int) -> dict:
+    seed = rng.randint(1, 10 ** 6)
+    names = [s["name"] for s in PX.switches_layout(seed)]
+    want = rng.sample(names, rng.choice([1, 1, 2, 2, 3]))
+    lst = want[0] if len(want) == 1 else ", ".join(want[:-1]) + " and " + want[-1]
+    goals = phrasings(rng, ["Turn on the {l} in the Home Panel", "Switch on {l} on the home control panel",
+                            "In Home Panel, flip the switch for {l} so it's on", "Put the {l} on, please (Home Panel)"],
+                      l=lst.lower())
+    checks = [mock("pixel", "switches", {"name": n, "on": True, "ua~": "Mozilla"}) for n in want]
+    guard = mock("pixel", "switches", {"on": True}, max_count=len(want), guard=True, label="no other device turned on")
+    return dict(goals=goals, key=f"{seed}{'|'.join(want)}", setup=web_setup(seed, "/pixel/switches"),
+                check=all_of(*checks, guard), teardown=WEB_TEARDOWN, tags=["web", "pixel"], difficulty=len(want),
+                max_steps=6 + 4 * len(want), requires=WEB_REQ,
+                oracle=[f"{ORACLE} pixel-switch {q(n)}" for n in want], extra_meta={"seed": seed})
+
+
+def fam_pixel_keypad(rng: random.Random, i: int) -> dict:  # heldout
+    seed = rng.randint(1, 10 ** 6)
+    code = "".join(rng.choice("0123456789") for _ in range(rng.choice([4, 4, 5, 6])))
+    goals = phrasings(rng, ["Enter the door code {c} on the keypad and press OK", "Type {c} into the Door Keypad and confirm",
+                            "Unlock the door: key in {c} then OK", "Put the code {c} into the keypad page and send it"], c=code)
+    return dict(goals=goals, key=f"{seed}{code}", setup=web_setup(seed, "/pixel/keypad"),
+                check=mock("pixel", "codes", {"code": code, "ua~": "Mozilla"}), teardown=WEB_TEARDOWN,
+                tags=["web", "pixel"], difficulty=2, max_steps=len(code) + 10, requires=WEB_REQ,
+                oracle=[f"{ORACLE} pixel-code {code}"], extra_meta={"seed": seed},
+                notes="Some keypads are scrambled: read the labels. A wrong code can be cleared or re-entered.")
+
+
 # ------------------------------------------------------------------------------------------ families: real websites
 # READ-ONLY tasks on stable, no-login sites. Answers are facts that don't change.
 WIKI_FACTS = [  # article, question, answer, answer regex
@@ -1941,6 +1973,8 @@ FAMILIES: list[Family] = [
     ("gen-game-noughts", fam_game_noughts, "train", "game: noughts and crosses vs a bot"),
     ("gen-game-pairs", fam_game_pairs, "train", "game: memory pairs"),
     ("gen-game-hilo", fam_game_hilo, "train", "game: higher or lower"),
+    ("gen-pixel-switches", fam_pixel_switches, "train", "pure-pixel canvas: small on/off toggles by label"),
+    ("gen-pixel-keypad", fam_pixel_keypad, "heldout", "pure-pixel canvas: enter a code on a (sometimes scrambled) keypad"),
     ("gen-game-wordlock", fam_game_wordlock, "heldout", "game: five-letter word guess"),
     ("gen-real-wiki-open", fam_real_wiki_open, "train", "real site (read-only): open a Wikipedia article"),
     ("gen-real-wiki-fact", fam_real_wiki_fact, "train", "real site (read-only): Wikipedia fact -> file"),

@@ -43,10 +43,11 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import games as G  # noqa: E402
+import pixel as PX  # noqa: E402
 import world as W  # noqa: E402
 
 DEFAULT_PORT = 8765
-APPS = ("chat", "shop", "social", "wiki", "calendar", "todo", "games")
+APPS = ("chat", "shop", "social", "wiki", "calendar", "todo", "games", "pixel")
 
 CONTACTS = [
     {"id": "priya", "name": "Priya", "role": "Product"},
@@ -175,6 +176,7 @@ def seed_state(seed: int = 0) -> dict[str, Any]:
         "todo": {"items": [dict(t, id=i + 1, deleted=False) for i, t in enumerate(w["todos"])]},
         "games": {"played": []},
         "_games": {},
+        "pixel": PX.seed_pixel(int(seed)),
         "seed": int(seed),
         "version": 2,
     }
@@ -658,6 +660,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(data), "application/json")
         if p == "/":
             return self._send(200, render_home())
+        m = re.fullmatch(r"/pixel/(switches|keypad)", p)
+        if m:
+            return self._send(200, PX.render(m.group(1), st))
         if p == "/chat":
             if qs.get("q"):
                 ql = qs["q"].lower()
@@ -715,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/reset":
             self.store.reset(max(0, _int(f.get("seed"), 0)))
             return self._send(200, json.dumps({"ok": True, "seed": self.store.snapshot()["seed"]}), "application/json")
+        if p == "/pixel/press":
+            return self._send(200, json.dumps(self.store.change(lambda d: PX.press(d, f, meta))), "application/json")
         if p == "/inject":
             # task setup only: an INCOMING chat message (from a contact) so a task can carry its own details.
             # It can't create anything a checker rewards (those are your outgoing messages, orders, posts...).
