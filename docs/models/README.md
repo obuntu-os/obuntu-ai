@@ -147,6 +147,8 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 
 [`intent-kinds.md`](intent-kinds.md): a dataset and a held-out eval for the request kinds the models confused (a setting or an action inside an open app answered with `open_app`), baseline numbers for the shipped S1 / S2 / Actor-lite, and the opt-in flags that add the train split to each training mix.
 
+[`prompt-optimisation.md`](prompt-optimisation.md): automated prompt search for Actor-lite on the intent-kinds task (`tools/bench/prompt_opt.py`), selected on a train-split dev sample and checked once on the held-out split through `promotion_gate.py`. Result: +3.4 points of kind accuracy but -2.4 points of set-capability accuracy, so the shipped prompt stays.
+
 ## Actor Pro A/B results
 
 [`actor-pro-ab.md`](actor-pro-ab.md): paired OSWorld-G comparison of the shipped Actor Pro against imatrix and GRPO v2 variants (2026-12-21). Neither beat the shipped model.
