@@ -57,7 +57,32 @@ def load_run(run: pathlib.Path) -> list[dict[str, Any]]:
         if not traj.is_absolute():
             traj = run / traj
         r["_clicks"] = merge_clicks(_jsonl(traj / "pilot" / "clicks.jsonl"))
+        r["_timing"] = _jsonl(traj / "pilot" / "timing.jsonl")
     return rows
+
+
+def _med(xs: list[float]) -> float | None:
+    return round(statistics.median(xs), 1) if xs else None
+
+
+def speed(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Where the time goes: per model turn (Pilot's timing.jsonl) and per task, plus seconds per solved task."""
+    turns = [t for r in rows for t in r.get("_timing") or []]
+    secs = [float((r.get("agent") or {}).get("seconds") or 0) for r in rows]
+    ok = sum(1 for r in rows if r.get("success"))
+    out: dict[str, Any] = {"turns": len(turns)}
+    for k in ("observe_ms", "think_ms", "act_ms"):
+        out[k + "_median"] = _med([float(t[k]) for t in turns if isinstance(t.get(k), (int, float))])
+    tot = sum(float(t.get("observe_ms") or 0) + float(t.get("think_ms") or 0) + float(t.get("act_ms") or 0) for t in turns)
+    out["think_share"] = round(sum(float(t.get("think_ms") or 0) for t in turns) / tot, 3) if tot else None
+    tout = [(float(t["tok_out"]), float(t["think_ms"])) for t in turns if t.get("tok_out") and t.get("think_ms")]
+    out["out_tok_per_s"] = round(sum(a for a, _ in tout) / (sum(b for _, b in tout) / 1000), 1) if tout else None
+    out["image_turn_share"] = round(sum(1 for t in turns if t.get("image")) / len(turns), 3) if turns else None
+    out["seconds_per_solved_task"] = round(sum(secs) / ok, 1) if ok else None
+    out["solved_seconds_median"] = _med([float((r.get("agent") or {}).get("seconds") or 0) for r in rows if r.get("success")])
+    out["handed_off"] = sum(1 for r in rows if (r.get("agent") or {}).get("handed_off"))
+    out["timed_out"] = sum(1 for r in rows if (r.get("agent") or {}).get("timed_out"))
+    return out
 
 
 def merge_clicks(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -148,6 +173,7 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "agent_seconds_mean": round(statistics.mean(secs), 1) if secs else None,
         "steps_mean": round(statistics.mean(steps), 2) if steps else None,
         "click_exec_ms_median": round(statistics.median(ms), 1) if ms else None,
+        "speed": speed(rows),
     }
 
 
@@ -190,6 +216,11 @@ def print_summary(s: dict[str, Any], title: str = "") -> None:
     print(f"failed-click causes  {s['failure_causes']}")
     print(f"agent seconds median {s['agent_seconds_median']} mean {s['agent_seconds_mean']}   steps mean {s['steps_mean']}"
           f"   click exec ms median {s['click_exec_ms_median']}")
+    sp = s["speed"]
+    print(f"speed  {sp['seconds_per_solved_task']} s per solved task (solved median {sp['solved_seconds_median']} s)   "
+          f"turn medians ms: observe {sp['observe_ms_median']} think {sp['think_ms_median']} act {sp['act_ms_median']}   "
+          f"think share {sp['think_share']}   out tok/s {sp['out_tok_per_s']}   image turns {sp['image_turn_share']}   "
+          f"handed off {sp['handed_off']}  timed out {sp['timed_out']}  (turns {sp['turns']})")
 
 
 def main(argv: list[str] | None = None) -> int:

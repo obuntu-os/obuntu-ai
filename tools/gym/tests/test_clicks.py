@@ -75,6 +75,19 @@ class ClicksTests(unittest.TestCase):
         r2 = C.compare(C.load_run(cand), C.load_run(base))
         self.assertFalse(r2["no_significant_regression"])
 
+    def test_speed(self):
+        run = write_run(self.tmp / "s", {"t1": (True, []), "t2": (False, [])})
+        (run / "trajectories" / "t1" / "0" / "pilot" / "timing.jsonl").write_text("".join(json.dumps(x) + "\n" for x in [
+            {"n": 1, "observe_ms": 200, "think_ms": 1600, "act_ms": 200, "image": True, "tok_out": 40},
+            {"n": 2, "observe_ms": 400, "think_ms": 2400, "act_ms": 200, "image": False, "tok_out": 60}]))
+        sp = C.summarize(C.load_run(run))["speed"]
+        self.assertEqual(sp["turns"], 2)
+        self.assertEqual(sp["think_ms_median"], 2000.0)
+        self.assertEqual(sp["think_share"], 0.8)
+        self.assertEqual(sp["out_tok_per_s"], 25.0)
+        self.assertEqual(sp["seconds_per_solved_task"], 60.0)   # 2 x 30 s for 1 solved
+        self.assertEqual(sp["image_turn_share"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
