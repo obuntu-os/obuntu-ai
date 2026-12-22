@@ -21,6 +21,7 @@ import re  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 import unittest  # noqa: E402
 import urllib.parse  # noqa: E402
 import urllib.request  # noqa: E402
@@ -360,7 +361,7 @@ class StatefulBackend(gym.DryRunBackend):
         super().__init__()
         self.before, self.after, self.solved = before, after, False
 
-    def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+    def run(self, cmd: str, timeout: float = 120, **_: object) -> tuple[int, str]:
         self.log.append(cmd)
         if "obuntu-computer run" in cmd:
             self.solved = True
@@ -714,7 +715,7 @@ class FileWorld(gym.DryRunBackend):
         self.files: set[str] = set()
         self.fail_touch = fail_touch
 
-    def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+    def run(self, cmd: str, timeout: float = 120, **_: object) -> tuple[int, str]:
         self.log.append(cmd)
         if cmd.startswith("$GYMCTL observe"):
             return 0, json.dumps(OBS) + "\n"
@@ -828,7 +829,7 @@ class TestRecorder(unittest.TestCase):
 
     def test_agent_run_records_pilot_steps(self) -> None:
         class Agent(FileWorld):
-            def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+            def run(self, cmd: str, timeout: float = 120, **_: object) -> tuple[int, str]:
                 if "obuntu-computer run" in cmd:
                     self.files.add("/tmp/t-ag")
                     self.log.append(cmd)
@@ -909,6 +910,39 @@ class TestRecorder(unittest.TestCase):
         self.assertEqual(e, {"id": "u1", "role": "button", "name": "Wi-Fi", "source": "obuntu-ui", "checked": True,
                              "rect": [1, 2, 30, 40]})
 
+
+    def test_guest_exec_kills_the_whole_group(self) -> None:
+        """A timed-out agent must not outlive its exec: a stray one kept Pilot's control and every later task waited."""
+        sys.path.insert(0, str(GYM / "guest"))
+        import gym_guest  # noqa: E402
+        pidf = pathlib.Path(self.tmp.name) / "child.pid"
+        rc, _, _ = gym_guest.run_group(f"sh -c 'echo $$ > {pidf}; exec sleep 60' ; true", dict(os.environ), 1.5)
+        self.assertEqual(rc, 124)
+        pid = int(pidf.read_text())
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        rc, out, _ = gym_guest.run_group("echo hi", dict(os.environ), 5)
+        self.assertEqual((rc, out), (0, "hi\n"))
+
+    def test_guest_exec_ends_a_pilot_waiting_for_a_person(self) -> None:
+        sys.path.insert(0, str(GYM / "guest"))
+        import gym_guest  # noqa: E402
+        rt = pathlib.Path(self.tmp.name) / "rt"
+        tasks = rt / "obuntu" / "computer" / "tasks"
+        tasks.mkdir(parents=True)
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(rt))
+        py = ("import json,os,sys,time; p=sys.argv[1]; "
+              "json.dump([{'id':'t','status':'handoff','pid':os.getpid(),'question':'stuck'}], open(p,'w')); time.sleep(60)")
+        t0 = time.monotonic()
+        rc, _, err = gym_guest.run_group(f"{sys.executable} -c \"{py}\" {tasks / 'index.json'}", env, 30, handoff_grace=1)
+        self.assertEqual(rc, gym_guest.HANDED_OFF_RC)
+        self.assertLess(time.monotonic() - t0, 15)
+        self.assertIn("handoff: stuck", err)
+        # someone else's task (another process group) waiting for a person is not ours to end
+        (tasks / "index.json").write_text(json.dumps([{"id": "x", "status": "handoff", "pid": os.getpid()}]))
+        rc, _, _ = gym_guest.run_group("sleep 2", env, 30, handoff_grace=0.5)
+        self.assertEqual(rc, 0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

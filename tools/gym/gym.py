@@ -168,7 +168,7 @@ class DryRunBackend:
     def stop(self) -> None:
         self.log.append("<stop>")
 
-    def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+    def run(self, cmd: str, timeout: float = 120, handoff_grace: float = 0) -> tuple[int, str]:
         self.log.append(cmd)
         for rx, rc, out in self.responses:
             if re.search(rx, cmd):
@@ -298,9 +298,9 @@ class VmBackend:
             if self._lock:
                 self._lock.close()
 
-    def run(self, cmd: str, timeout: float = 120) -> tuple[int, str]:
+    def run(self, cmd: str, timeout: float = 120, handoff_grace: float = 0) -> tuple[int, str]:
         r = self.V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", f"GYM_EXEC_TIMEOUT={int(timeout)}",
-                                                "python3", "gym/guest/gym_guest.py", "exec", cmd],
+                                                f"GYM_HANDOFF_GRACE={handoff_grace:g}", "python3", "gym/guest/gym_guest.py", "exec", cmd],
                        check=False, timeout=timeout + 30)
         return r.returncode, r.stdout or ""
 
@@ -469,7 +469,7 @@ class EpisodeLog:
 def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, out_dir: pathlib.Path,
              phrasing: str = "rotate", log: Callable[[str], None] = lambda s: None,
              ep: EpisodeLog | None = None, perturb: bool = False,
-             perturb_share: float = 1.0) -> list[dict[str, Any]]:
+             perturb_share: float = 1.0, handoff_grace: float = 30.0) -> list[dict[str, Any]]:
     """agent == ORACLE runs the task's own scripted solution instead (a checker test). With an EpisodeLog every
     judged attempt is also recorded as a trajectory (recorder.py decides its split)."""
     ep = ep or EpisodeLog(None, backend, "", False)
@@ -541,7 +541,7 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                     oobs.append(ep.observe())
                     ta = time.time()
                     cmd = agent_command(agent, goal=goal, task_id=tid, max_steps=task["max_steps"], timeout=timeout)
-                    arc, aout = backend.run(cmd, timeout=timeout)
+                    arc, aout = backend.run(cmd, timeout=timeout, handoff_grace=handoff_grace)
                 agent_s = time.time() - ta
                 res = parse_agent_json(aout)
                 chk = K.run_check(task["check"], backend.run)
@@ -564,7 +564,8 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                     check=chk,
                     agent={"rc": arc, "status": res.get("status"), "claimed_ok": res.get("ok"),
                            "summary": str(res.get("summary", ""))[:300], "backend": res.get("backend"),
-                           "seconds": round(agent_s, 1), "timed_out": arc == 124},
+                           "seconds": round(agent_s, 1), "timed_out": arc == 124,
+                           "handed_off": arc == 125},
                     steps=n_steps, agent_task_id=tid, trajectory=str(traj), pilot_log=pulled,
                 )
                 final_obs = ep.observe()
@@ -593,11 +594,11 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
 def run_suite(tasks: list[dict[str, Any]], backend: Any, *, agent: str = DEFAULT_AGENT, attempts: int = 1,
               out_dir: pathlib.Path, phrasing: str = "rotate", log: Callable[[str], None] = print,
               record: pathlib.Path | None = None, shots: bool = False, perturb: bool = False,
-              perturb_share: float = 1.0) -> pathlib.Path:
+              perturb_share: float = 1.0, handoff_grace: float = 30.0) -> pathlib.Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     res_path = out_dir / "results.jsonl"
     meta = {"started": time.time(), "backend": backend.name, "agent": agent, "attempts": attempts,
-            "guest_prep": list(getattr(backend, "guest_prep", []) or []),
+            "guest_prep": list(getattr(backend, "guest_prep", []) or []), "handoff_grace": handoff_grace,
             "phrasing": phrasing, "tasks": [t["id"] for t in tasks]}
     (out_dir / "run.json").write_text(json.dumps(meta, indent=1))
     rec = REC.Recorder(record) if record else None
@@ -608,7 +609,8 @@ def run_suite(tasks: list[dict[str, Any]], backend: Any, *, agent: str = DEFAULT
             for t in tasks:
                 log(f"{t['id']} ({t['split']}, d{t['difficulty']})")
                 for row in run_task(t, backend, agent=agent, attempts=attempts, out_dir=out_dir,
-                                    phrasing=phrasing, log=log, ep=ep, perturb=perturb, perturb_share=perturb_share):
+                                    phrasing=phrasing, log=log, ep=ep, perturb=perturb, perturb_share=perturb_share,
+                                    handoff_grace=handoff_grace):
                     row["backend"] = backend.name
                     f.write(json.dumps(row) + "\n")
                     f.flush()
@@ -799,6 +801,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--guest-prep", action="append", default=[], metavar="CMD",
                    help="a command run once in the guest session after boot, before any task (a run condition, "
                         "e.g. 'obuntu-agent-layer on'); repeatable, recorded in run.json")
+    p.add_argument("--handoff-grace", type=float, default=30.0, metavar="S",
+                   help="end an agent run whose Pilot task has waited S seconds for a person (handoff / question): "
+                        "nobody answers in the Gym (agent rc 125, handed_off in results); 0 waits for the timeout")
     p.add_argument("--dry-run", action="store_true", help="execute nothing: check task schema and the run flow")
     p.add_argument("--oracle", action="store_true",
                    help="run each task's scripted oracle solution instead of an agent (checker test)")
@@ -902,7 +907,8 @@ def main(argv: list[str] | None = None) -> int:
             print("refusing to record trajectories inside the repository", file=sys.stderr)
             return 1
         res = run_suite(ts, backend, agent=ORACLE if a.oracle else a.agent, attempts=max(1, a.attempts), out_dir=out,
-                        phrasing=a.phrasing, record=record, shots=a.record_shots, perturb=a.perturb, perturb_share=a.perturb_share)
+                        phrasing=a.phrasing, record=record, shots=a.record_shots, perturb=a.perturb, perturb_share=a.perturb_share,
+                        handoff_grace=a.handoff_grace)
         print(format_report(summarize(load_results(res))))
         print(f"results: {res}")
         return 0
