@@ -253,7 +253,7 @@ choice, and the converter's layout and refusal checks.
 ```
 tools/llamacpp/engram/apply.sh ~/src/llama.cpp-b13018 && cmake --build build --target llama-server
 python3 tools/llamacpp/engram/convert_engram_gguf.py --backbone RUN/hf-backbone --engram RUN/engram.pt \
-    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf
+    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf --quantize Q4_K_M     # table q4_0 by default
 python3 tools/llamacpp/engram/parity.py --backbone RUN/hf-backbone --engram RUN/engram.pt --server http://127.0.0.1:PORT
 ```
 
@@ -281,8 +281,36 @@ q5_0/q8_0. At FFN 1792, a multiple of 256, everything is a K-quant, and generati
 For an Engram model meant to ship: head_dim a multiple of 32, and the equal-FLOPs FFN rounded down to a multiple of
 256 if the budget allows, otherwise to a multiple of 32. At the S2-scratch shape with head_dim 64 the equal-FLOPs
 bound is 1962. Rounding to 1952 gives up 10 columns; rounding to 1792 gives up 170, 8% of the FFN, which is then not an
-equal-FLOPs comparison. Not measured: quality after quantising a trained table, a device slower than this laptop,
+equal-FLOPs comparison. Not measured here: a device slower than this laptop,
 and a table read from storage instead of the page cache.
+
+### A trained pair in llama.cpp, quantised
+
+A dense and an Engram proxy trained at equal FLOPs with the shapes recommended above. `engram_experiment.py
+--save` writes the weights, and `--ffn-multiple 32` rounds the equal-FLOPs FFN down (from 590 to 576).
+
+Settings for both: 16k tokenizer (`shards16k`), d=256, 6 layers, 44M tokens, seed 0. The Engram model has a 2x
+table at blocks 1 and 3, with 8 heads, head_dim 32 and FFN 576; the dense model has FFN 704. The PyTorch held-out loss
+is 4.211 dense and 4.106 Engram, -0.105 nats/token.
+
+Each GGUF was scored by `llama-perplexity` on the patched CPU build. The text is 300k tokens of the held-out shard,
+decoded to text, with context 256:
+
+| | Dense PPL | Engram PPL | Engram - dense, nats/token | Dense file | Engram file |
+| --- | --- | --- | --- | --- | --- |
+| f16 (Engram table f32) | 58.64 | 52.50 | -0.110 | 17.8 MB | 87.4 MB |
+| Q8_0 | 58.67 | 52.52 | -0.110 | 9.7 MB | 28.2 MB |
+| Q4_K_M (`llama-quantize` keeps the table Q8_0) | 59.12 | 52.87 | -0.112 | 6.8 MB | 25.3 MB |
+| Q4_K_M, table q5_0 (`--tensor-type per_layer_token_embd=q5_0`) | | 52.87 | -0.112 | | 18.7 MB |
+| Q4_K_M, table q4_0 (`--tensor-type per_layer_token_embd=q4_0`) | | 52.89 | -0.111 | | 16.6 MB |
+
+The gain measured in PyTorch carries over to llama.cpp and survives quantisation. Q4_K_M costs each model about
+0.8% perplexity, and the gap between them does not shrink. This is one seed at proxy scale. Each PPL has a standard
+error of about 0.45, and the two models are scored on the same text, so the difference is far outside the noise.
+Under Q4_K_M, `llama-quantize` keeps the table at Q8_0 by default, because 32-value rows do not fit a K-quant block.
+Forcing it to q4_0 costs 0.02 PPL, and the file drops from 25.3 to 16.6 MB, 2.4x the dense one, for a model 10.5% lower
+in perplexity. Quantise Engram GGUFs with `--tensor-type per_layer_token_embd=q4_0`; `convert_engram_gguf.py --quantize` does this by
+default (`--table-type`).
 
 ## S2-scratch recipe (Kaggle, the sharded pipeline)
 

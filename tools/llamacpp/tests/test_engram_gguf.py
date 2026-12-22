@@ -90,6 +90,16 @@ class PreTokenizerTests(unittest.TestCase):
         self.assertEqual(C.pre_tokenizer_id(pathlib.Path("/nonexistent"), "llama-bpe"), "llama-bpe")
 
 
+class QuantizeArgvTests(unittest.TestCase):
+    def test_table_override(self):
+        argv = C.quantize_argv(pathlib.Path("/b/llama-quantize"), pathlib.Path("m-f16.gguf"), pathlib.Path("m-Q4_K_M.gguf"),
+                               "Q4_K_M", "q4_0")
+        self.assertEqual(argv, ["/b/llama-quantize", "--tensor-type", "per_layer_token_embd=q4_0", "m-f16.gguf",
+                                "m-Q4_K_M.gguf", "Q4_K_M"])
+        self.assertNotIn("--tensor-type", C.quantize_argv(pathlib.Path("q"), pathlib.Path("a"), pathlib.Path("b"),
+                                                          "Q8_0", "auto"))
+
+
 @unittest.skipUnless(HAVE_HF, "torch/transformers not installed")
 class EngramPartTests(unittest.TestCase):
     def setUp(self):
