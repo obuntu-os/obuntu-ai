@@ -29,9 +29,15 @@ class PatchTests(unittest.TestCase):
     def setUp(self):
         self.patch = (ENGRAM / "engram-llama.patch").read_text(encoding="utf-8")
 
-    def test_touches_only_llama_arch(self):
+    def test_touches_only_llama_arch_and_quant(self):
         files = re.findall(r"^diff --git a/(\S+) b/", self.patch, flags=re.M)
-        self.assertEqual(files, ["src/models/llama.cpp"])
+        self.assertEqual(files, ["src/llama-quant.cpp", "src/models/llama.cpp"])
+
+    def test_quant_default_is_llama_only(self):
+        quant = self.patch.split("diff --git a/src/models/llama.cpp")[0]
+        self.assertIn("arch == LLM_ARCH_LLAMA", quant)
+        self.assertIn("GGML_TYPE_Q4_0", quant)
+        self.assertIn("< 6.0f", quant)
 
     def test_adds_tensors_and_input(self):
         for s in ("per_layer_tok_embd", "engram_kv", "engram_gate", "get_prev_tokens", "TENSOR_READ_LAZY",
@@ -46,24 +52,33 @@ class ApplyScriptTests(unittest.TestCase):
     def run_apply(self, root):
         return subprocess.run(["bash", str(ENGRAM / "apply.sh"), str(root)], capture_output=True, text=True)
 
+    @staticmethod
+    def tree(td, llama="// not b13018\n", quant="// not b13018\n"):
+        root = pathlib.Path(td)
+        (root / "src/models").mkdir(parents=True)
+        (root / "src/models/llama.cpp").write_text(llama)
+        (root / "src/llama-quant.cpp").write_text(quant)
+        return root
+
     def test_refuses_other_versions(self):
         with tempfile.TemporaryDirectory() as td:
-            (pathlib.Path(td) / "src/models").mkdir(parents=True)
-            (pathlib.Path(td) / "src/models/llama.cpp").write_text("// not b13018\n")
+            root = self.tree(td)
             r = self.run_apply(td)
             self.assertEqual(r.returncode, 3, r.stderr)
             self.assertIn("not the b13018 version", r.stderr)
-            self.assertEqual((pathlib.Path(td) / "src/models/llama.cpp").read_text(), "// not b13018\n")
+            self.assertEqual((root / "src/models/llama.cpp").read_text(), "// not b13018\n")
+            self.assertEqual((root / "src/llama-quant.cpp").read_text(), "// not b13018\n")
 
     def test_missing_tree(self):
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(self.run_apply(td).returncode, 2)
+            (pathlib.Path(td) / "src/models").mkdir(parents=True)
+            (pathlib.Path(td) / "src/models/llama.cpp").write_text("//\n")     # llama-quant.cpp missing
+            self.assertEqual(self.run_apply(td).returncode, 2)
 
     def test_second_run_is_noop(self):
         with tempfile.TemporaryDirectory() as td:
-            (pathlib.Path(td) / "src/models").mkdir(parents=True)
-            f = pathlib.Path(td) / "src/models/llama.cpp"
-            f.write_text("struct llm_graph_input_llama_engram;\n")
+            self.tree(td, llama="struct llm_graph_input_llama_engram;\n")
             r = self.run_apply(td)
             self.assertEqual(r.returncode, 0)
             self.assertIn("already applied", r.stdout)

@@ -224,8 +224,8 @@ missing part:
 
 | File (`tools/llamacpp/engram/`) | Role |
 | --- | --- |
-| `engram-llama.patch` | About 210 added lines in `src/models/llama.cpp`, nothing else. `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the lazy table and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
-| `apply.sh LLAMA_CPP_SRC` | Applies the patch with `patch(1)`. Refuses any `src/models/llama.cpp` other than the b13018 one (sha256 check, exit 3); a second run does nothing. |
+| `engram-llama.patch` | About 210 added lines in `src/models/llama.cpp` and 8 in `src/llama-quant.cpp`, nothing else. In `llama-quant.cpp`: below 6 bpw, a Llama's Engram table is stored as q4_0 (measured below); other architectures and Q6_K/Q8_0 files are byte-identical to stock, and `--tensor-type` still wins. In `llama.cpp`: `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the lazy table and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
+| `apply.sh LLAMA_CPP_SRC` | Applies the patch with `patch(1)`. Refuses either file unless it is the b13018 one (sha256 check, exit 3); a second run does nothing. |
 | `convert_engram_gguf.py` | `hf-backbone/` + `engram.pt` -> GGUF. The backbone goes through llama.cpp's own `convert_hf_to_gguf.py` (a from-scratch ByteLevel BPE is pinned to `tokenizer.ggml.pre = gpt-2`; other splits need `--pre`). Then the Engram keys and tensors are added. The hash constants are recomputed from the saved config, and the converter refuses to export if they differ from the stored buffers. `--outtype f16|f32` sets the projection type; the table and gate stay f32 until quantised. |
 | `parity.py` | Greedy decode in PyTorch (`EngramLlama`, full recompute) against llama-server `/completion` with `n_probs`. Reports identical ids and the largest top-k probability gap per prompt length. |
 
@@ -250,10 +250,21 @@ with real row widths (S2 head_dim 16 is not a multiple of the 32-value quant blo
 the S2-sized model. `tests/test_engram_gguf.py` (CI) covers the version guard, the patch shape, the pre-tokenizer
 choice, and the converter's layout and refusal checks.
 
+Python is needed only where the model is made: training, and the one-time conversion of `hf-backbone/` + `engram.pt`
+to a GGUF (PyTorch checkpoint in, llama.cpp's own Python converter for the backbone). Building, quantising and
+running on a device are shell and C++ only:
+
 ```
-tools/llamacpp/engram/apply.sh ~/src/llama.cpp-b13018 && cmake --build build --target llama-server
+# on the device, no Python
+git clone --depth 1 --branch b13018 https://github.com/ggml-org/llama.cpp.git ~/src/llama.cpp-b13018
+tools/llamacpp/engram/apply.sh ~/src/llama.cpp-b13018          # or on Obuntu: obuntu-llm build-engine llama.cpp --patch engram
+cmake -S ~/src/llama.cpp-b13018 -B build && cmake --build build --target llama-server llama-quantize
+build/bin/llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M     # Engram table goes to q4_0 by itself
+build/bin/llama-server -m model-Q4_K_M.gguf
+
+# where the model was trained (Python)
 python3 tools/llamacpp/engram/convert_engram_gguf.py --backbone RUN/hf-backbone --engram RUN/engram.pt \
-    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf --quantize Q4_K_M     # table q4_0 by default
+    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf
 python3 tools/llamacpp/engram/parity.py --backbone RUN/hf-backbone --engram RUN/engram.pt --server http://127.0.0.1:PORT
 ```
 
@@ -307,10 +318,11 @@ decoded to text, with context 256:
 The gain measured in PyTorch carries over to llama.cpp and survives quantisation. Q4_K_M costs each model about
 0.8% perplexity, and the gap between them does not shrink. This is one seed at proxy scale. Each PPL has a standard
 error of about 0.45, and the two models are scored on the same text, so the difference is far outside the noise.
-Under Q4_K_M, `llama-quantize` keeps the table at Q8_0 by default, because 32-value rows do not fit a K-quant block.
+Under Q4_K_M, stock `llama-quantize` keeps the table at Q8_0, because 32-value rows do not fit a K-quant block.
 Forcing it to q4_0 costs 0.02 PPL, and the file drops from 25.3 to 16.6 MB, 2.4x the dense one, for a model 10.5% lower
-in perplexity. Quantise Engram GGUFs with `--tensor-type per_layer_token_embd=q4_0`; `convert_engram_gguf.py --quantize` does this by
-default (`--table-type`).
+in perplexity. The patched `llama-quantize` now does this by itself below 6 bpw: a plain `llama-quantize … Q4_K_M` gives
+a file byte-identical to the one forced with `--tensor-type per_layer_token_embd=q4_0`. With a stock
+`llama-quantize`, pass that flag, or use `convert_engram_gguf.py --quantize` (`--table-type`).
 
 ## S2-scratch recipe (Kaggle, the sharded pipeline)
 

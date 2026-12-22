@@ -1,3 +1,22 @@
+diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
+index 2c93e16..e299c01 100644
+--- a/src/llama-quant.cpp
++++ b/src/llama-quant.cpp
+@@ -573,6 +573,14 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type
+         if (ggml_is_quantized(new_type) && bits_per_weight(new_type) < bits_per_weight(GGML_TYPE_Q8_0)) { new_type = GGML_TYPE_Q8_0; }
+     }
+ 
++    // Engram n-gram table on a Llama: a 4-bit table costs 0.02 PPL against Q8_0 on a trained proxy and makes the
++    // file a third smaller, so below 6 bpw it goes to q4_0 (rows are head_dim wide, too short for a K-quant block).
++    // gemma3n and deepseek41 also name a per_layer_token_embd and keep their defaults
++    if (arch == LLM_ARCH_LLAMA && std::strcmp(tensor->name, "per_layer_token_embd.weight") == 0 &&
++        ggml_is_quantized(new_type) && bits_per_weight(new_type) < 6.0f && tensor->ne[0] % ggml_blck_size(GGML_TYPE_Q4_0) == 0) {
++        return GGML_TYPE_Q4_0;
++    }
++
+     // for arches that share the same tensor between the token embeddings and the output,
+     // we quantize the token embeddings with the quantization of the output tensor
+     if (category == TENSOR_CATEGORY_OUTPUT || (qs.has_tied_embeddings && category == TENSOR_CATEGORY_TOKEN_EMBD)) {
 diff --git a/src/models/llama.cpp b/src/models/llama.cpp
 index 8e1dbed..259dd0b 100644
 --- a/src/models/llama.cpp
