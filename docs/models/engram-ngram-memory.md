@@ -253,7 +253,7 @@ choice, and the converter's layout and refusal checks.
 ```
 tools/llamacpp/engram/apply.sh ~/src/llama.cpp-b13018 && cmake --build build --target llama-server
 python3 tools/llamacpp/engram/convert_engram_gguf.py --backbone RUN/hf-backbone --engram RUN/engram.pt \
-    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf
+    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf --quantize Q4_K_M     # table q4_0 by default
 python3 tools/llamacpp/engram/parity.py --backbone RUN/hf-backbone --engram RUN/engram.pt --server http://127.0.0.1:PORT
 ```
 
@@ -309,7 +309,8 @@ The gain measured in PyTorch carries over to llama.cpp and survives quantisation
 error of about 0.45, and the two models are scored on the same text, so the difference is far outside the noise.
 Under Q4_K_M, `llama-quantize` keeps the table at Q8_0 by default, because 32-value rows do not fit a K-quant block.
 Forcing it to q4_0 costs 0.02 PPL, and the file drops from 25.3 to 16.6 MB, 2.4x the dense one, for a model 10.5% lower
-in perplexity. Quantise Engram GGUFs with `--tensor-type per_layer_token_embd=q4_0`.
+in perplexity. Quantise Engram GGUFs with `--tensor-type per_layer_token_embd=q4_0`; `convert_engram_gguf.py --quantize` does this by
+default (`--table-type`).
 
 ## S2-scratch recipe (Kaggle, the sharded pipeline)
 
