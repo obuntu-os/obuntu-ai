@@ -5,7 +5,7 @@
 
 Uses computer/screen_det.py from the OS checkout (same resize, padding, decode and NMS as the desktop), so the number is
 what users get. An element is found when a box overlaps it at IoU >= 0.5 (one box each, class ignored); class accuracy
-is over the found ones. DIR/<name>.jsonl keeps the counts per screen and is reused when the model file is unchanged.
+is over the found ones. DIR/<name>.jsonl keeps the counts per screen and is reused when the model and its .json card are unchanged.
 The comparison resamples screens (paired bootstrap) and prints the 95% interval of the F1 difference.
 """
 from __future__ import annotations
@@ -94,7 +94,8 @@ def main(argv: list[str] | None = None) -> int:
     res: dict[str, np.ndarray] = {}
     for spec in a.model:
         name, path = spec.split("=", 1)
-        key = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+        card = pathlib.Path(path).with_suffix(".json")          # holds the threshold, so it is part of the model
+        key = hashlib.sha256(pathlib.Path(path).read_bytes() + (card.read_bytes() if card.exists() else b"")).hexdigest()
         f = out / f"{name}.jsonl"
         old = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
         if len(old) == len(rows) and all(o["model"] == key and o["image"] == r["image"] for o, r in zip(old, rows)):

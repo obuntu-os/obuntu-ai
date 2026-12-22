@@ -19,9 +19,11 @@ import tarfile
 import time
 
 INPUT, WORK = pathlib.Path("/kaggle/input"), pathlib.Path("/kaggle/working")
-VARIANTS = {"shared-relu-n96": ["--act", "relu", "--head", "shared", "--neck", "96"],
-            "shared-relu-n64": ["--act", "relu", "--head", "shared", "--neck", "64"]}
-MINUTES = os.environ.get("OBUNTU_DET_MINUTES", "210")
+# Round 1 trained shared-relu-n96 and -n64 from the teacher (210 min, lr 1e-3). With an init.pt in the code dataset
+# (round 1's n96), round 2 carries on from it at a lower rate, with and without one more head layer.
+ROUND1 = {"shared-relu-n96": ["--act", "relu", "--head", "shared", "--neck", "96"],
+          "shared-relu-n64": ["--act", "relu", "--head", "shared", "--neck", "64"]}
+ROUND2 = {"shared-relu-n96-r2": ["--act", "relu", "--head", "shared"], "shared2-relu-n96-r2": ["--act", "relu", "--head", "shared2"]}
 
 
 def find(name: str) -> pathlib.Path:
@@ -60,12 +62,14 @@ def main() -> int:
         raise SystemExit("no GPU")
     detect, data = prepare(pathlib.Path("/tmp/det"))
     teacher, procs = find("teacher.pt"), []
-    for i, (name, flags) in enumerate(list(VARIANTS.items())[:gpus]):
+    init = next(iter(sorted(INPUT.rglob("init.pt"))), None)
+    variants, minutes, lr = (ROUND2, "160", "6e-4") if init else (ROUND1, "210", "1e-3")
+    for i, (name, flags) in enumerate(list(variants.items())[:gpus]):
         out = WORK / name
         out.mkdir(parents=True, exist_ok=True)
         cmd = [sys.executable, str(detect), "train", "--data", "train.jsonl", "--val", "dev.jsonl", "--out", str(out),
-               "--distill", str(teacher), "--minutes", MINUTES, "--steps", "60000", "--eval-every", "2500", "--batch", "10",
-               "--lr", "1e-3", "--workers", str(max(1, (os.cpu_count() or 4) // gpus)), *flags]
+               "--distill", str(teacher), "--minutes", minutes, "--steps", "60000", "--eval-every", "2500", "--batch", "10",
+               "--lr", lr, "--workers", str(max(1, (os.cpu_count() or 4) // gpus)), *flags, *(["--init", str(init)] if init else [])]
         procs.append((name, out / "train.log", subprocess.Popen(
             cmd, cwd=data, env={**os.environ, "CUDA_VISIBLE_DEVICES": str(i), "OMP_NUM_THREADS": "1"},
             stdout=open(out / "train.log", "w"), stderr=subprocess.STDOUT)))

@@ -91,10 +91,16 @@ class ScreenDet(nn.Module):
         self.lat = nn.ModuleList([nn.Conv2d(w, neck, 1) for w in widths])
         self.smooth = nn.Sequential(nn.Conv2d(neck, neck, 3, padding=1, groups=neck, bias=False),
                                     nn.BatchNorm2d(neck), nn.Conv2d(neck, neck, 1), ACTS[act]())
-        self.shared = head == "shared"
+        self.shared = head in ("shared", "shared2")
         if self.shared:                    # one depthwise-separable trunk, one 1x1 for all three outputs
             self.trunk = nn.Sequential(nn.Conv2d(neck, neck, 5, padding=2, groups=neck, bias=False),
                                        nn.BatchNorm2d(neck), nn.Conv2d(neck, neck, 1), ACTS[act]())
+            self.extra = None
+            if head == "shared2":          # one more, residual; its last layer starts at 0, so it starts as "shared"
+                self.extra = nn.Sequential(nn.Conv2d(neck, neck, 7, padding=3, groups=neck, bias=False),
+                                           nn.BatchNorm2d(neck), ACTS[act](), nn.Conv2d(neck, neck, 1))
+                nn.init.zeros_(self.extra[-1].weight)
+                nn.init.zeros_(self.extra[-1].bias)
             self.out = nn.Conv2d(neck, NC + 4, 1)
             nn.init.constant_(self.out.bias, 0.0)
             nn.init.constant_(self.out.bias[:NC], -4.6)      # prior 0.01
@@ -123,7 +129,10 @@ class ScreenDet(nn.Module):
             y = F.interpolate(y, size=feats[i].shape[-2:], mode="nearest") + self.lat[i](feats[i])
         y = self.smooth(y)
         if self.shared:
-            return torch.split(self.out(self.trunk(y)), [NC, 2, 2], dim=1)
+            y = self.trunk(y)
+            if self.extra is not None:
+                y = y + self.extra(y)
+            return torch.split(self.out(y), [NC, 2, 2], dim=1)
         return self.hm(y), self.wh(y), self.off(y)
 
 
@@ -200,13 +209,15 @@ class ScreenData(torch.utils.data.Dataset):
         return len(self.rows)
 
     def __getitem__(self, i):
+        """i: a row number, or (row number, zoom) from TightBatches."""
         from PIL import Image, ImageOps
+        i, zoom = i if isinstance(i, tuple) else (i, None)
         r = self.rows[i]
         img = Image.open(r["image"]).convert("RGB")
         w, h = img.size
         scale = self.size / max(w, h)
         if self.train:
-            scale *= random.uniform(0.7, 1.15)
+            scale *= zoom or random.uniform(0.7, 1.15)
         nw, nh = max(32, int(w * scale)), max(32, int(h * scale))
         img = img.resize((nw, nh), Image.BILINEAR)
         S = self.size
@@ -249,7 +260,37 @@ class ScreenData(torch.utils.data.Dataset):
             off[k] = (cx - ix, cy - iy)
             mask[k] = 1
             k += 1
-        return x, torch.from_numpy(hm), torch.from_numpy(ind), torch.from_numpy(wh), torch.from_numpy(off), torch.from_numpy(mask)
+        out = (x, torch.from_numpy(hm), torch.from_numpy(ind), torch.from_numpy(wh), torch.from_numpy(off), torch.from_numpy(mask))
+        return (*out, torch.tensor([min(S, nh), min(S, nw)])) if self.raw else out
+
+
+class TightBatches(torch.utils.data.Sampler):
+    """Batches of similarly shaped screens at one shared zoom, so tight() can cut the padding off.
+
+    The desktop pads a screen only to a multiple of 32. A model trained on black-padded squares learns to use the black
+    border and is worse without it (measured: -1.2 F1 points on the same screens)."""
+
+    def __init__(self, rows: list[dict], batch: int):
+        self.shape, self.batch = [r["height"] / r["width"] for r in rows], batch
+
+    def __len__(self):
+        return len(self.shape) // self.batch
+
+    def __iter__(self):
+        order = sorted(range(len(self.shape)), key=lambda i: (round(self.shape[i], 2), random.random()))
+        b = [order[k:k + self.batch] for k in range(0, len(order) - self.batch + 1, self.batch)]
+        random.shuffle(b)
+        for ix in b:
+            z = random.uniform(0.7, 1.15)
+            yield [(i, z) for i in ix]
+
+
+def tight(x, hm, ind, ext):
+    """Cut a batch to its largest picture, rounded up to 32 as on the desktop; `ind` is renumbered for the new width."""
+    h, w = (int(v + 31) // 32 * 32 for v in ext.amax(0).tolist())
+    O, W = hm.shape[-1], w // STRIDE
+    ind = torch.div(ind, O, rounding_mode="floor") * W + ind % O
+    return x[..., :h, :w], hm[..., :h // STRIDE, :W], ind.clamp(max=h // STRIDE * W - 1)
 
 
 def to_input(x: torch.Tensor) -> torch.Tensor:
@@ -372,7 +413,9 @@ def evaluate(model, rows, size, device, limit: int = 400, thresh: float = 0.34, 
     tp = fp = fn = cls_ok = 0
     t0 = time.time()
     for i in range(len(ds)):
-        x, hm, ind, wh, off, mask = ds[i]
+        x = ds[i][0]
+        k = size / max(ds.rows[i]["width"], ds.rows[i]["height"])          # the desktop's padding: to a multiple of 32
+        x = x[:, :(int(ds.rows[i]["height"] * k) + 31) // 32 * 32, :(int(ds.rows[i]["width"] * k) + 31) // 32 * 32]
         with torch.autocast("cuda", dtype=amp, enabled=device.type == "cuda"):
             out = model(x.unsqueeze(0).to(device))
         boxes, cls, _ = decode([o.float() for o in out], thresh=thresh, nms_iou=nms_iou)[0]
@@ -436,8 +479,8 @@ def train(a):
                           "prev_eval": ck0.get("eval")}), flush=True)
     model = model.to(device).to(memory_format=torch.channels_last)
     print(json.dumps({"params_m": round(sum(p.numel() for p in model.parameters()) / 1e6, 2)}), flush=True)
-    dl = torch.utils.data.DataLoader(ScreenData(tr, size=a.size, raw=True), batch_size=a.batch, shuffle=True,
-                                     num_workers=a.workers, drop_last=True, persistent_workers=a.workers > 0,
+    dl = torch.utils.data.DataLoader(ScreenData(tr, size=a.size, raw=True), batch_sampler=TightBatches(tr, a.batch),
+                                     num_workers=a.workers, persistent_workers=a.workers > 0,
                                      pin_memory=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05,
                             **fused_adamw_kwargs(model.parameters()))
@@ -449,7 +492,8 @@ def train(a):
     t0 = time.time()
     done = 0.0                                             # share of the run finished: by steps, or by the time budget
     while done < 1:
-        for x, hm, ind, wh, off, mask in dl:
+        for x, hm, ind, wh, off, mask, ext in dl:
+            x, hm, ind = tight(x, hm, ind, ext)
             x = to_input(x.to(device, non_blocking=True)).to(memory_format=torch.channels_last)
             hm, ind, wh, off, mask = (t.to(device, non_blocking=True) for t in (hm, ind, wh, off, mask))
             with torch.autocast("cuda", dtype=amp):
@@ -528,7 +572,7 @@ def main(argv=None):
     t.add_argument("--val", default="", help="rows to pick the checkpoint on; default: the 4%% hash split of --data")
     t.add_argument("--minutes", type=float, default=0, help="time budget: the schedule ends at --steps or here, whichever is first")
     t.add_argument("--act", choices=sorted(ACTS), default="gelu")
-    t.add_argument("--head", choices=("dense", "shared"), default="dense")
+    t.add_argument("--head", choices=("dense", "shared", "shared2"), default="dense")
     t.add_argument("--neck", type=int, default=96)
     t.add_argument("--distill", default="", help="teacher checkpoint; also the warm start unless --init is given")
     t.add_argument("--distill-weight", type=float, default=1.0)
