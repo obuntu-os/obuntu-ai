@@ -168,3 +168,32 @@ python3 tools/training/scratch/train_s1_scratch.py --data /root/obuntu-models/s1
 
 After a retrain, run the eval again on the same held-out split and keep the usual gates: `eval_s2.py` (hand goals,
 `ask_ok`), the actor's `gym-steps` and `public-elements`, and `tools/bench/s1_compare.py` for S1.
+
+## Actor-lite retrained with intent kinds (2026-12-22): not promoted
+
+The Qwen3-0.6B LoRA was retrained with the intent-kinds rows (`OBUNTU_INTENT_KINDS_WEIGHT`) and exported like the
+shipped model (English-pruned `Q4_K_M` with imatrix). Both GGUF files were scored on CPU with the same prompts and
+the runtime schema of `obuntu-os/obuntu` master, then judged by `tools/bench/promotion_gate.py`.
+
+| Suite | Role | Shipped | Retrained | Paired wins / losses | McNemar p |
+|---|---|---:|---:|---:|---:|
+| intent-kinds, kind accuracy (n=1,200) | target | 77.00% | **96.25%** | 251 / 20 | < 0.0001 |
+| `public-elements` (n=84) | guard | **100.00%** | 98.81% | 0 / 1 | 1.0 |
+| `gym-steps` (n=201) | guard | 71.14% | **74.13%** | 14 / 8 | 0.29 |
+
+Gate verdict: **keep the shipped model**. `public-elements` dropped by 1.19 points (one item of 84) and the guard
+limit is 1.0. The drop is not statistically significant, but the limit applies either way.
+
+Other numbers from the same runs:
+
+| Metric | Shipped | Retrained |
+|---|---:|---:|
+| `open_app` misuse | 5.2% (62) | 1.0% (12) |
+| `set` kind / capability / value | 97.5% / 63.6% / 46.4% | 95.8% / 91.7% / 85.3% |
+| `open_app` kind / target | 62.1% / 44.2% | 92.5% / 90.8% |
+| `in_app` kind / app | 43.1% / 20.5% | 99.0% / 95.8% |
+| `open_url` kind / url | 94.2% / 78.3% | 99.2% / 95.8% |
+| `gym-steps` action-type accuracy | 94.53% | 92.04% |
+
+A later candidate has to hold `public-elements` within the limit. It should also be watched on the two places this
+one lost ground: the kind of a settings request and the `gym-steps` action type.
