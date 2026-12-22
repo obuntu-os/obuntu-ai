@@ -109,6 +109,9 @@ def quantize_ocr_qdq(
         weight_type=QuantType.QInt8,
         calibrate_method=CalibrationMethod.MinMax,
         nodes_to_exclude=excl,
+        # 7-bit weights: on CPUs without VNNI, ONNX Runtime's AVX2 kernels add two products in 16 bits, which overflows
+        # with 8-bit weights and silently ruins the output (docs/models/cpu-speed.md). Same speed, same size.
+        reduce_range=True,
         extra_options={"WeightSymmetric": True},
     )
     prep.unlink(missing_ok=True)
