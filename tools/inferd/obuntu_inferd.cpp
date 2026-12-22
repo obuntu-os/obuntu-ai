@@ -883,6 +883,12 @@ int main(int argc, char ** argv) {
     if (o.bench_rgb.empty() && !socket_address(o.socket, addr)) return 1;
 #ifdef INFERD_HTTP
     httplib::Server http;
+    // Take over a port the previous engine has just left (its old connections stay in TIME_WAIT for a minute), but
+    // never share one that is in use: the library's default, SO_REUSEPORT, gets both of these wrong.
+    http.set_socket_options([](socket_t sock) {
+        const int on = 1;
+        ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    });
     if (o.port && !http.bind_to_port("127.0.0.1", o.port)) {
         std::cerr << "[obuntu-inferd] cannot listen on port " << o.port << "\n";
         return 1;
