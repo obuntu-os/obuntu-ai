@@ -1,8 +1,10 @@
 """Unit tests for tools/training/actor/grpo_ground.py."""
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -64,6 +66,24 @@ class GrpoGroundTests(unittest.TestCase):
         b2 = GG.parse_jedi_xywh_box("(100.0, 200.0, 50.0, 40.0)", 1000, 1000)
         self.assertEqual(b2, (0.1, 0.2, 0.15, 0.24))
         self.assertIsNone(GG.parse_jedi_xywh_box("invalid", 1280, 720))
+
+    def test_unanimous_groups(self) -> None:
+        self.assertTrue(GG.unanimous([1, 1, 1]))
+        self.assertTrue(GG.unanimous([0, 0]))
+        self.assertFalse(GG.unanimous([0, 1, 0]))
+        self.assertFalse(GG.unanimous([]))
+
+    def test_rows_jsonl_reads_views_and_refuses_eval_trees(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "train.jsonl"
+            p.write_text(json.dumps({"image": "/x.png", "instruction": "Save", "bbox": [0, 0, 0.1, 0.1],
+                                     "view": [0, 0, 512, 332]}) + "\n")
+            rows = GG.load_rows_jsonl(p)
+            self.assertEqual(rows[0]["bbox"], (0, 0, 0.1, 0.1))
+            self.assertEqual(rows[0]["view"], [0, 0, 512, 332])
+            (pathlib.Path(d) / "EVAL_ONLY").write_text("")
+            with self.assertRaises(SystemExit):
+                GG.load_rows_jsonl(p)
 
 
 if __name__ == "__main__":
