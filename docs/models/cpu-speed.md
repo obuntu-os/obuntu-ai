@@ -173,6 +173,22 @@ batches, and identical scores on 2,017 held-out requests (70 everyday, 928 dev, 
 
 2 threads, load 105-124 on 28 CPUs: the direction is reliable, the size is not.
 
+The numbers above are for the from-scratch S1, which is not published. The public S1 v3 (MiniLM) keeps Q, K and V as three
+layers, so the tool now also joins those, with one weight scale per column: 874 -> 282 nodes. All scores were exactly equal
+on 9,317 requests through `obuntu-s1` (3,735 held-out and dev, the rest from training text), and equal again with VNNI
+hidden. Released as `model-s1-v3.1`. 2 threads, load 10-11 on 28 CPUs, n=2,000 each:
+
+| Tokens | v3 best / median ms | v3.1 best / median ms | Ratio |
+|---|---|---|---|
+| 6 | 0.86 / 1.05 | 0.66 / 0.80 | 0.76 |
+| 12 | 1.31 / 1.51 | 0.98 / 1.13 | 0.75 |
+| 12, repeated | 1.15 / 1.29 | 0.90 / 1.00 | 0.78 |
+| 24 | 1.91 / 2.06 | 1.48 / 1.62 | 0.78 |
+
+The from-scratch S1 was not released in its place. On the same rows it routes slightly worse than v3 (CLINC150 0.909 vs
+0.923, HWU64 0.911 vs 0.930, SLURP 0.892 vs 0.900) and answers fewer commands alone, though fewer of those are wrong
+(the four public sets, everyday phrases and the Obuntu test together: 52 wrong actions vs 64).
+
 ## Tried and dropped: actor-pointer
 
 - The same fusion is 1.20x **slower** on a 30 x 40 batch (4 threads, n=13, load 126-129): `QAttention` cuts the batch
