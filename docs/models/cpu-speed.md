@@ -87,11 +87,34 @@ quantise and dequantise steps around them (Erf 23%, DequantizeLinear 17%, Quanti
 convolutions it loses there, so the result swings with machine load. With ReLU the int8 model is 72% convolution and
 wins clearly on 1-2 threads (4.9x shipped at 1), but not at 4 or more.
 
-## Other runtimes
+## Other runtimes: keep ONNX Runtime
 
-Shipped detector, 4 threads, n=24, load 38: ONNX Runtime 166 / 228 ms (best / median), LiteRT 2.5.0 233 / 312 (1.39x
-slower), OpenVINO 2026.5.1 488 / 546 (2.58x slower). OpenVINO was also 3.3x slower on the ReLU detector and 12x on S1
-(2 threads, n=143, load 65). The laptop has not been idle for any of these, but no run favours a new runtime.
+Interleaved, Ubuntu's ONNX Runtime 1.23.2 against OpenVINO 2026.5.1 and LiteRT 2.5.0, load 21-27 on 28 CPUs (36-86%
+busy: calmer than the earlier runs, still not idle). Ratios are medians per round; below 1 beats ONNX Runtime.
+
+| Model, threads | ONNX Runtime best / median ms | OpenVINO | LiteRT | Rounds |
+|---|---|---|---|---|
+| Shipped detector, 4 | 151 / 227 | 2.27x | 1.35x | 16 |
+| n96 detector, 4 | 46 / 57 | 2.65x | | 44 |
+| n96 int8, 4 | 29 / 45 (0.77x n96 fp32) | 1.39x n96 fp32 | | 44 |
+| S1 (int8), 2 | 1.75 / 2.47 | 9.3x | | 241 |
+| OCR (int8), 1 | 2.96 / 3.19 | 0.91x | | 900 |
+| Speaker (fp32), 2 | 35 / 49 | 0.82x, **wrong output** | | 95 |
+
+OpenVINO's speaker embedding has cosine 0.10 with ONNX Runtime's for the same speech-like input, at f32 precision too,
+so its time there does not count. The only real win is 9% on a 3 ms text crop, which does not pay for a new dependency.
+
+S1 fusion repeated at load 21-24: 0.84 at 6 and 12 tokens, 0.92 at 16, 0.84 and 0.84 at 24 (n=1069-1513). One shorter run
+at 24 tokens gave 1.31 (n=412) and did not repeat.
+
+## Reading a whole screen
+
+Median ms per part with the n96 detector, 200 full-HD held-out screens, load 31-37: detector 75, reading text in the
+boxes on 4 threads 45 (one by one: about twice that), PNG decode 32, resize and normalise 28, peaks and NMS 4. The whole
+`detect_image` call: 219 -> 166 ms against the shipped detector on the same code (n=180, ratio 0.78).
+
+No custom kernel was written. With ReLU, 89% of the detector is convolution that ONNX Runtime already runs in its blocked
+AVX2 layout, and nothing else in it is above 4%.
 
 ## S1 router: one kernel per attention
 
