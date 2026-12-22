@@ -42,6 +42,33 @@ def encoder(softmax_axis: int = -1, scale: float = (D // HEADS) ** -0.5):
     return h.make_model(g, opset_imports=[h.make_opsetid("", 17)], ir_version=8)
 
 
+def split_encoder(drop: float = -np.inf if onnx else 0.0, v_input: str = "xq", unsigned: bool = False):
+    """The BERT export: separate Q, K and V layers with their own scales, a boolean mask and the IsNaN guard."""
+    rng, kind = np.random.default_rng(2), "u1" if unsigned else "i1"
+    c = {"emb": rng.normal(size=(VOCAB, D)).astype("f4"), "root": np.float32((D // HEADS) ** -0.25), "zero": np.float32(0),
+         "drop": np.float32(drop), "i0": np.int64(0), "i1": np.int64(1), "a0": np.array([0]), "a1": np.array([1]),
+         "heads": np.array([HEADS]), "head": np.array([D // HEADS]), "d": np.array([D])}
+    n = lambda op, i, o, **k: h.make_node(op, i.split(), o.split(), name=f"{op}_{o.split()[0]}", **k)  # noqa: E731
+    nodes = [n("Gather", "emb input_ids", "x"), n("Unsqueeze", "attention_mask a1", "m1"), n("Unsqueeze", "m1 a1", "m2"),
+             n("Cast", "m2", "mb", to=TP.BOOL), n("Where", "mb zero drop", "mask"), n("Shape", "x", "sh"), n("Gather", "sh i0", "b"),
+             n("Gather", "sh i1", "t"), n("Unsqueeze", "b a0", "bu"), n("Unsqueeze", "t a0", "tu"),
+             n("Concat", "bu tu heads head", "shape", axis=0), n("DynamicQuantizeLinear", "x", "xq xs xz"),
+             n("DynamicQuantizeLinear", "x", "zq zs zz")]
+    for j, k in enumerate("qkv"):
+        x = v_input[0] if k == "v" else "x"
+        c |= {f"{k}w": rng.integers(*((40, 215) if unsigned else (-90, 90)), (D, D)).astype(kind), f"{k}ws": np.float32(0.01 * (j + 1)),
+              f"{k}wz": np.array(120 + j if unsigned else 0, kind), f"{k}bias": rng.normal(size=D).astype("f4")}
+        nodes += [n("MatMulInteger", f"{x}q {k}w {x}z {k}wz", f"{k}mm"), n("Cast", f"{k}mm", f"{k}f", to=TP.FLOAT), n("Mul", f"{x}s {k}ws", f"{k}s"),
+                  n("Mul", f"{k}f {k}s", f"{k}p"), n("Add", f"{k}bias {k}p", f"{k}a"), n("Reshape", f"{k}a shape", f"{k}r"),
+                  n("Transpose", f"{k}r", f"{k}t", perm=[0, 2, 3, 1] if k == "k" else [0, 2, 1, 3])]
+    nodes += [n("Mul", "qt root", "q"), n("Mul", "kt root", "k"), n("MatMul", "q k", "qk"), n("Add", "qk mask", "att"),
+              n("Softmax", "att", "sm", axis=-1), n("IsNaN", "sm", "nan"), n("Where", "nan zero sm", "ok"), n("MatMul", "ok vt", "av"),
+              n("Transpose", "av", "avt", perm=[0, 2, 1, 3]), n("Concat", "bu tu d", "oshape", axis=0), n("Reshape", "avt oshape", "ao"), n("Add", "ao x", "y")]
+    ids = [h.make_tensor_value_info(x, TP.INT64, ["B", "T"]) for x in ("input_ids", "attention_mask")]
+    g = h.make_graph(nodes, "g", ids, [h.make_tensor_value_info("y", TP.FLOAT, None)], [nh.from_array(np.asarray(v), k) for k, v in c.items()])
+    return h.make_model(g, opset_imports=[h.make_opsetid("", 17)], ir_version=8)
+
+
 @unittest.skipIf(onnx is None, "needs onnx, onnxruntime and numpy")
 class Fuse(unittest.TestCase):
     def run_tool(self, model):
@@ -61,6 +88,19 @@ class Fuse(unittest.TestCase):
 
     def test_custom_scale_is_kept(self):
         self.assertLess(self.run_tool(encoder(scale=0.2))[1], 1e-4)
+
+    def test_separate_q_k_v_with_different_scales(self):
+        for unsigned in (False, True):                         # unsigned also has a different zero point per layer
+            out, diff = self.run_tool(split_encoder(unsigned=unsigned))
+            ops = [n.op_type for n in out.graph.node]
+            self.assertEqual(ops.count("QAttention"), 1)
+            self.assertNotIn("MatMulInteger", ops)
+            self.assertLess(diff, 1e-4)
+
+    def test_split_layout_needs_a_real_mask_and_one_input(self):
+        for model in (split_encoder(drop=-1.0), split_encoder(v_input="zq")):
+            with self.assertRaises(SystemExit):
+                self.run_tool(model)
 
     def test_other_patterns_are_left_alone(self):
         with self.assertRaises(SystemExit):
