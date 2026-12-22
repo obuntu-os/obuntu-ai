@@ -601,6 +601,7 @@ class ExperimentSmoke(unittest.TestCase):
         self.assertEqual(E.llama_params(50, 32, 64, 3, 4, 2), sum(p.numel() for p in lm.parameters()))
         self.assertEqual(E.ffn_for_equal_flops(704, 256, 6, 2 * (256 * 512 + 512)), 646)
         self.assertEqual(E.ffn_for_equal_flops(704, 256, 6, 0), 704)
+        self.assertEqual(E.ffn_for_equal_flops(704, 256, 6, 2 * (256 * 512 + 512), multiple=32), 640)
         with self.assertRaises(ValueError):
             E.ffn_for_equal_flops(8, 256, 1, 10 ** 7)
 

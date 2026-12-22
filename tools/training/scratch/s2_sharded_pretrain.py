@@ -132,11 +132,14 @@ def build_engram_model(vocab: int, eos_id: int, small: bool, layers: int, hp: di
         tok = pathlib.Path(tokenizer_file) if tokenizer_file else None
         token_map = E.token_map_from_tokenizer(tok)[0] if tok and tok.is_file() else list(range(vocab))
         e_layers = hp["engram_layers"] or sorted({min(1, layers - 1), layers // 2})
-        head_dim = max(1, d // 16)                 # 2 orders x 8 heads x d/16 = d values per position and layer
+        # 2 orders x 8 heads x head_dim values per position and layer. head_dim and the FFN are multiples of 32 so
+        # llama.cpp can quantise the table and ffn_down (d // 16 = 48 and FFN 1983 at 768 wide stayed f16 at Q4_K_M).
+        align = 32 if d >= 512 else 1              # not for the 64-wide CPU smoke model
+        head_dim = max(1, -(-(d // 16) // align) * align)
         rows = E.rows_for_table_params(hp["engram_mult"] * n_plain, len(e_layers), 3, 8, head_dim)
         cfg = E.EngramConfig(hidden_size=d, token_map=tuple(token_map), layers=tuple(e_layers), max_ngram=3, heads=8,
                              head_dim=head_dim, rows_per_head=rows, pad_id=0, seed=hp["seed"], norm_eps=1e-5)
-        ffn = E.ffn_for_equal_flops(plain.intermediate_size, d, layers, cfg.dense_params())
+        ffn = E.ffn_for_equal_flops(plain.intermediate_size, d, layers, cfg.dense_params(), multiple=align)
         host, lr_mult = hp["engram_host"], hp["engram_lr_mult"]
     model = E.EngramLlama(build_model(vocab, eos_id, small, layers, ffn=ffn), cfg, host_table=host)
     return model, {"config": cfg.to_dict(), "ffn": ffn, "host_table": host, "lr_mult": lr_mult}

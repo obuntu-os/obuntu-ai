@@ -278,6 +278,12 @@ Two things to settle before shipping a trained model, neither measured here:
 | 4 | 1983 | 113.24M | 453.4M | 294,978 | 1.7 GB | 5.2 GB |
 
 Memory at layers 1 and 8, 16 values per row x 16 rows = 768 per layer; the 16k tokenizer compresses to 12,635 ids.
+
+**Since 2026-12-22, from 512 wide upward the shapes are multiples of 32** so llama.cpp can quantise them: table rows
+are 64 wide (not 48) and the FFN is rounded down (1952 at 1x, not 1983). With 48 and 1983 the table and all 16
+`ffn_down` matrices stayed f16 at Q4_K_M: 330 MB against 71 MB plain, and 31% slower generation on CPU (measured on
+random weights at this shape). At 1x the Engram arm now has 112.88M FLOP-bearing parameters against the plain
+113.27M, 0.35% fewer, so the A/B errs against Engram. The table above shows the older shapes.
 A 1x table has 4.5 rows per head for every vocabulary entry; the reference demo uses 5.
 
 The test to run before anything else is a pretrain-only A/B at equal FLOPs, one GPU per arm, same shards and seed:
