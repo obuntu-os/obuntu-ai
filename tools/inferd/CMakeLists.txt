@@ -71,6 +71,16 @@ endif()
 target_link_libraries(obuntu-inferd PRIVATE "${LLAMA_LIBRARY}" "${MTMD_LIBRARY}" "${GGML_LIBRARY}" pthread)
 target_compile_options(obuntu-inferd PRIVATE -O3 -Wall -Wextra -Wno-deprecated-declarations)
 
+# OpenAI-compatible endpoint for the OS (--port), with the HTTP library llama.cpp itself ships.
+find_file(HTTPLIB_SOURCE NAMES cpp-httplib/httplib.cpp HINTS "${LLAMA_CPP_DIR}/vendor" "$ENV{LLAMA_CPP_DIR}/vendor" NO_DEFAULT_PATH)
+if (HTTPLIB_SOURCE)
+  target_sources(obuntu-inferd PRIVATE "${HTTPLIB_SOURCE}")
+  set_source_files_properties("${HTTPLIB_SOURCE}" PROPERTIES COMPILE_OPTIONS "-w")
+  target_compile_definitions(obuntu-inferd PRIVATE INFERD_HTTP)
+else()
+  message(WARNING "cpp-httplib not found under LLAMA_CPP_DIR/vendor: building without --port")
+endif()
+
 option(OBUNTU_NATIVE_ARCH "Enable -march=native SIMD tuning for local CPU" ON)
 if (OBUNTU_NATIVE_ARCH)
   target_compile_options(obuntu-inferd PRIVATE -march=native)
