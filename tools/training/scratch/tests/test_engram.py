@@ -557,7 +557,18 @@ class ExperimentSmoke(unittest.TestCase):
                 self.assertEqual(X.main(["run", man, out, *eng, "--match-flops", "tokens", "--host-table",
                                          "--table-dtype", "bfloat16", "--conv-kernel", "4", *cfg]), 0)
                 self.assertEqual(X.main(["run", man, out, *eng, "--no-gate", "--table-lr-mult", "1", *cfg]), 0)
+                self.assertEqual(X.main(["run", man, out, *eng, "--ffn-multiple", "8", "--save", *cfg]), 0)
+                self.assertEqual(X.main(["run", man, out, "--arm", "dense", "--seed", "1", "--save", *cfg]), 0)
             res = {r["arm"]: r for r in X.load_results(out)}
+            saved = [r for r in X.load_results(out) if r["arm"] == "engram-x1-ffn8x-at1-h2x4n3"]
+            self.assertEqual(saved[0]["ffn"], 40)                   # 42 rounded down to a multiple of 8
+            run_dir = pathlib.Path(out) / "seed0" / "engram-x1-ffn8x-at1-h2x4n3"
+            blob = torch.load(run_dir / "engram.pt", weights_only=False)
+            self.assertEqual(blob["ffn"], 40)
+            self.assertEqual(E.EngramConfig.from_dict(blob["config"]).head_dim, 4)
+            self.assertTrue((run_dir / "hf-backbone" / "config.json").is_file())
+            self.assertTrue((pathlib.Path(out) / "seed1" / "dense" / "hf-pretrained" / "config.json").is_file())
+            res = {r["arm"]: r for r in X.load_results(out) if r["seed"] == 0 and r["arm"] != "engram-x1-ffn8x-at1-h2x4n3"}
             names = ["dense", "dense-L3", "engram-x1-at1-h2x4n3", "engram-x1-at1-nogate-lr1-h2x4n3",
                      "engram-x1-tokens-at1-conv4-h2x4n3-host-bfloat16"]
             self.assertEqual(sorted(res), names)
