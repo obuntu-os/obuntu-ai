@@ -1,10 +1,16 @@
 # Obuntu Open-Weight Models
 
-All Obuntu models are trained on openly licensed public datasets and synthetic Obuntu Gym trajectories (with all evaluation benchmarks strictly excluded from training) and released as **open weights** in industry-standard formats (**GGUF** for LLMs/VLMs, **ONNX** for fast CPU routing/perception, **CTranslate2** for speech-to-text) alongside signed `obuntu-model-*` APT packages for the `obuntu.dev` repository.
+All Obuntu models are trained on openly licensed public datasets and synthetic Obuntu Gym trajectories, with every evaluation benchmark excluded from training. They use industry-standard formats: **GGUF** for LLMs/VLMs, **ONNX** for fast CPU routing/perception, **CTranslate2** for speech-to-text.
 
-Only the **latest** build of each model is published prior to the first official release. Model weights are never committed to git; every release asset is strictly under 2.0 GiB so it publishes cleanly on GitHub Releases (`obuntu-os/obuntu-ai`) and mirrors into Obuntu's signed APT repository (`obuntu.dev`).
+## What you can download today (22 December 2026)
 
-## Model Catalog (Latest)
+| Model | How |
+|---|---|
+| Obuntu S1 v3 (command router, tuned from `all-MiniLM-L6-v2`) | `obuntu-model-fetch s1`, from the [`model-s1-v3`](https://github.com/obuntu-os/obuntu/releases/tag/model-s1-v3) release |
+
+**The other models below are not published yet**, and neither are the `obuntu-model-*` APT packages. The catalog describes the current builds and their measured results; the from-scratch S1 in it is a newer build than the one you can download. The plan is open weights: release assets on GitHub (`obuntu-os/obuntu-ai`, each under 2.0 GiB) and signed packages on `obuntu.dev`. Model weights are never committed to git.
+
+## Model catalog (current builds)
 
 | Model | APT Package | Format | `.deb` Size | Runtime Artifact | Origin | Purpose | Licence |
 |---|---|---|---|---|---|---|---|
@@ -85,6 +91,8 @@ python3 tools/router/obuntu_router.py --audio
 ```
 
 ## Installing via APT (Obuntu)
+
+These packages are not in the repository yet. Once they are published, this is how to install them:
 
 ```bash
 sudo apt update
