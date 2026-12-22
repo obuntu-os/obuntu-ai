@@ -10,6 +10,7 @@
 // The pixels and the prompt are byte-identical to the llama-server path (image_ops.hpp and
 // ground_logic.hpp are tested against Pillow and bench_industry.py), so answers are comparable.
 
+#include "chat_api.hpp"
 #include "ground_logic.hpp"
 
 #include "ggml-backend.h"
@@ -17,20 +18,27 @@
 #include "mtmd-helper.h"
 #include "mtmd.h"
 #include "nlohmann/json.hpp"
+#ifdef INFERD_HTTP
+#include "cpp-httplib/httplib.h"
+#endif
 
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <ctime>
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -55,9 +63,10 @@ const char * const kPointPrompt =
     "with its click point as (x, y) in relative coordinates from 0 to 1000.\nInstruction: ";
 
 struct Options {
-    std::string model, mmproj, socket, bench_rgb, bench_instr = "Click Save";
+    std::string model, mmproj, socket, alias, bench_rgb, bench_instr = "Click Save";
     int bench_w = 0, bench_h = 0, bench_iters = 3;
     int ngl = 99, ctx = 5120, slots = 2, threads = 4, ubatch = 512;
+    int port = 0;  // OpenAI-compatible HTTP on 127.0.0.1 (0: off)
     int image_min_tokens = 1024, image_max_tokens = 0, max_edge = 1536;
     int crop_zoom = 1024, cascade_tight = 512;
     double agree = 0.03;
@@ -73,6 +82,9 @@ struct Call {
     double confidence = 0;  // PointGrammar::confidence; 0 with free decoding
     double prep_ms = 0, encode_ms = 0, image_ms = 0, text_ms = 0, decode_ms = 0;
     std::vector<float> digit_p;  // probability of each chosen digit among the legal characters
+    int prompt_tokens = 0, reused_tokens = 0;
+    bool stopped = false;  // ended by itself, not by the token limit
+    std::vector<std::pair<std::string, float>> pieces;  // answer tokens and their log-probabilities (chat only)
 };
 
 class Engine {
@@ -145,18 +157,8 @@ public:
         const Tokens post = tokenize(question + "<|im_end|>\n<|im_start|>assistant\n");
         const bool forced = point && !o_.free_decode;
 
-        Slot * slot = nullptr;
-        if (o_.screen_cache) {
-            for (auto & s : slots_) if (s.ready && s.img == img) slot = &s;
-        }
-        c.cached = slot != nullptr;
-        if (!slot) {
-            slot = &*std::min_element(slots_.begin(), slots_.end(), [](auto & a, auto & b) { return a.used < b.used; });
-            if (!load_image(*slot, std::move(img), pre, c, t)) {
-                slot->ready = false;
-                return std::nullopt;
-            }
-        }
+        Slot * slot = open_slot(std::move(img), pre, c, t);
+        if (!slot) return std::nullopt;
         c.image_tokens = slot->image_tokens;
         slot->used = ++clock_;
 
@@ -172,15 +174,8 @@ public:
             std::cerr << "[obuntu-inferd] question too long for the context\n";
             return std::nullopt;
         }
-        size_t same = 0;
-        while (same < slot->text.size() && same + 1 < text.size() && slot->text[same] == text[same]) ++same;
         const llama_seq_id seq = static_cast<llama_seq_id>(slot - slots_.data());
-        llama_memory_seq_rm(llama_get_memory(ctx_), seq, slot->text_pos + static_cast<llama_pos>(same), -1);
-        slot->text.assign(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(same));
-        if (!feed(*slot, seq, Tokens(text.begin() + static_cast<std::ptrdiff_t>(same), text.end()))) return std::nullopt;
-        llama_synchronize(ctx_);
-        c.text_tokens = static_cast<int>(text.size() - same);
-        c.text_ms = ms_since(t);
+        if (!feed_text(*slot, seq, text, c, t)) return std::nullopt;
 
         t = Clock::now();
         const bool ok = forced ? decode_point(*slot, seq, g, c) : decode_free(*slot, seq, point, max_tokens, c);
@@ -189,12 +184,55 @@ public:
         return c;
     }
 
+    // A whole chat (already in the model's template), with at most one image between `before` and `after`.
+    // Greedy. Wording repeated from earlier answers is checked several tokens at a time instead of one by one.
+    std::optional<Call> chat(const std::string & before, RgbImage img, const std::string & after, int max_tokens, bool logprobs, std::string & why) {
+        Call c;
+        auto t = Clock::now();
+        c.img_w = img.w;
+        c.img_h = img.h;
+        const Tokens pre = tokenize(before);
+        Tokens text;
+        Slot * slot = nullptr;
+        why = "prompt does not fit the context";
+        if (static_cast<int>(pre.size()) >= slot_ctx_) return std::nullopt;
+        if (img.w > 0) {
+            slot = open_slot(std::move(img), pre, c, t);
+            if (!slot) {
+                if (!too_long_) why.clear();
+                return std::nullopt;
+            }
+            text = slot->tail;
+            const Tokens post = tokenize(after);
+            text.insert(text.end(), post.begin(), post.end());
+        } else {
+            text = tokenize(before + after);
+            slot = open_text_slot(text);
+        }
+        c.image_tokens = slot->image_tokens;
+        slot->used = ++clock_;
+        c.prompt_tokens = slot->cells + static_cast<int>(text.size());
+        const int room = slot_ctx_ - c.prompt_tokens;
+        if (room < 1) return std::nullopt;
+        why.clear();
+        t = Clock::now();
+        const llama_seq_id seq = static_cast<llama_seq_id>(slot - slots_.data());
+        if (!feed_text(*slot, seq, text, c, t)) return std::nullopt;
+        t = Clock::now();
+        if (!decode_chat(*slot, seq, max_tokens > 0 ? std::min(max_tokens, room) : room, logprobs, c)) return std::nullopt;
+        c.decode_ms = ms_since(t);
+        return c;
+    }
+
     const Options & options() const { return o_; }
+    const mtmd_context * vision() const { return mtmd_; }
 
 private:
     struct Slot {
         bool ready = false;
         RgbImage img;
+        Tokens pre;       // tokens the caller put before the image
+        Tokens head;      // the same plus "<|vision_start|>": everything in KV before the image
         Tokens tail;      // tokens libmtmd puts between the image and the text
         Tokens text;      // tokens in KV after the image
         llama_pos text_pos = 0;
@@ -217,11 +255,71 @@ private:
         return t;
     }
 
+    static size_t common(const Tokens & a, const Tokens & b) {
+        return static_cast<size_t>(std::mismatch(a.begin(), a.end(), b.begin(), b.end()).first - a.begin());
+    }
+
+    // The slot to overwrite: one that shares a long prompt start if there is one, else the oldest. Slots with a
+    // long system prompt go last, so the crops of a cascade do not push it out.
+    template <class Shared> Slot * pick_slot(Shared shared) {
+        constexpr size_t kLong = 64;
+        Slot * best = &slots_[0];
+        auto key = [&](Slot & s) {
+            const size_t n = s.ready ? shared(s) : 0;
+            return std::make_tuple(n >= kLong ? 0 : 1, s.ready && std::max(s.head.size(), s.img.w ? 0 : s.text.size()) >= kLong ? 1 : 0, s.used);
+        };
+        for (auto & s : slots_) if (key(s) < key(*best)) best = &s;
+        return best;
+    }
+
+    // The slot that holds `pre` and this image, loading them if none does.
+    Slot * open_slot(RgbImage img, const Tokens & pre, Call & c, Clock::time_point t) {
+        too_long_ = false;
+        if (o_.screen_cache) {
+            for (auto & s : slots_) {
+                if (s.ready && s.img.w > 0 && s.pre == pre && s.img == img) {
+                    c.cached = true;
+                    c.reused_tokens = s.cells;
+                    return &s;
+                }
+            }
+        }
+        Slot * s = pick_slot([&](Slot & x) { return common(x.head, pre); });
+        if (load_image(*s, std::move(img), pre, c, t)) return s;
+        s->ready = false;
+        return nullptr;
+    }
+
+    Slot * open_text_slot(const Tokens & text) {
+        Slot * s = pick_slot([&](Slot & x) { return x.img.w ? size_t{0} : common(x.text, text); });
+        if (!s->ready || s->img.w) {
+            llama_memory_seq_rm(llama_get_memory(ctx_), static_cast<llama_seq_id>(s - slots_.data()), -1, -1);
+            const uint64_t used = s->used;
+            *s = Slot{};
+            s->used = used;
+            s->ready = true;
+        }
+        return s;
+    }
+
+    // Put `text` after the image, keeping what the slot already holds of it.
+    bool feed_text(Slot & s, llama_seq_id seq, const Tokens & text, Call & c, Clock::time_point t) {
+        const size_t same = std::min(common(s.text, text), text.size() - 1);  // the last token must run: it gives the logits
+        llama_memory_seq_rm(llama_get_memory(ctx_), seq, s.text_pos + static_cast<llama_pos>(same), -1);
+        s.text.resize(same);
+        if (!feed(s, seq, Tokens(text.begin() + static_cast<std::ptrdiff_t>(same), text.end()))) return false;
+        llama_synchronize(ctx_);
+        c.reused_tokens += static_cast<int>(same);
+        c.text_tokens = static_cast<int>(text.size() - same);
+        c.text_ms = ms_since(t);
+        return true;
+    }
+
     bool load_image(Slot & s, RgbImage img, const Tokens & pre, Call & c, Clock::time_point t) {
         const llama_seq_id seq = static_cast<llama_seq_id>(&s - slots_.data());
+        const Tokens old_head = s.ready && s.img.w > 0 ? s.head : Tokens{};
         s.ready = false;
         s.text.clear();
-        llama_memory_seq_rm(llama_get_memory(ctx_), seq, -1, -1);
 
         Owned<mtmd_bitmap> bmp(mtmd_bitmap_init(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), img.data.data()));
         Owned<mtmd_input_chunks> chunks(mtmd_input_chunks_init());
@@ -249,7 +347,10 @@ private:
         if (!image) return fail("no image chunk");
         s.image_tokens = static_cast<int>(mtmd_input_chunk_get_n_tokens(image));
         s.cells = static_cast<int>(head.size()) + s.image_tokens;
-        if (s.cells >= slot_ctx_) return fail("image does not fit the context");
+        if (s.cells >= slot_ctx_) {
+            too_long_ = true;
+            return fail("image does not fit the context");
+        }
         c.prep_ms = ms_since(t);
 
         t = Clock::now();
@@ -261,8 +362,12 @@ private:
         c.encode_ms = ms_since(t);
 
         t = Clock::now();
-        s.text_pos = 0;
-        if (!feed(s, seq, head)) return false;
+        // The same system prompt as last time stays in KV; only the screen changed.
+        const size_t same = common(old_head, head);
+        llama_memory_seq_rm(llama_get_memory(ctx_), seq, same ? static_cast<llama_pos>(same) : -1, -1);
+        c.reused_tokens = static_cast<int>(same);
+        s.text_pos = static_cast<llama_pos>(same);
+        if (!feed(s, seq, Tokens(head.begin() + static_cast<std::ptrdiff_t>(same), head.end()))) return false;
         llama_pos past = static_cast<llama_pos>(head.size());
         const int n_batch = static_cast<int>(llama_n_batch(ctx_));
 #ifdef INFERD_HAS_BATCH_CHUNK  // newer libmtmd: embeddings stay on the GPU
@@ -275,13 +380,15 @@ private:
         c.image_ms = ms_since(t);
         s.text.clear();
         s.text_pos = past;
+        s.pre = pre;
+        s.head = std::move(head);
         s.img = std::move(img);
         s.ready = true;
         return true;
     }
 
-    // Decode tokens after what the slot already holds; logits for the last one.
-    bool feed(Slot & s, llama_seq_id seq, const Tokens & toks) {
+    // Decode tokens after what the slot already holds; logits for the last one, or for all of a short run.
+    bool feed(Slot & s, llama_seq_id seq, const Tokens & toks, bool all_logits = false) {
         if (!batch_) batch_.reset(llama_batch_ext_init(ctx_));
         const size_t cap = llama_n_batch(ctx_);
         for (size_t at = 0; at < toks.size(); at += cap) {
@@ -292,7 +399,7 @@ private:
                 if (idx < 0) return fail("batch rejected a token");
                 const llama_pos pos = s.text_pos + static_cast<llama_pos>(s.text.size());
                 llama_batch_ext_set_pos(batch_.get(), idx, &pos);
-                if (i + 1 == toks.size()) llama_batch_ext_set_output_logits(batch_.get(), idx, true);
+                if (all_logits || i + 1 == toks.size()) llama_batch_ext_set_output_logits(batch_.get(), idx, true);
                 s.text.push_back(toks[i]);
             }
             if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_.get()) != 0) {
@@ -348,7 +455,61 @@ private:
         return true;
     }
 
+    bool decode_chat(Slot & s, llama_seq_id seq, int max_tokens, bool logprobs, Call & c) {
+        const int n_vocab = llama_vocab_n_tokens(vocab_);
+        Tokens out, run;  // the answer so far; tokens decoded in the last step
+        for (int ready = 1;;) {
+            // Logits are there for the last `ready` positions: one the answer reached, then guesses to check.
+            size_t kept = 0;
+            for (int at = 0; at < ready; ++at) {
+                const float * logits = llama_get_logits_ith(ctx_, at - ready);
+                if (!logits) return false;
+                const float * top = std::max_element(logits, logits + n_vocab);
+                const llama_token best = static_cast<llama_token>(top - logits);
+                if (llama_vocab_is_eog(vocab_, best)) {
+                    c.stopped = true;
+                    break;
+                }
+                double z = 1;
+                if (logprobs) {
+                    z = 0;
+                    for (int v = 0; v < n_vocab; ++v) z += std::exp(logits[v] - *top);
+                }
+                char piece[256];
+                const int n = llama_token_to_piece(vocab_, best, piece, sizeof(piece), 0, false);
+                c.pieces.emplace_back(std::string(piece, static_cast<size_t>(std::max(0, n))), static_cast<float>(-std::log(z)));
+                c.text += c.pieces.back().first;
+                out.push_back(best);
+                if (static_cast<int>(out.size()) >= max_tokens) break;
+                if (at + 1 < ready && run[static_cast<size_t>(at) + 1] != best) break;
+                ++kept;
+            }
+            const bool done = c.stopped || static_cast<int>(out.size()) >= max_tokens;
+            if (done) break;
+            // Drop guesses the model did not confirm. All of `run` up to the last confirmed token stays.
+            if (!run.empty()) {
+                const size_t good = std::min(run.size(), kept == static_cast<size_t>(ready) ? run.size() : kept + 1);
+                const size_t len = s.text.size() - (run.size() - good);
+                llama_memory_seq_rm(llama_get_memory(ctx_), seq, s.text_pos + static_cast<llama_pos>(len), -1);
+                s.text.resize(len);
+            }
+            run = {out.back()};
+            const size_t room = static_cast<size_t>(max_tokens) - out.size();
+            const Tokens guess = guess_next(past_, out, std::min<size_t>(kMaxGuess, room));
+            run.insert(run.end(), guess.begin(), guess.end());
+            if (!feed(s, seq, run, true)) return false;
+            ready = static_cast<int>(run.size());
+            ++c.steps;
+        }
+        past_.push_front(std::move(out));
+        if (past_.size() > 8) past_.pop_back();
+        return true;
+    }
+
+    static constexpr size_t kMaxGuess = 10;
     Options o_;
+    std::deque<Tokens> past_;  // latest answers, newest first
+    bool too_long_ = false;
     llama_model * model_ = nullptr;
     const llama_vocab * vocab_ = nullptr;
     llama_context * ctx_ = nullptr;
@@ -490,6 +651,82 @@ json ground(Engine & eng, const RgbImage & full, const Request & rq) {
             {"ms", ms_since(t0)}, {"resize_ms", resize_ms}, {"raw", raw}, {"calls", calls}};
 }
 
+std::mutex g_engine;  // one GPU, one question at a time
+
+#ifdef INFERD_HTTP
+// The part of llama-server's API that Obuntu uses, on loopback only: /health, /v1/models, /v1/chat/completions.
+void add_routes(httplib::Server & http, Engine & eng) {
+    const std::string name = eng.options().alias.empty() ? eng.options().model : eng.options().alias;
+    const auto send = [](httplib::Response & res, int status, const json & body) {
+        res.status = status;
+        res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    };
+    const auto refuse = [send](httplib::Response & res, int status, const std::string & why) {
+        send(res, status, {{"error", {{"code", status}, {"message", why}, {"type", status == 400 ? "invalid_request_error" : "server_error"}}}});
+    };
+    // Web pages may not use the engine: browsers send Origin on cross-site posts, Obuntu's own clients never do.
+    http.set_pre_routing_handler([refuse](const httplib::Request & req, httplib::Response & res) {
+        if (!req.has_header("Origin")) return httplib::Server::HandlerResponse::Unhandled;
+        refuse(res, 403, "not available to web pages");
+        return httplib::Server::HandlerResponse::Handled;
+    });
+    http.Get("/health", [send](const httplib::Request &, httplib::Response & res) { send(res, 200, {{"status", "ok"}, {"engine", "obuntu-inferd"}}); });
+    http.Get("/v1/models", [send, name](const httplib::Request &, httplib::Response & res) {
+        send(res, 200, {{"object", "list"}, {"data", {{{"id", name}, {"object", "model"}, {"owned_by", "obuntu-inferd"}}}}});
+    });
+    http.Post("/v1/chat/completions", [&eng, send, refuse, name](const httplib::Request & req, httplib::Response & res) {
+        const auto t0 = Clock::now();
+        ChatRequest rq;
+        RgbImage img;
+        try {
+            rq = parse_chat(json::parse(req.body));
+        } catch (const std::exception & e) {  // unsupported, malformed or wrongly typed
+            return refuse(res, 400, e.what());
+        }
+        if (rq.image) {
+            const auto file = mtmd_helper_bitmap_init_from_buf(eng.vision(), reinterpret_cast<const unsigned char *>(rq.image->data()),
+                                                               rq.image->size(), false, mtmd_helper_init_opt_default());
+            const Owned<mtmd_bitmap> bmp(file.bitmap);
+            const int64_t w = bmp ? mtmd_bitmap_get_nx(bmp.get()) : 0, h = bmp ? mtmd_bitmap_get_ny(bmp.get()) : 0;
+            if (w < 1 || h < 1 || static_cast<int64_t>(mtmd_bitmap_get_n_bytes(bmp.get())) != w * h * 3) return refuse(res, 400, "cannot read the image");
+            const unsigned char * px = mtmd_bitmap_get_data(bmp.get());
+            img = {static_cast<int>(w), static_cast<int>(h), std::vector<uint8_t>(px, px + w * h * 3)};
+        }
+        const double read_ms = ms_since(t0);
+        std::string why;
+        std::optional<Call> c;
+        {
+            const std::lock_guard<std::mutex> lock(g_engine);
+            c = eng.chat(rq.before, std::move(img), rq.after, rq.max_tokens, rq.logprobs, why);
+        }
+        if (!c) return refuse(res, why.empty() ? 500 : 400, why.empty() ? "engine failed" : why);
+
+        const int answered = static_cast<int>(c->pieces.size());
+        const char * finish = c->stopped ? "stop" : "length";
+        json logprobs;
+        if (rq.logprobs) {
+            json content = json::array();
+            for (const auto & [piece, lp] : c->pieces) content.push_back({{"token", piece}, {"logprob", lp}, {"top_logprobs", json::array()}});
+            logprobs = {{"content", content}};
+        }
+        json timings = call_json(*c, "chat");
+        for (const char * key : {"text", "digit_p", "confidence", "stage"}) timings.erase(key);
+        timings["reused_tokens"] = c->reused_tokens;
+        timings["read_ms"] = read_ms;
+        timings["total_ms"] = ms_since(t0);
+        json body = {{"id", "chatcmpl-inferd"}, {"created", std::time(nullptr)}, {"model", name},
+                     {"usage", {{"prompt_tokens", c->prompt_tokens}, {"completion_tokens", answered}, {"total_tokens", c->prompt_tokens + answered}}},
+                     {"timings", timings}};
+        const json message = {{"role", "assistant"}, {"content", c->text}};
+        body["object"] = rq.stream ? "chat.completion.chunk" : "chat.completion";
+        body["choices"] = {{{"index", 0}, {rq.stream ? "delta" : "message", message}, {"logprobs", logprobs}, {"finish_reason", finish}}};
+        if (!rq.stream) return send(res, 200, body);
+        // Clients that insist on streaming get the whole answer as one event.
+        res.set_content("data: " + body.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\ndata: [DONE]\n\n", "text/event-stream");
+    });
+}
+#endif
+
 bool read_exact(int fd, void * dst, size_t n) {
     auto * p = static_cast<uint8_t *>(dst);
     while (n > 0) {
@@ -544,6 +781,7 @@ json handle(Engine & eng, int fd) {
             if (!(x >= 0 && y >= 0 && x < w && y < h)) return error("point_off_screen");
             rq.start = Point{x, y, true};
         }
+        const std::lock_guard<std::mutex> lock(g_engine);
         json r = ground(eng, im, rq);
         r["recv_ms"] = recv_ms;
         return r;
@@ -600,6 +838,7 @@ int serve(Engine & eng, const sockaddr_un & addr) {
 int usage(int rc) {
     (rc ? std::cerr : std::cout) <<
         "obuntu-inferd -m MODEL.gguf --mmproj MMPROJ.gguf [--socket PATH | --bench-rgb FILE --bench-w W --bench-h H]\n"
+        "  --port N (OpenAI-compatible chat on 127.0.0.1) --alias NAME\n"
         "  --ngl N --ctx N --slots N --threads N --ubatch N --image-min-tokens N --image-max-tokens N --max-edge N\n"
         "  --crop-zoom N --cascade-tight N --agree F --confident F --verify-tile --free-decode --no-screen-cache\n"
         "  --bench-instr TEXT --bench-iters N\n";
@@ -611,10 +850,10 @@ int usage(int rc) {
 int main(int argc, char ** argv) {
     Options o;
     const std::vector<std::pair<std::string, std::string *>> strs = {
-        {"-m", &o.model}, {"--model", &o.model}, {"--mmproj", &o.mmproj}, {"--socket", &o.socket},
+        {"-m", &o.model}, {"--model", &o.model}, {"--mmproj", &o.mmproj}, {"--socket", &o.socket}, {"--alias", &o.alias},
         {"--bench-rgb", &o.bench_rgb}, {"--bench-instr", &o.bench_instr}};
     const std::vector<std::pair<std::string, int *>> ints = {
-        {"--ngl", &o.ngl}, {"--ctx", &o.ctx}, {"--slots", &o.slots}, {"--threads", &o.threads}, {"--ubatch", &o.ubatch},
+        {"--ngl", &o.ngl}, {"--ctx", &o.ctx}, {"--slots", &o.slots}, {"--threads", &o.threads}, {"--ubatch", &o.ubatch}, {"--port", &o.port},
         {"--image-min-tokens", &o.image_min_tokens}, {"--image-max-tokens", &o.image_max_tokens}, {"--max-edge", &o.max_edge},
         {"--crop-zoom", &o.crop_zoom}, {"--cascade-tight", &o.cascade_tight}, {"--bench-w", &o.bench_w},
         {"--bench-h", &o.bench_h}, {"--bench-iters", &o.bench_iters}};
@@ -642,10 +881,34 @@ int main(int argc, char ** argv) {
 
     sockaddr_un addr{};
     if (o.bench_rgb.empty() && !socket_address(o.socket, addr)) return 1;
+#ifdef INFERD_HTTP
+    httplib::Server http;
+    if (o.port && !http.bind_to_port("127.0.0.1", o.port)) {
+        std::cerr << "[obuntu-inferd] cannot listen on port " << o.port << "\n";
+        return 1;
+    }
+#else
+    if (o.port) {
+        std::cerr << "[obuntu-inferd] built without HTTP support\n";
+        return 1;
+    }
+#endif
     Engine eng(o);
     if (!eng.init()) return 1;
     std::cerr << "[obuntu-inferd] ready (ngl=" << o.ngl << ", slots=" << o.slots << ", ctx=" << o.ctx
               << ", forced_decode=" << !eng.options().free_decode << ")\n";
+#ifdef INFERD_HTTP
+    std::thread web;
+    if (o.port) {
+        http.set_payload_max_length(64u << 20);
+        add_routes(http, eng);
+        web = std::thread([&] {
+            http.listen_after_bind();
+            std::cerr << "[obuntu-inferd] HTTP stopped\n";
+            std::_Exit(1);  // let the service manager or launcher restart or fall back
+        });
+    }
+#endif
     if (o.bench_rgb.empty()) return serve(eng, addr);
 
     RgbImage im{o.bench_w, o.bench_h, std::vector<uint8_t>(static_cast<size_t>(o.bench_w) * o.bench_h * 3)};
