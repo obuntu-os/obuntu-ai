@@ -60,7 +60,7 @@ Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `G
 | **Obuntu Actor Pointer** | 6 unseen Linux apps (`GroundCUA` held-out, `n=684`) | **100.0% (`684/684`)** | `23.7 ms` pure CPU · `17.2 MB` ONNX int8 |
 | **Obuntu Actor Lite** | `public-elements` / `gym-steps` / `type_acc` | **100.0%** / **71.64%** / **93.53%** | `1.30 s/step` pure CPU · `333 MiB` GGUF |
 | **Obuntu S1** | 7-set macro (Obuntu + SLURP + MASSIVE + HWU64 + CLINC150 + Snips + OOS) | **90.82% macro** (`5×` fewer unsafe misroutes vs MiniLM) | `0.85 ms` pure CPU · `17.5 MB` ONNX int8 |
-| **Obuntu S2** | 400 real held-out multi-step tasks + safety gate | **98.75% `ask_ok`** · **100% `hand_pass`** | `1.02 GiB` GGUF (`Q4_K_M`) |
+| **Obuntu S2** | 400 real held-out multi-step tasks + safety gate | **98.75% `ask_ok`** · **96% `hand_pass`** | `1.02 GiB` GGUF (`Q4_K_M`) |
 | **Obuntu OCR** | 5,226 held-out UI crops (Static QDQ INT8 AVX-VNNI) | **88.88% word acc** · **2.12% CER** (`4.7×` faster than FP32) | `2.60 ms/crop` pure CPU · `3.1 MB` ONNX |
 | **Obuntu Screen Det** | 1,322 held-out desktop screens | **0.8172 F1** | `6.9 MB` ONNX (`fp32`) |
 | **Obuntu Verifier** | Held-out Obuntu Gym step/goal deltas | **0.942 AUC** (`96.3%` negative precision) | `0.5 ms` pure CPU · `5.3 KB` JSON |
