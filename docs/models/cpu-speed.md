@@ -36,3 +36,26 @@ Speed of candidate architectures, untrained weights, one interleaved run (4 thre
 | shared / ReLU / 64 | 51 | 154 | 0.35 |
 
 These are speeds only. Whether accuracy survives needs a retrain.
+
+## S1 router: one kernel per attention
+
+`tools/training/fuse_int8_attention.py` rewrites the ~30 loose nodes of each int8 attention into ONNX Runtime's
+`QAttention`. Same weights and scales, no retraining: 509 -> 243 nodes, output difference 0.0 on 24 random padded
+batches, and identical scores on 2,017 held-out requests (70 everyday, 928 dev, 1,019 test).
+
+| Tokens | Old best / median ms | Fused best / median ms | Median ratio | Rounds |
+|---|---|---|---|---|
+| 6 | 1.31 / 2.16 | 1.10 / 1.79 | 0.84 | 1159 |
+| 12 | 1.95 / 3.00 | 1.66 / 2.81 | 0.93 | 301 |
+| 24 | 3.43 / 5.63 | 2.55 / 5.06 | 0.79 | 188 |
+
+2 threads, load 105-124 on 28 CPUs: the direction is reliable, the size is not.
+
+## Tried and dropped: actor-pointer
+
+- The same fusion is 1.20x **slower** on a 30 x 40 batch (4 threads, n=13, load 126-129): `QAttention` cuts the batch
+  into 3 x batch x heads small products.
+- Scoring elements in length-sorted groups of 8 instead of one padded batch (69% of tokens are real): ratio 0.985 on
+  the 84 held-out screens, i.e. nothing. Accuracy 84/84 both ways.
+- Nothing in the installed OS calls `actor_pointer.py` today, and `tokenizers` is not in Ubuntu's Python there, so it
+  is not a hot path.

@@ -28,6 +28,7 @@ from onnxruntime.quantization import QuantType, quantize_dynamic  # noqa: E402
 from tokenizers import Tokenizer  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import fuse_int8_attention  # noqa: E402
 import s1_slots  # noqa: E402
 import train_s1 as T  # noqa: E402
 
@@ -65,6 +66,7 @@ def main(argv=None) -> int:
                       output_names=["route", "perception", "job", "intent"], opset_version=17, dynamo=False,
                       dynamic_axes={"input_ids": {0: "b", 1: "t"}, "attention_mask": {0: "b", 1: "t"}})
     quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8)
+    fuse_int8_attention.main([str(int8), str(int8)])     # one kernel per attention; same outputs or it refuses
     tok_src = a.model / "tokenizer/tokenizer.json"
     (out / "tokenizer.json").write_bytes(tok_src.read_bytes())
     (out / "labels.json").write_text(json.dumps(labels))
