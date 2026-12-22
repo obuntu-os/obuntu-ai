@@ -76,9 +76,52 @@ Speed, 1024x576, interleaved, best / median ms (load 38-45 on 28 CPUs). Median p
 
 n96 is about 3.2x faster at 4 threads and gains nothing from 8, so its card asks for 4.
 
-**Padding matters.** The desktop pads a screen only to a multiple of 32; training padded to a black 1024 square. The same
-n96 checkpoint scores 1.2 F1 points higher on dev with the black square, so it had learned to use the border.
-`TightBatches` / `tight()` now train on the desktop's shape.
+### Round 2: trained on the desktop's padding (screen detector 0.2.0)
+
+The desktop pads a screen only to a multiple of 32; round 1 trained padded to a black 1024 square. The same n96
+checkpoint scored 1.2 F1 points higher on dev with the black square, so it had learned to use the border.
+`TightBatches` / `tight()` train on the desktop's shape. Round 2 carried n96 on for 160 minutes that way. Dev F1 through
+the OS code went from 0.8235 to 0.8371. A second residual head layer gave 0.8377 for ~15% more time, so it was dropped.
+Threshold (0.30) and variant were picked on dev; held-out results, paired 95% intervals:
+
+| Model | Screens | F1 | vs old detector | Class accuracy | vs old detector |
+|---|---|---|---|---|---|
+| old (0.1.0) | all 1,322 | 0.8172 | | 0.742 | |
+| **new, fp32** | all 1,322 | 0.8316 | +0.0144 (+0.0117 to +0.0171) | 0.712 | -0.030 (-0.038 to -0.022) |
+| new, int8, 7-bit weights | all 1,322 | 0.8275 | about +0.010 | 0.711 | |
+| old (0.1.0) | 294 with no near-duplicate in its training data | 0.7628 | | 0.692 | |
+| **new, fp32** | the same 294 | 0.7919 | +0.0292 (+0.0228 to +0.0360) | 0.716 | +0.023 (+0.007 to +0.039) |
+
+Class accuracy falls only on the screens the old model had nearly seen in training; on the others it rises.
+
+Quiet laptop (load 9-19 on 28 CPUs, 10-60% busy), interleaved, best / median ms and median ratio to old, n=15-27:
+
+| Threads | old | new fp32 | new int8 (7-bit) |
+|---|---|---|---|
+| 1 | 364 / 405 | 108 / 121 (0.29) | 74 / 80 (0.20) |
+| 2 | 268 / 296 | 79 / 94 (0.32) | 55 / 64 (0.21) |
+| 4 | 178 / 204 | 48 / 73 (0.31) | 36 / 46 (0.22) |
+| 8 | 161 / 256 | 62 / 97 (0.43) | 60 / 117 (0.43) |
+
+OpenVINO took 3.1x ONNX Runtime's time on both old and new, LiteRT 1.42x on the old (4 threads, n=12-29, load 16).
+The whole `detect_image` call: 266 -> 206 ms (ratio 0.78, 88 held-out screens).
+
+## int8 can break silently on CPUs without VNNI
+
+ONNX Runtime's AVX2 int8 kernels add pairs of products in 16 bits. With 8-bit weights that overflows on CPUs without
+VNNI (most laptops before about 2019-2021), with no error. `tools/bench/novnni/novnni.c` hides VNNI from a program at
+native speed; its output was identical to QEMU's Haswell for the detector.
+
+| Model | With VNNI | Without |
+|---|---|---|
+| New detector, 8-bit weights (40 dev screens, F1) | 0.828 | **0.634** |
+| New detector, 7-bit weights (same) | 0.826 | 0.826 |
+| Shipped OCR, 8-bit weights (5,226 crops, word accuracy) | 0.8888 | 0.8844 |
+| OCR, 7-bit weights (same) | 0.8873 | 0.8873 |
+| Shipped S1 (300 requests) | 293 routes, 237/258 actions right | the same |
+
+`optimize_onnx_cpu.py` now always uses 7-bit weights. **fp32 is the detector to ship:** without VNNI, int8 takes 0.80-0.96
+of fp32's time (n=15-17), which does not pay for 0.4 F1 points. Where VNNI exists it is a third faster. arm64 was not measured.
 
 ## int8 detector: why the two earlier results disagreed
 
