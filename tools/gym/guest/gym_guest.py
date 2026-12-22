@@ -43,9 +43,11 @@ import json
 import os
 import pathlib
 import re
+import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -66,6 +68,83 @@ def session():
     s.env.update(GYM_HOME=str(GYM_HOME), GYMCTL=f"{sys.executable} {pathlib.Path(__file__).resolve()}",
                  MOCKWEB=f"http://127.0.0.1:{MOCK_PORT}", OBUNTU_DATAGEN_DISPOSABLE="1")
     return s
+
+
+NEEDS_PERSON = ("handoff", "needs_foreground", "needs_you")   # Pilot task states only a person can end
+HANDED_OFF_RC = 125
+
+
+def _waiting_on_person(env: dict[str, str], pgid: int) -> str:
+    """The question/handoff of a Pilot task started by this exec (same process group) that waits for a person."""
+    idx = pathlib.Path(env.get("XDG_RUNTIME_DIR", "")) / "obuntu" / "computer" / "tasks" / "index.json"
+    try:
+        rows = json.loads(idx.read_text())
+    except Exception:
+        return ""
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or r.get("status") not in NEEDS_PERSON:
+            continue
+        try:
+            if os.getpgid(int(r.get("pid") or 0)) == pgid:
+                return f"{r.get('status')}: {r.get('question') or r.get('caption') or ''}"[:300]
+        except (OSError, ValueError):
+            continue
+    return ""
+
+
+def run_group(cmd: str, env: dict[str, str], timeout: float, handoff_grace: float = 0.0) -> tuple[int, str, str]:
+    """sh -c CMD in its own process group. On timeout (rc 124) the WHOLE group is killed: killing only `sh` left
+    the agent running, still holding Pilot's control record, and every later task waited behind it.
+    handoff_grace > 0: a Pilot task of this group that waits for a person (handoff / question) that long is
+    ended too (rc 125): nobody answers in the Gym, so it would only burn the rest of the timeout."""
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+        p = subprocess.Popen(["sh", "-c", cmd], env=env, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+        end = time.monotonic() + timeout
+        waiting_since, why, rc = None, "", None
+        while rc is None:
+            try:
+                rc = p.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if time.monotonic() > end:
+                rc = 124
+            elif handoff_grace > 0:
+                w = _waiting_on_person(env, p.pid)
+                if not w:
+                    waiting_since = None
+                elif waiting_since is None:
+                    waiting_since, why = time.monotonic(), w
+                elif time.monotonic() - waiting_since >= handoff_grace:
+                    rc = HANDED_OFF_RC
+        if rc in (124, HANDED_OFF_RC):
+            _kill_group(p)       # only then: a normal setup command may leave apps it started with &
+        fo.seek(0)
+        fe.seek(0)
+        out = fo.read().decode(errors="replace")   # replace: a check may read a binary file
+        err = fe.read().decode(errors="replace")
+    if rc == HANDED_OFF_RC:
+        err += f"\ngym_guest: ended after {handoff_grace:.0f}s waiting for a person ({why})\n"
+    return rc, out, err
+
+
+def _kill_group(p: subprocess.Popen) -> None:
+    """TERM, then KILL, the exec's whole process group."""
+    for sig, wait in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            return
+        t = time.monotonic() + wait
+        while time.monotonic() < t:
+            try:
+                os.killpg(p.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+    if p.poll() is None:
+        p.wait(timeout=5)
 
 
 def png_bytes(w: int, h: int, rgb: tuple[int, int, int] = (70, 130, 180)) -> bytes:
@@ -248,17 +327,11 @@ def main(argv: list[str]) -> int:
         return 0
     s = session()
     if cmd == "exec":
-        try:
-            # errors="replace": a check may read a binary file (a PNG with a token appended)
-            r = subprocess.run(["sh", "-c", " ".join(args)], env=s.env, capture_output=True, text=True,
-                               errors="replace",
-                               timeout=float(os.environ.get("GYM_EXEC_TIMEOUT", "900")))
-        except subprocess.TimeoutExpired as e:
-            sys.stdout.write(e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or ""))
-            return 124
-        sys.stdout.write(r.stdout)
-        sys.stderr.write(r.stderr[-4000:])
-        return r.returncode
+        rc, out, err = run_group(" ".join(args), s.env, float(os.environ.get("GYM_EXEC_TIMEOUT", "900")),
+                                 float(os.environ.get("GYM_HANDOFF_GRACE", "0") or 0))
+        sys.stdout.write(out)
+        sys.stderr.write(err[-4000:])
+        return rc
     if cmd == "spawn":
         subprocess.Popen(["setsid", "-f", *args], env=s.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          stdin=subprocess.DEVNULL, start_new_session=True)
