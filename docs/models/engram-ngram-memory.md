@@ -19,7 +19,7 @@ running it on a device would take.
 | --- | --- | --- |
 | Cheng et al., *Conditional Memory via Scalable Lookup: A New Axis of Sparsity for Large Language Models*, [arXiv 2601.07372](https://arxiv.org/abs/2601.07372) | The arXiv HTML (first 100k characters: sections 2, 4.1, 6.2, 6.4, Table 1), through a fetch tool that returned the quoted sentences | Design choices below are tied to those sentences. Nothing in the appendix was read. |
 | [`deepseek-ai/Engram`](https://github.com/deepseek-ai/Engram), `engram_demo_v1.py` (Apache-2.0) | The whole file (422 lines) | The demo's own `CompressedTokenizer` and `NgramHashMapping` classes were run locally next to `engram.py` on the proxy's 4,096-token tokenizer: identical token map (4,096 -> 3,412 ids), identical primes, multipliers and hash rows for three configurations. One-off check, not in CI (it needs `tokenizers` and `sympy`). |
-| llama.cpp checkout b13018: `src/models/deepseek41.cpp` (`engram_hash`, `build_engram`, the tensors), `conversion/deepseek41.py`, `src/llama-kv-cache.cpp` (`get_prev_tokens`), `src/models/qwen4exp.cpp`, `src/models/gemma3n.cpp` | The Engram code paths | `tests/test_engram.py` ports `engram_hash` (uint64) and `build_engram` to Python and checks them against `engram.py` on the tensors `llama_cpp_export` writes. No GGUF was written and nothing was run in llama.cpp. |
+| llama.cpp checkout b13018: `src/models/deepseek41.cpp` (`engram_hash`, `build_engram`, the tensors), `conversion/deepseek41.py`, `src/llama-kv-cache.cpp` (`get_prev_tokens`), `src/models/qwen4exp.cpp`, `src/models/gemma3n.cpp` | The Engram code paths | `tests/test_engram.py` ports `engram_hash` (uint64) and `build_engram` to Python and checks them against `engram.py` on the tensors `llama_cpp_export` writes. The patched `llama` architecture is checked against PyTorch end to end by `tools/llamacpp/engram/parity.py` (below). |
 
 What the paper says (quotes from the HTML):
 
@@ -200,12 +200,12 @@ What this does not show:
 - Learning rates were not tuned per arm, apart from the table lr on the CPU pilot.
 - The Engram arm's FFN is 8% narrower (its backbone has 4.9% fewer parameters); the variant that keeps the backbone
   and trains on fewer tokens (`--match-flops tokens`) was not run, nor was the paper's convolution at full budget.
-- Nothing was exported or run in llama.cpp, and a quantised table was not tried.
+- The llama.cpp port (below) was checked on 2-layer, d=64 checkpoints only; no S2-sized model has run on a device.
 
 ## Running it on a device
 
-Nothing here has run in llama.cpp. What was trained is llama.cpp's `deepseek41` Engram with one residual stream, and
-`llama_cpp_export(model)` returns its tensors and metadata in that layout:
+What was trained is llama.cpp's `deepseek41` Engram with one residual stream, and `llama_cpp_export(model)`
+returns its tensors and metadata in that layout:
 
 | GGUF item | Shape / value | From |
 | --- | --- | --- |
@@ -216,25 +216,48 @@ Nothing here has run in llama.cpp. What was trained is llama.cpp's `deepseek41` 
 | `<arch>.ple.layer_multipliers`, `.ple.head_offsets`, `.ple.head_vocab_sizes` | hash constants, one set per Engram layer | `EngramConfig.layout` |
 | `<arch>.engram.pad_token_id`, `.engram.token_map` | pad token id, token id -> compressed id | `EngramConfig` |
 
-Already in the b13018 checkout: these keys and tensor names with their `gguf-py` writer methods, lazy row reads of
-the table (`TENSOR_READ_LAZY` plus `llama_prefetch_rows`, so only touched pages are resident), the hash
+b13018 already has the keys, the tensor names, lazy row reads of the table (`TENSOR_READ_LAZY` plus
+`llama_prefetch_rows`, so only the pages that are touched stay resident), the hash
 (`llama_model_deepseek41::engram_hash`), the gate (`graph::build_engram`) and the token history the hash needs
-(`llama_kv_cache::get_prev_tokens`, in the stock KV cache). Two Engram layers with 3-grams and 8 heads fit its limits
-(6 of 8 multipliers, 32 of 64 heads).
+(`llama_kv_cache::get_prev_tokens`). The `llama` architecture read none of it. `tools/llamacpp/engram/` adds the
+missing part:
 
-Missing: the `llama` architecture reads none of it. The addition is
-1. `src/models/llama.cpp` `load_arch_hparams`: when `llama.ple.layers` is present, read the keys above (the block at
-   `deepseek41.cpp:84-127`, moved to a shared helper);
-2. `load_arch_tensors`: `per_layer_tok_embd` (lazy) and, per Engram layer, `engram_kv` and `engram_gate`;
-3. the graph: one input object that calls `get_prev_tokens` and `engram_hash` and sets the row ids, a
-   `ggml_get_rows` per Engram layer, and `build_engram` with `hc = 1` on the block input (both functions are members
-   of the `deepseek41` classes today and need hoisting);
-4. `convert_hf_to_gguf.py`: write the metadata and tensors from `hf-backbone/` + `engram.pt`.
+| File (`tools/llamacpp/engram/`) | Role |
+| --- | --- |
+| `engram-llama.patch` | About 210 added lines in `src/models/llama.cpp`, nothing else. `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the lazy table and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
+| `apply.sh LLAMA_CPP_SRC` | Applies the patch with `patch(1)`. Refuses any `src/models/llama.cpp` other than the b13018 one (sha256 check, exit 3); a second run does nothing. |
+| `convert_engram_gguf.py` | `hf-backbone/` + `engram.pt` -> GGUF. The backbone goes through llama.cpp's own `convert_hf_to_gguf.py` (a from-scratch ByteLevel BPE is pinned to `tokenizer.ggml.pre = gpt-2`; other splits need `--pre`). Then the Engram keys and tensors are added. The hash constants are recomputed from the saved config, and the converter refuses to export if they differ from the stored buffers. `--outtype f16|f32` sets the projection type; the table and gate stay f32 until quantised. |
+| `parity.py` | Greedy decode in PyTorch (`EngramLlama`, full recompute) against llama-server `/completion` with `n_probs`. Reports identical ids and the largest top-k probability gap per prompt length. |
 
-That is roughly 200 lines of C++ and 60 of Python (estimate; not started). An ONNX graph is also possible, since
-opset 18 has `BitwiseXor` and int64 `Mul`/`Mod`, but our language models ship as GGUF.
+Results on the CPU build (prompt lengths 1, 2, 3, 7, 40, 97; 12 decoded tokens each; `-ub 16`, so the long prompts
+cross ubatch boundaries and the hash reads history from the KV cache):
 
-Two things to settle before shipping, neither measured here:
+| GGUF | Ids identical | Max prob gap |
+| --- | --- | --- |
+| 60-step probe (2 layers, d=64, Engram at block 1, 3-grams, 8 heads, 169,574 rows), f32 | 6/6 | 1e-6 |
+| Stress copy of the probe (table x10, kv x30, gate gains x3, so the memory dominates the logits), f32 | 6/6 | 2e-6 |
+| Same, f16 | 6/6 | 1.3e-5 |
+| Same, served by a plain-Llama GGUF without the memory (sensitivity: what a dropped Engram looks like) | 1/6 | 0.030 |
+| Plain-Llama GGUF on the patched build vs plain PyTorch (regression) | 6/6 | 2e-6 |
+| 60-step probe, Q8_0 (`llama-quantize`; the 4-wide table rows fall back to f16) | 5/6 | 5.9e-4 |
+| Stress copy, Q8_0 | 4/6 | 0.018 |
+
+The f32 and f16 rows show the port computes the same function as `engram.py`. The Q8_0 mismatches are rounding on
+models whose top candidates are nearly tied (60 training steps), not a measure of quality loss on a trained model.
+An unpatched b13018 refuses an Engram GGUF (`done_getting_tensors: wrong number of tensors; expected 23, got 20`), so
+the memory cannot be dropped silently. Not tested: CUDA or Vulkan, speed, KL on a trained model, quantised tables
+with real row widths (S2 head_dim 16 is not a multiple of the 32-value quant block either, so `llama-quantize` keeps the table in a fallback type), and
+the S2-sized model. `tests/test_engram_gguf.py` (CI) covers the version guard, the patch shape, the pre-tokenizer
+choice, and the converter's layout and refusal checks.
+
+```
+tools/llamacpp/engram/apply.sh ~/src/llama.cpp-b13018 && cmake --build build --target llama-server
+python3 tools/llamacpp/engram/convert_engram_gguf.py --backbone RUN/hf-backbone --engram RUN/engram.pt \
+    --llama-src ~/src/llama.cpp-b13018 --out model-f16.gguf
+python3 tools/llamacpp/engram/parity.py --backbone RUN/hf-backbone --engram RUN/engram.pt --server http://127.0.0.1:PORT
+```
+
+Two things to settle before shipping a trained model, neither measured here:
 - File size. The table is the larger part of the model: at the S2-scratch shape a 1x table is 113.6M values, 217 MB
   in bf16 against roughly 70 MB for the Q4 dense weights (estimate). llama.cpp can gather rows from a quantised
   tensor; whether the gain survives 8- or 4-bit rows is untested.
@@ -274,5 +297,6 @@ each arm with `OBUNTU_S2_RESUME_DIR=<that arm's previous output>`; the Engram se
 carries to this size, and it should be extended (raise `OBUNTU_S2_TOTAL_TOKENS` while in the stable phase) if the gap
 is still closing.
 
-What the recipe does not give yet: an Engram run ends in `hf-backbone/` + `engram.pt`, and the SFT stage, the GGUF
-export and llama.cpp do not read the memory. That work is only worth doing if the A/B above is positive.
+What the recipe does not give yet: an Engram run ends in `hf-backbone/` + `engram.pt`, and the SFT stage does not
+read the memory. A patched llama.cpp can run the pretrained pair (`tools/llamacpp/engram/`, above). The SFT work is
+only worth doing if the A/B above is positive.
