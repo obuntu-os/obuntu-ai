@@ -38,6 +38,13 @@ find_path(MTMD_INCLUDE_DIR
     "/usr/local/include"
 )
 
+# libmtmd's helper header and nlohmann/json come from the same source tree. The tree must be the commit the
+# libraries were built from (`llama-server --version` prints it): these C structs change between commits.
+find_path(JSON_INCLUDE_DIR
+  NAMES nlohmann/json.hpp
+  HINTS "${LLAMA_CPP_DIR}/vendor" "$ENV{LLAMA_CPP_DIR}/vendor" "/usr/include" "/usr/local/include"
+)
+
 find_library(LLAMA_LIBRARY
   NAMES llama
   HINTS "${LLAMA_LIB_DIR}" "$ENV{LLAMA_LIB_DIR}" "$ENV{HOME}/.local/share/obuntu/llm-engines/llama-cuda" "/usr/local/lib/ollama" "/usr/local/lib" "/usr/lib"
@@ -51,12 +58,16 @@ find_library(GGML_LIBRARY
   HINTS "${LLAMA_LIB_DIR}" "$ENV{LLAMA_LIB_DIR}" "$ENV{HOME}/.local/share/obuntu/llm-engines/llama-cuda" "/usr/local/lib/ollama" "/usr/local/lib" "/usr/lib"
 )
 
-if (NOT LLAMA_INCLUDE_DIR OR NOT MTMD_INCLUDE_DIR OR NOT LLAMA_LIBRARY OR NOT MTMD_LIBRARY)
+if (NOT JSON_INCLUDE_DIR OR NOT LLAMA_INCLUDE_DIR OR NOT MTMD_INCLUDE_DIR OR NOT LLAMA_LIBRARY OR NOT MTMD_LIBRARY)
   message(FATAL_ERROR "Missing libllama/libmtmd headers or libraries. Set -DLLAMA_CPP_DIR=... and -DLLAMA_LIB_DIR=...")
 endif()
 
 add_executable(obuntu-inferd obuntu_inferd.cpp)
-target_include_directories(obuntu-inferd PRIVATE "${LLAMA_INCLUDE_DIR}" "${GGML_INCLUDE_DIR}" "${MTMD_INCLUDE_DIR}")
+target_include_directories(obuntu-inferd PRIVATE "${LLAMA_INCLUDE_DIR}" "${GGML_INCLUDE_DIR}" "${MTMD_INCLUDE_DIR}" "${JSON_INCLUDE_DIR}")
+file(STRINGS "${MTMD_INCLUDE_DIR}/mtmd-helper.h" HAS_BATCH_CHUNK REGEX "mtmd_helper_decode_batch_chunk")
+if (HAS_BATCH_CHUNK)
+  target_compile_definitions(obuntu-inferd PRIVATE INFERD_HAS_BATCH_CHUNK)
+endif()
 target_link_libraries(obuntu-inferd PRIVATE "${LLAMA_LIBRARY}" "${MTMD_LIBRARY}" "${GGML_LIBRARY}" pthread)
 target_compile_options(obuntu-inferd PRIVATE -O3 -Wall -Wextra -Wno-deprecated-declarations)
 
