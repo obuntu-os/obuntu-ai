@@ -64,9 +64,10 @@ hash within 10 bits) in the shipped model's training data, 335 an identical hash
 So 0.8172 overstates how the shipped detector does on screens it has not seen, and the class-accuracy "loss" is on
 screens it had nearly seen in training.
 
-Speed, 1024x576, interleaved, median ratio to shipped at the same thread count's run (load 38-45 on 28 CPUs):
+Speed, 1024x576, interleaved, best / median ms (load 38-45 on 28 CPUs). Median per-round ratio of n96 to shipped: 0.28 at
+1 thread, 0.31 at 4.
 
-| Threads | shipped best / median ms | n96 | n96 int8 | Rounds |
+| Threads | shipped | n96 | n96 int8 | Rounds |
 |---|---|---|---|---|
 | 1 | 500 / 815 | 138 / 195 | 102 / 123 | 16 |
 | 2 | 271 / 428 | 82 / 121 | 63 / 87 | 16 |
