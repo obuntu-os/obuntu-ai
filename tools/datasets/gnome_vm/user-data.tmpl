@@ -1,0 +1,79 @@
+#cloud-config
+# Stock Ubuntu 24.04 GNOME on Xorg (AT-SPI screen coordinates are only global under X11), autologin,
+# accessibility on, and the OSWorld-family apps the Actor may train on. GIMP and VLC are left out on purpose:
+# they are in tools/datasets/held_out_apps.py.
+hostname: gnome-corpus
+users:
+  - name: ubuntu
+    gecos: Corpus User
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: false
+    plain_text_passwd: ubuntu
+    ssh_authorized_keys:
+      - @SSH_PUBKEY@
+ssh_pwauth: false
+package_update: true
+packages:
+  - ubuntu-desktop-minimal
+  - gnome-text-editor
+  - gnome-calculator
+  - libreoffice-calc
+  - libreoffice-writer
+  - libreoffice-impress
+  - libreoffice-gnome
+  - python3-pyatspi
+  - python3-pil
+  - python3-xlib
+  - at-spi2-core
+  - xdotool
+  - x11-utils
+  - imagemagick
+  - wget
+write_files:
+  - path: /etc/gdm3/custom.conf
+    content: |
+      [daemon]
+      WaylandEnable=false
+      AutomaticLoginEnable=true
+      AutomaticLogin=ubuntu
+  - path: /etc/dconf/profile/user
+    content: |
+      user-db:user
+      system-db:local
+  - path: /etc/dconf/db/local.d/00-corpus
+    content: |
+      [org/gnome/desktop/interface]
+      toolkit-accessibility=true
+      [org/gnome/desktop/a11y]
+      always-show-universal-access-status=false
+      [org/gnome/desktop/session]
+      idle-delay=uint32 0
+      [org/gnome/desktop/screensaver]
+      lock-enabled=false
+      [org/gnome/initial-setup]
+      done=true
+      [org/gnome/desktop/notifications]
+      show-banners=false
+  - path: /etc/environment
+    append: true
+    content: |
+      GTK_MODULES=gail:atk-bridge
+      QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+      ACCESSIBILITY_ENABLED=1
+runcmd:
+  - dconf update
+  - [sh, -c, "sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades || true"]
+  - [sh, -c, "systemctl disable apport; sed -i 's/^enabled=1/enabled=0/' /etc/default/apport || true"]
+  # no tty here: VS Code's postinst asks (via debconf) whether to add Microsoft's apt repo, and waited forever
+  - [sh, -c, "echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections"]
+  - [sh, -c, "wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb < /dev/null"]
+  - [sh, -c, "wget -q -O /tmp/code.deb 'https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-x64' && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/code.deb < /dev/null"]
+  - [sh, -c, "timeout 900 snap install thunderbird || true"]
+  - [sh, -c, "apt-get remove -y gnome-initial-setup || true"]
+  - systemctl set-default graphical.target
+  - touch /var/lib/corpus-provisioned
+power_state:
+  mode: poweroff
+  timeout: 60
+  condition: true
