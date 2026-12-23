@@ -168,6 +168,8 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 
 [`systems-roadmap.md`](systems-roadmap.md) goes one level deeper on training systems: per-arch kernel support (SDPA/FlashAttention/Triton/Liger/FP8 on sm_89 vs T4/P100), memory algorithms (block-wise BAdam/LISA, CPU/NVMe offload, QLoRA weight streaming), host-device data movement, a code audit of hidden syncs, the max trainable model size on this laptop and on Kaggle 2xT4, and 15 benchmarked implementation tasks (D0–D14).
 
+[`glm54-and-complementary-learning.md`](glm54-and-complementary-learning.md): what GLM-5.4 (loop transformer, cross-stage distillation) and complementary learning systems (a fast episodic memory beside a slow, interleaved learner) offer the small models, with seven ranked experiments for the threads that own each area. Nothing in it was trained or measured.
+
 [`offload-full-ft.md`](offload-full-ft.md) describes `tools/training/offload_ft.py`: full fine-tuning of models larger than the GPU (measured up to Qwen3-8B on the 8 GB laptop GPU) by training one block of weights at a time and streaming the frozen layers from pinned RAM.
 
 ## Licences & Dataset Attributions
