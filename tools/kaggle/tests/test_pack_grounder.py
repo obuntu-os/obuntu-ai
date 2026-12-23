@@ -33,9 +33,22 @@ class PackGrounderTests(unittest.TestCase):
                {"text": "x", "bbox": [0, 0, 10, 10]}, {"text": "Edge", "bbox": [190, 90, 260, 140]},
                {"text": "tiny", "bbox": [5, 5, 6, 6]}]
         pairs = P.screen_pairs(els, 200, 100, 14)
-        self.assertEqual([p[0] for p in pairs], ["Save file", "Edge"])
-        self.assertEqual(pairs[0][1], [0.05, 0.1, 0.25, 0.3])
-        self.assertEqual(pairs[1][1], [0.95, 0.9, 1.0, 1.0])
+        got = dict((t, b) for t, b in pairs)
+        self.assertEqual(sorted(got), ["Edge", "Save file"])
+        self.assertEqual(got["Save file"], [0.05, 0.1, 0.25, 0.3])
+        self.assertEqual(got["Edge"], [0.95, 0.9, 1.0, 1.0])
+
+    def test_screen_pairs_sample_matches_the_length_mix(self) -> None:
+        # 3 long descriptions and 27 short labels: a cap of 10 must not keep only the long ones
+        els = [{"text": f"A long description of control number {i} and what it does", "bbox": [i, 0, i + 5, 5]}
+               for i in range(3)] + [{"text": f"b{i}", "bbox": [i * 6, 10, i * 6 + 5, 15]} for i in range(27)]
+        pairs = P.screen_pairs(els, 200, 100, 10)
+        self.assertEqual(len(pairs), 10)
+        self.assertLessEqual(sum(len(t) > 20 for t, _ in pairs), 3)
+        self.assertGreaterEqual(sum(len(t) <= 3 for t, _ in pairs), 7)
+        self.assertEqual(pairs, P.screen_pairs(els, 200, 100, 10))  # deterministic
+        first = P.screen_pairs(els, 200, 100, 30)[:10]  # a prefix of the full list is a fair sample too
+        self.assertGreaterEqual(sum(len(t) <= 3 for t, _ in first), 7)
 
     def test_pack_keeps_val_and_never_trains_on_held_out_apps(self) -> None:
         with tempfile.TemporaryDirectory() as td:
