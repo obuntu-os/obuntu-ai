@@ -30,6 +30,7 @@ jobs:
             tools/datasets/tests/test_*.py \
             tools/gym/tests/test_*.py \
             tools/bench/tests/test_*.py \
+            tools/longctx/tests/test_*.py \
             tools/training/ocr/tests/test_*.py \
             tools/training/actor/tests/test_*.py \
             tools/training/scratch/tests/test_*.py \

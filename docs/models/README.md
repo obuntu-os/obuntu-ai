@@ -166,6 +166,8 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 
 [`efficiency-roadmap.md`](efficiency-roadmap.md) maps published pretraining, distillation, quantisation and RL research onto each model and training script, with a ranked one-PR-per-item backlog, a per-script training-efficiency audit (activations, optimizer states, precision, kernels, data pipeline), how to train and run bigger models on an 8 GB GPU + 62 GB RAM machine, and a "don't bother" list.
 
+[`long-context-recall.md`](long-context-recall.md) tests the "4M tokens in a 7 MB cache" claim: the memory figure reproduces, recall does not without text lookup.
+
 [`systems-roadmap.md`](systems-roadmap.md) goes one level deeper on training systems: per-arch kernel support (SDPA/FlashAttention/Triton/Liger/FP8 on sm_89 vs T4/P100), memory algorithms (block-wise BAdam/LISA, CPU/NVMe offload, QLoRA weight streaming), host-device data movement, a code audit of hidden syncs, the max trainable model size on this laptop and on Kaggle 2xT4, and 15 benchmarked implementation tasks (D0–D14).
 
 [`glm54-and-complementary-learning.md`](glm54-and-complementary-learning.md): what GLM-5.4 (loop transformer, cross-stage distillation) and complementary learning systems (a fast episodic memory beside a slow, interleaved learner) offer the small models, with seven ranked experiments for the threads that own each area. Nothing in it was trained or measured.
