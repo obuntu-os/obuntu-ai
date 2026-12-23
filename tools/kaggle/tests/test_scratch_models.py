@@ -69,6 +69,40 @@ class ScratchGrounderTests(unittest.TestCase):
             self.assertTrue(torch.isfinite(loss).item(), peak)
             self.assertTrue(torch.isfinite(hm.grad).all().item(), peak)
 
+    def test_parse_ema_decays(self) -> None:
+        self.assertEqual(GS.parse_ema_decays("0.9985,0.9998"), (0.9985, 0.9998))
+        self.assertEqual(GS.parse_ema_decays(" 0.999 , ,0.999"), (0.999,))  # blanks and repeats dropped
+        self.assertEqual(GS.parse_ema_decays(""), ())                     # "" turns EMA off
+        for bad in ("1.0", "0", "-0.5", "1.5"):
+            with self.assertRaises(ValueError):
+                GS.parse_ema_decays(bad)
+        self.assertEqual(GS.ema_name(0.9985), "ema0.9985")
+
+    def test_ema_decay_ramps_then_holds(self) -> None:
+        self.assertAlmostEqual(GS.ema_decay_at(1, 0.9985), 2 / 11)
+        seq = [GS.ema_decay_at(t, 0.9985) for t in range(1, 20000, 97)]
+        self.assertEqual(seq, sorted(seq))            # never decreases
+        self.assertEqual(GS.ema_decay_at(10**6, 0.9985), 0.9985)
+        self.assertLessEqual(max(seq), 0.9985)
+
+    def test_best_weights_prefers_raw_on_ties(self) -> None:
+        self.assertEqual(GS.best_weights({"raw": 0.27, "ema0.9985": 0.27}), "raw")
+        self.assertEqual(GS.best_weights({"raw": 0.27, "ema0.9985": 0.28, "ema0.9998": 0.28}), "ema0.9985")
+        self.assertEqual(GS.best_weights({"raw": 0.27, "ema0.9985": 0.26, "ema0.9998": 0.29}), "ema0.9998")
+        self.assertEqual(GS.best_weights({"raw": 0.1}), "raw")
+
+    def test_ema_update_matches_closed_form(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        ema = [torch.zeros(3), torch.full((2, 2), 4.0)]
+        cur = [torch.ones(3), torch.zeros(2, 2)]
+        GS.ema_update_(torch, ema, cur, 0.75)
+        self.assertTrue(torch.allclose(ema[0], torch.full((3,), 0.25)))
+        self.assertTrue(torch.allclose(ema[1], torch.full((2, 2), 3.0)))
+        self.assertTrue(torch.equal(cur[0], torch.ones(3)))  # the live weights are untouched
+
     def test_should_stop_budget_and_plateau(self) -> None:
         self.assertEqual(GS.should_stop(500.0, 40.0, 600.0, 0, 3), "")
         self.assertEqual(GS.should_stop(570.0, 40.0, 600.0, 0, 3), "time_budget")  # next epoch would overrun
