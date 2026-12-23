@@ -60,6 +60,16 @@ OBUNTU_OS_DIR=/path/to/obuntu uv run python /path/to/obuntu-ai/tools/bench/oswor
 
 `run_pilot.py` only swaps the agent into OSWorld's own `run.py` (task loading, checkers, resume are theirs).
 
+OSWorld needs `WEBSITE_HOST_SUFFIX` set to start at all, even for tasks that use no website.
+
+## Judge
+
+`claude_judge.py` sends all of OSWorld's LLM checks and its simulated user to Claude Sonnet 5.6 on the Claude
+subscription (`claude -p`). This is the default; `--judge osworld` uses OSWorld's own `OSWORLD_EVAL_MODEL_*` settings.
+The prompts and answer parsing stay OSWorld's. Report it with every score: the judge is not the one other published
+runs used, and `temperature` and `max_tokens` cannot be set through the CLI. `metrics/vlc.py` has one check that calls
+OpenAI directly and is not covered. `OBUNTU_JUDGE_LOG=<file>` logs the time and list-price cost of each call.
+
 ## Tests
 
 `python3 tools/bench/tests/test_osworld_pilot_agent.py`: offline (fake model server, synthetic tree), no VM.

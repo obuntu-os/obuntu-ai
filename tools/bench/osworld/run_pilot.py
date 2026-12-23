@@ -29,6 +29,8 @@ def split_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap.add_argument("--pilot-url", default=os.environ.get("OBUNTU_PILOT_URL", "http://127.0.0.1:8080/v1"))
     ap.add_argument("--pilot-model", default="obuntu-actor-vl")
     ap.add_argument("--pilot-ground", default="retry", choices=("off", "a11y", "snap", "retry"))
+    ap.add_argument("--judge", default="claude-subscription", choices=("claude-subscription", "osworld"),
+                    help="LLM checks: Sonnet 5.6 through `claude -p`, or OSWorld's own OSWORLD_EVAL_MODEL_* settings")
     return ap.parse_known_args(argv)
 
 
@@ -79,6 +81,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if "docker" in rest:
         keep_vm_local()
+    if pa.judge == "claude-subscription":
+        import claude_judge
+        claude_judge.install()
     agents: list[ObuntuPilotAgent] = []
 
     def make_agent(**kw):  # run.test() builds the agent with PromptAgent(...) keyword arguments
