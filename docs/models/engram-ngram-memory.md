@@ -327,16 +327,19 @@ architectures are unchanged). With that layer offloaded the gathers run on the G
 offload), or under `--lazy-mode on`, the table stays in host memory as before, and `-ot per_layer_token_embd=CPU`
 still forces it there.
 
-| Device, FFN 1792 | Generation vs plain, table on host | Table on the layer's device | Prompt (256) vs plain |
-| --- | --- | --- | --- |
-| Intel Raptor Lake-S iGPU | 0.91 | 0.99 to 1.00 (plain 142 tok/s) | 1.04 |
-| NVIDIA RTX 2000 Ada laptop | 0.92 | 0.95 (rounds 0.90 to 0.99; plain 797 tok/s) | 0.86 (was 0.79) |
+| Device, FFN 1792 | Generation vs plain: table on host | Table on the layer's device | + fewer ops | Prompt (256) vs plain |
+| --- | --- | --- | --- | --- |
+| Intel Raptor Lake-S iGPU | 0.91 | 0.99 to 1.00 (plain 142 tok/s) | about 1.00 | 1.04 |
+| NVIDIA RTX 2000 Ada laptop | 0.92 | 0.95 (plain 797 tok/s) | 1.00 (rounds 0.96 to 1.06) | 0.86 |
 
-On the NVIDIA card a token takes about 1.25 ms, so the roughly 20 small Engram ops per layer (two copies to split key
-and value, two RMSNorms, seven element-wise ops for the signed square root, the sigmoid and the add) are a larger
-share; fusing them is the next step there.
+On the NVIDIA card a token takes about 1.25 ms, so the 17 small dispatches per Engram layer still cost 5%. The graph
+now issues about 10: key and value are read as views of the projection instead of being copied out; the signed
+square root is `x / sqrt(max(|x|, 1e-6))`, 4 ops instead of 7 and equal to `sign(x)·sqrt(max(|x|, 1e-6))` whenever
+|x| >= 1e-6; and the gate gain multiplies `rms_norm(key)` directly, so both RMSNorms fuse with the multiply after
+them. CPU perplexity of the trained pair is unchanged (f16 52.50, Q4_K_M 52.89). Prompt processing on NVIDIA stays
+at 0.86: there the extra projection and gathers are real work, not dispatch overhead.
 
-At FFN 1952 generation stays at 0.85 (Intel) and 0.91 (NVIDIA) of plain, because the 1952-wide `ffn_down` falls back to q5_0/q8_0,
+At FFN 1952 generation stays at 0.85 (Intel) and 0.96 (NVIDIA) of plain, because the 1952-wide `ffn_down` falls back to q5_0/q8_0,
 which Vulkan runs more slowly than the K-quants: on a GPU the FFN should be a multiple of 256. Parity after the
 change: CPU, Intel and NVIDIA all 6/6 identical ids on the four checks above, largest gap 1.3e-5 (f16).
 
