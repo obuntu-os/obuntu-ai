@@ -78,6 +78,22 @@ class CandidateTests(unittest.TestCase):
              "elements": [dict(el("Bold", "push button", bold), pid=10), dict(el("Save", "push button", save), pid=10)]}
         self.assertEqual([c["name"] for c in BR.candidates(s)], ["Bold"])
 
+    def test_only_the_collected_apps_elements_are_targets(self) -> None:
+        nautilus = {"pid": 1, "bbox": [100, 80, 1000, 630]}
+        firefox = {"pid": 2, "bbox": [1100, 30, 1900, 900]}  # a leftover link-opened browser, beside it
+        s = {"w": SNAP_W, "h": SNAP_H, "active_app": "Firefox", "windows": [nautilus, firefox],
+             "elements": [dict(el("Documents", "list item", [110, 200, 300, 230], app="org.gnome.Nautilus"), pid=1),
+                          dict(el("Donate", "link", [1200, 100, 1300, 130], app="Firefox"), pid=2),
+                          dict(el("Home", "list item", [110, 240, 300, 270], app="org.gnome.Nautilus"), pid=1),
+                          dict(el("Home", "link", [1200, 200, 1300, 230], app="Firefox"), pid=2)]}
+        apps = BR.SCREEN_APPS[BR.screen_label("files-0024")]
+        # Firefox is never a target on a Files screen, and its "Home" still makes Nautilus's "Home" ambiguous
+        self.assertEqual([c["name"] for c in BR.candidates(s, apps)], ["Documents"])
+        self.assertEqual(sorted(c["name"] for c in BR.candidates(s)), ["Documents", "Donate"])
+        self.assertEqual(BR.screen_label("text-editor-0007"), "text-editor")
+        for label in C.APPS:
+            self.assertIn(label, BR.SCREEN_APPS)
+
     def test_tiny_and_huge_boxes_dropped(self) -> None:
         s = self.snap(el("Dot", "push button", [10, 10, 12, 30]),
                       el("Canvas", "push button", [0, 0, 1900, 1000]), el("OK", "push button", [10, 50, 60, 80]))
@@ -105,6 +121,12 @@ class WalkTests(unittest.TestCase):
                              el("Insert", "menu", [0, 0, 9, 9])]}
         picks = {(C.choose_action(snap, random.Random(i)) or {}).get("name") for i in range(200)}
         self.assertEqual(picks, {"Insert", None})
+        # a Thunderbird walk never clicks the Firefox window that Thunderbird opened
+        tb = {"elements": [el("Sign in", "push button", [0, 0, 9, 9], app="Thunderbird"),
+                           el("Donate", "link", [0, 0, 9, 9], app="Firefox")]}
+        picks = {(C.choose_action(tb, random.Random(i), BR.SCREEN_APPS["thunderbird"]) or {}).get("name")
+                 for i in range(200)}
+        self.assertEqual(picks, {"Sign in", None})
 
     def test_settings_panels_and_apps_skip_held_out(self) -> None:
         self.assertFalse(any(BR.held_out(a) for a in C.APPS))

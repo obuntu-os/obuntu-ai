@@ -13,7 +13,8 @@ A target must be:
 - not covered by another app's window higher in the X11 stack (an app's own popups count as its own);
 - inside its app's open dialog or menu when one is open (what is under a popup is occluded but still "showing"),
   decided from the tree paths, not from geometry: a toolbar button under an open menu lies inside its box;
-- from an app outside tools/datasets/held_out_apps.py (the Actor's unseen-app validation set).
+- from an app outside tools/datasets/held_out_apps.py (the Actor's unseen-app validation set);
+- from the app the screen was collected for (SCREEN_APPS): not a leftover window or a link-opened browser.
 
 Screens within --max-hamming bits (256-bit dHash) of an OSWorld-G, UI-Vision or ScreenSpot-Pro image are dropped,
 like groundcua_it.py does. Evaluation files are only read to exclude rows.
@@ -108,8 +109,26 @@ def covered(box: list[float], pid: int, windows: list[dict[str, Any]]) -> bool:
     return any(w.get("pid") != pid and overlaps(box, w["bbox"]) for w in windows[own[-1] + 1:])
 
 
-def candidates(snap: dict[str, Any]) -> list[dict[str, Any]]:
-    """Unambiguous clickable elements of one snapshot, before the pixel check."""
+# collect.py's app label (the snapshot's file prefix) -> the AT-SPI application names that app reports.
+# Targets come only from the app a screen was collected for: Thunderbird opens links in a separate Firefox
+# process, and a leftover window (or the crash reporter) can sit on top of the next app's screens.
+SCREEN_APPS = {
+    "writer": ("soffice",), "calc": ("soffice",), "impress": ("soffice",),
+    "chrome": ("google chrome",), "vscode": ("code",), "thunderbird": ("thunderbird",),
+    "files": ("org.gnome.nautilus", "nautilus"), "settings": ("gnome-control-center",),
+    "text-editor": ("gnome-text-editor", "org.gnome.texteditor"),
+    "calculator": ("gnome-calculator", "org.gnome.calculator"),
+}
+
+
+def screen_label(stem: str) -> str:
+    """"files-0024" -> "files"."""
+    return stem.rsplit("-", 1)[0]
+
+
+def candidates(snap: dict[str, Any], apps: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+    """Unambiguous clickable elements of one snapshot, before the pixel check. With `apps`, only elements of
+    those AT-SPI applications are targets; names are still checked for uniqueness against the whole screen."""
     w, h, els = snap["w"], snap["h"], snap["elements"]
     counts = collections.Counter(" ".join(e["name"].lower().split()) for e in els)
     overlays = overlay_uids(els)
@@ -118,6 +137,8 @@ def candidates(snap: dict[str, Any]) -> list[dict[str, Any]]:
     for e in els:
         name = " ".join(e["name"].split())
         kind = CLICKABLE.get(e["role"])
+        if apps is not None and e.get("app", "").lower() not in apps:
+            continue
         if (not kind or not (1 <= len(name) <= 60) or not any(ch.isalnum() for ch in name)
                 or counts[name.lower()] != 1 or held_out(e.get("app", ""))):
             continue
@@ -183,7 +204,11 @@ def main(argv: list[str] | None = None) -> int:
             px = np.asarray(im.convert("L"), dtype=np.float32)
             w, h = im.size
         stats["screens"] += 1
-        cands = [c for c in candidates(snap) if visible(px, c["bbox"])]
+        apps = SCREEN_APPS.get(screen_label(js.stem))
+        if apps is None:
+            stats["screen_unknown_app"] += 1
+            continue
+        cands = [c for c in candidates(snap, apps) if visible(px, c["bbox"])]
         rng.shuffle(cands)
         took = 0
         for c in cands:
@@ -198,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             if nb is None:
                 continue
             rec = {"image": str(png.resolve()), "instruction": text, "bbox": nb, "view": None,
-                   "kind": f"atspi-{c['kind'].replace(' ', '-')}", "app": c.get("app") or snap.get("active_app", "")}
+                   "kind": f"atspi-{c['kind'].replace(' ', '-')}", "app": screen_label(js.stem)}
             if rng.random() < a.crop_frac:
                 cv = GI.crop_view(nb, w, h, rng.choice(GI.CROP_WIDTHS), rng)
                 if cv:
