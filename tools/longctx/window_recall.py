@@ -7,7 +7,8 @@ Arms:
   bm25       the text stays in RAM; chunks found by BM25 are read into a cache of --cache tokens
   hybrid     same, BM25 + embedding search
   hybrid-big same as hybrid, with --big-cache tokens
-  hop-big    same as hybrid-big, then a second search using the best chunk's own words
+  twice      bm25, then a second search with the model's own first answer, then answer again
+  twice-big  the same with hybrid search and --big-cache tokens
 
   window_recall.py --corpus FILE.parquet --arms full,bm25,hybrid --out out.json
 """
@@ -23,7 +24,7 @@ import facts
 from bm25 import BM25, fuse
 
 SYSTEM = "Answer from the text. If a value changed, use the latest. Reply with the answer only."
-SINK, NEW = 4, 16
+SINK, NEW = 4, 40  # Qwen spends one token per digit; 16 cut correct answers short
 
 
 def sentences(path, tok, want):
@@ -136,12 +137,13 @@ def run_full(model, tok, sents, items, a):
             cache.crop(len(ids) - size(cache))  # negative: drop that many
 
 
-def run_lookup(model, tok, chunks, items, search, budget):
+def run_lookup(model, tok, chunks, items, search, budget, twice=False):
     before, after = head_tail(tok)
-    for it in items:
+
+    def answer(it, ranking):
         head, tail = tok(before)["input_ids"], tok(after(it["question"]))["input_ids"]
         room, picked = budget - len(head) - len(tail) - NEW, []
-        for i in search(it["question"]):
+        for i in ranking:
             n = len(tok(chunks[i] + "\n")["input_ids"])
             if n > room:
                 break
@@ -151,7 +153,14 @@ def run_lookup(model, tok, chunks, items, search, budget):
         ids = tok(before + text + after(it["question"]))["input_ids"]
         assert len(ids) + NEW <= budget, (len(ids), budget)
         need = it["facts"][-1:] if it["kind"] == "update" else it["facts"]
-        yield it, reply(model, tok, ids), len(ids) + NEW, all(any(f in chunks[i] for i in picked) for f in need)
+        return reply(model, tok, ids), len(ids) + NEW, all(any(f in chunks[i] for i in picked) for f in need)
+
+    for it in items:
+        first = search(it["question"])
+        out = answer(it, first)
+        if twice:
+            out = answer(it, fuse(first, search(out[0])))
+        yield (it, *out)
 
 
 def run_window(model, tok, ids, items, a, info):
@@ -194,13 +203,14 @@ def main():
     p.add_argument("--corpus", required=True)
     p.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     p.add_argument("--embed", default="sentence-transformers/all-MiniLM-L6-v2")
-    p.add_argument("--arms", default="full,bm25,hybrid,hybrid-big,hop-big,window")
+    p.add_argument("--arms", default="full,bm25,hybrid,twice,hybrid-big,twice-big,window")
     p.add_argument("--tokens", type=int, default=4 * 1024 * 1024)
     p.add_argument("--full-tokens", type=int, default=16384)
     p.add_argument("--cache", type=int, default=256)
     p.add_argument("--big-cache", type=int, default=2048)
     p.add_argument("--chunk", type=int, default=48, help="tokens per stored chunk; neighbours overlap by half")
     p.add_argument("--n", type=int, default=50, help="questions per kind")
+    p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cpu")
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--out", required=True)
@@ -210,13 +220,13 @@ def main():
     tok = AutoTokenizer.from_pretrained(a.model)
     model = AutoModelForCausalLM.from_pretrained(
         a.model, dtype=torch.float32 if a.device == "cpu" else torch.float16, attn_implementation="sdpa").to(a.device).eval()
-    items, arms = facts.make(a.n), a.arms.split(",")
+    items, arms = facts.make(a.n, a.seed), a.arms.split(",")
     sents = sentences(a.corpus, tok, a.tokens)
     res = {"args": vars(a), "arms": {}}
 
     ids = chunks = None
     if set(arms) - {"full"}:
-        ids = tok(" ".join(facts.plant(sents, items, random.Random(1))))["input_ids"]
+        ids = tok(" ".join(facts.plant(sents, items, random.Random(a.seed + 1))))["input_ids"]
         res["stream_tokens"] = len(ids)
     if set(arms) - {"full", "window"}:
         t0 = time.time()
@@ -224,7 +234,7 @@ def main():
         chunks = tok.batch_decode([ids[i:i + a.chunk] for i in range(0, len(ids), half)])
         sparse = BM25(chunks)
         res["index"] = {"chunks": len(chunks), "bm25_seconds": round(time.time() - t0, 1), "text_bytes": sum(map(len, chunks)) // 2}
-        if set(arms) - {"full", "window", "bm25"}:
+        if set(arms) - {"full", "window", "bm25", "twice"}:
             t0 = time.time()
             dense = Dense(a.embed, chunks, a.device)
             res["index"].update(embed_seconds=round(time.time() - t0, 1), embed_bytes=dense.e.nbytes)
@@ -236,17 +246,18 @@ def main():
             gen = run_window(model, tok, ids, items, a, info)
         else:
             both = lambda q: fuse(sparse.top(q, 100), dense.top(q, 100))
-            hop = lambda q: fuse(both(q), both(chunks[both(q)[0]]))
-            search = (lambda q: sparse.top(q, 100)) if arm == "bm25" else hop if arm.startswith("hop") else both
-            gen = run_lookup(model, tok, chunks, items, search, a.big_cache if arm.endswith("big") else a.cache)
+            search = (lambda q: sparse.top(q, 100)) if arm in ("bm25", "twice") else both
+            gen = run_lookup(model, tok, chunks, items, search, a.big_cache if arm.endswith("big") else a.cache, arm.startswith("twice"))
         for it, r, used, *found in gen:
             rows.append(dict(kind=it["kind"], q=it["question"], want=it["answer"], got=r, ok=facts.correct(it, r),
-                             used=used, found=found[0] if found else None))
+                             used=used, found=found[0] if found else None,
+                             cut=len(tok(r)["input_ids"]) >= NEW))
         by = {}
         for r in rows:
             by.setdefault(r["kind"], []).append(r)
         info["recall"] = {k: [sum(r["ok"] for r in v), len(v)] for k, v in by.items()}
         info["all_facts_found"] = {k: [sum(bool(r["found"]) for r in v), len(v)] for k, v in by.items()}
+        info["replies_cut_short"] = sum(r["cut"] for r in rows)
         info["max_cache_tokens"], info["seconds"] = max(r["used"] for r in rows), round(time.time() - t0, 1)
         res["arms"][arm] = dict(info, rows=rows)
         print(arm, json.dumps(info), flush=True)
