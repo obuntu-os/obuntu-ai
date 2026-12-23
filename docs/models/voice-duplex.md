@@ -34,6 +34,22 @@ Tested in a **private PipeWire daemon with null devices** (no sound card, no mic
 
 Off by default. The reply is cut into clauses while the language model is still writing it (`stream: true` on the local llama.cpp server; other back ends speak the finished answer), each clause is made by **Kokoro-82M v1.0** (Apache-2.0, int8, run by sherpa-onnx which the voice stack already uses) and played through one `pw-play` stream while the next is being made. A voice is chosen in **AI Hub > Voice > Talking with it** (15 English voices). "Stop" or, with talk-over on, speaking over it silences it at once (Silero on the echo-free microphone, 0.3 s of speech). Other apps are ducked while it speaks (if `duck_media` is on). Download: `obuntu-voice-models download kokoro-v1.0-int8` (132 MB, sha256 pinned, GitHub release of k2-fsa/sherpa-onnx). Licences: Kokoro Apache-2.0; the download also carries espeak-ng data (GPL-3.0) which we do not redistribute.
 
+
+**Pokka Mini is the default voice since 2026-12-23** (bgub/pokka, Apache-2.0; Kyutai Mimi CC-BY-4.0; studio voices CC0-1.0 or CC-BY-4.0, credited in the bundle). Download: `obuntu-voice-models download pokka-mini-q8` (162 MB, 44 files pinned to one revision with sha256); runtime `pokka-tts==1.0.5`, pip-installed into the voice venv (it only adds packages). It runs on the CPU with a 4-thread pool, never on the shared GPU. Kokoro still works (`obuntu-voice-models use speech kokoro-v1.0-int8`).
+
+Measured on the laptop (load average about 2.5), 16 assistant-style sentences (212 words), each engine as Obuntu runs it (CPU, 4 threads). Naturalness is UTMOS22-strong (tarepan/SpeechMOS v1.2.0); WER is from transcribing each clip with Ribbon 1, numbers normalised; Pokka streams, so its first audio is the first chunk, Kokoro's is the whole sentence.
+
+| Voice | UTMOS22 | WER | First audio (median) | Real-time factor |
+| --- | --- | --- | --- | --- |
+| Pokka Mini en-us-f (default) | 4.10 | 0.5% | 80 ms | 12.7x |
+| Kokoro af_heart (old default) | 3.88 | 7.1% | 3.1 s | 1.2x |
+| Pokka Mini en-gb-m | 3.93 | 0.9% | 108 ms | 9.5x |
+| Kokoro bm_george | 3.04 | 6.1% | 3.5 s | 1.2x |
+
+Pokka scored higher than Kokoro's default voice on 13 of 16 sentences (paired t p = 0.005) and than the UK Kokoro voice on all 16. Kokoro's errors are words its lexicon lacks, skipped silently (24 across the two voices: numbers, "Firefox", "Hyprland", "minutes", "opened"). Peak memory: Pokka Mini 245 MB, Kokoro 385 MB. Not measured: a blind listening test, the GPU backends, and Pokka's 14 other languages. Scripts and audio stayed outside git (`~/obuntu-models/pokka-eval`).
+
+The paragraph below is the original Kokoro measurement.
+
 **Measured on the laptop while it was heavily loaded (load average 12-20, 4 threads):** the first clause reaches the first sample after about 4 s (real-time factor about 2: it makes 1 s of speech in 2 s), so on a busy processor this is **slower than speaking**; a quiet processor would be roughly 2-3x better, not measured. The text side is instant (the first clause is ready 0.15 s after the first token). The installed sherpa-onnx 2.0.4 build has no espeak front end, so words missing from Kokoro's lexicon are skipped (e.g. "Firefox"), and Piper voices (which would be about 20x faster) cannot start at all ("no frontend available"); there is no GPU path in the installed onnxruntime. So: **Experimental, and not worth turning on until the speech engine is updated** (a sherpa-onnx build with espeak, or onnxruntime with CUDA). No sound was ever played during testing; the player, ducking and flag are tested with fakes.
 
 ## 4. Parakeet TDT v3 for speech to text (catalog entry `parakeet-tdt-0.6b-v3`)
