@@ -22,9 +22,11 @@ import concurrent.futures as cf
 import io
 import json
 import pathlib
+import random
 import sys
 import tarfile
 import time
+import zlib
 from typing import Any, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -43,7 +45,7 @@ def refuse_eval_tree(path: pathlib.Path) -> None:
 
 
 def screen_pairs(elements: list[dict[str, Any]], width: float, height: float, limit: int) -> list[list[Any]]:
-    """GroundCUA elements -> up to `limit` deduplicated [text, normalised box] pairs, longest texts first."""
+    """GroundCUA elements -> up to `limit` deduplicated [text, normalised box] pairs: a seeded random sample, in random order."""
     seen: set[str] = set()
     out: list[tuple[str, list[float]]] = []
     for el in elements:
@@ -61,8 +63,10 @@ def screen_pairs(elements: list[dict[str, Any]], width: float, height: float, li
             continue
         seen.add(key)
         out.append((text, [round(x0 / width, 4), round(y0 / height, 4), round(x1 / width, 4), round(y1 / height, 4)]))
-    # Richer descriptions are better grounding targets than one-word labels; keep variety by length.
-    out.sort(key=lambda p: -len(p[0]))
+    # A random sample, not the longest texts: keeping the longest made training ~all long descriptions while most
+    # held-out pairs are short labels, and the grounder fell from 27.2% to 18.1% (v5, 2026-12-23).
+    # Shuffled, so the trainer's own first-N cap (OBUNTU_GROUNDER_PAIRS_PER_SCREEN) is also a fair sample.
+    random.Random(zlib.crc32("\n".join(t for t, _ in out).encode())).shuffle(out)
     return [[t, b] for t, b in out[:limit]]
 
 
