@@ -224,8 +224,11 @@ same reason (`NO_LAUNCH`).
          answers in the Gym.
       4. **Check.**
       5. **Collect.** It saves the agent's stdout, the check details, the final `hyprctl clients`, and
-         Pilot's `$XDG_RUNTIME_DIR/obuntu/computer/tasks/<task_id>/` folder (`steps.jsonl` and
-         thumbnails).
+         Pilot's `$XDG_RUNTIME_DIR/obuntu/computer/tasks/<task_id>/` folder (`steps.jsonl`, `clicks.jsonl`,
+         `timing.jsonl`, thumbnails, and per turn `f<turn>.jpg` and `f<turn>.txt`: the full-size picture and
+         the accessibility text the model saw). Full-size frames need an OS with obuntu-os/obuntu#302;
+         Pilot keeps them only because the guest sets `OBUNTU_DATAGEN_DISPOSABLE=1` and
+         `OBUNTU_PILOT_KEEP_FRAMES=1`.
       6. **Record.** The attempt becomes a trajectory episode (see below) unless `--no-record`.
       7. **Teardown.** It also closes any window the attempt opened.
 4. It destroys the VM. `--keep-vm` skips this step for debugging.
