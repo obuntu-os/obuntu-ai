@@ -63,6 +63,7 @@ const char * const kPointPrompt =
     "with its click point as (x, y) in relative coordinates from 0 to 1000.\nInstruction: ";
 
 struct Options {
+    std::string cache_type = "q8_0";  // KV cache: f16, q8_0 or q4_0
     std::string model, mmproj, socket, alias, bench_rgb, bench_instr = "Click Save";
     int bench_w = 0, bench_h = 0, bench_iters = 3;
     int ngl = 99, ctx = 5120, slots = 2, threads = 4, ubatch = 512;
@@ -118,7 +119,7 @@ public:
         cp.kv_unified = false;  // one KV stream per slot: a cached screen adds no attention cost to a crop
         cp.n_threads = cp.n_threads_batch = o_.threads;
         cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-        cp.type_k = cp.type_v = GGML_TYPE_Q8_0;
+        cp.type_k = cp.type_v = o_.cache_type == "f16" ? GGML_TYPE_F16 : o_.cache_type == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_Q8_0;
         ctx_ = llama_init_from_model(model_, cp);
         if (!ctx_) return fail("cannot create context");
         slot_ctx_ = static_cast<int>(llama_n_ctx(ctx_)) / o_.slots;
@@ -838,7 +839,7 @@ int serve(Engine & eng, const sockaddr_un & addr) {
 int usage(int rc) {
     (rc ? std::cerr : std::cout) <<
         "obuntu-inferd -m MODEL.gguf --mmproj MMPROJ.gguf [--socket PATH | --bench-rgb FILE --bench-w W --bench-h H]\n"
-        "  --port N (OpenAI-compatible chat on 127.0.0.1) --alias NAME --guess N\n"
+        "  --port N (OpenAI-compatible chat on 127.0.0.1) --alias NAME --guess N --cache-type f16|q8_0|q4_0\n"
         "  --ngl N --ctx N --slots N --threads N --ubatch N --image-min-tokens N --image-max-tokens N --max-edge N\n"
         "  --crop-zoom N --cascade-tight N --agree F --confident F --verify-tile --free-decode --no-screen-cache\n"
         "  --bench-instr TEXT --bench-iters N\n";
@@ -850,7 +851,7 @@ int usage(int rc) {
 int main(int argc, char ** argv) {
     Options o;
     const std::vector<std::pair<std::string, std::string *>> strs = {
-        {"-m", &o.model}, {"--model", &o.model}, {"--mmproj", &o.mmproj}, {"--socket", &o.socket}, {"--alias", &o.alias},
+        {"-m", &o.model}, {"--model", &o.model}, {"--mmproj", &o.mmproj}, {"--socket", &o.socket}, {"--alias", &o.alias}, {"--cache-type", &o.cache_type},
         {"--bench-rgb", &o.bench_rgb}, {"--bench-instr", &o.bench_instr}};
     const std::vector<std::pair<std::string, int *>> ints = {
         {"--ngl", &o.ngl}, {"--ctx", &o.ctx}, {"--slots", &o.slots}, {"--threads", &o.threads}, {"--ubatch", &o.ubatch}, {"--port", &o.port}, {"--guess", &o.guess},
@@ -877,7 +878,7 @@ int main(int argc, char ** argv) {
     } catch (const std::exception &) {
         return usage(2);
     }
-    if (o.model.empty() || o.mmproj.empty() || o.slots < 1) return usage(2);
+    if (o.model.empty() || o.mmproj.empty() || o.slots < 1 || (o.cache_type != "f16" && o.cache_type != "q8_0" && o.cache_type != "q4_0")) return usage(2);
 
     sockaddr_un addr{};
     if (o.bench_rgb.empty() && !socket_address(o.socket, addr)) return 1;
