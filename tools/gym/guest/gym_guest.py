@@ -66,7 +66,10 @@ def session():
         sys.exit(f"gym_guest: {why}")
     s = C.Session()
     s.env.update(GYM_HOME=str(GYM_HOME), GYMCTL=f"{sys.executable} {pathlib.Path(__file__).resolve()}",
-                 MOCKWEB=f"http://127.0.0.1:{MOCK_PORT}", OBUNTU_DATAGEN_DISPOSABLE="1")
+                 MOCKWEB=f"http://127.0.0.1:{MOCK_PORT}", OBUNTU_DATAGEN_DISPOSABLE="1",
+                 # Pilot keeps a full-size frame + the accessibility text per turn (only on this throwaway VM)
+                 # so plan and grounding changes can be replayed offline.
+                 OBUNTU_PILOT_KEEP_FRAMES="1")
     return s
 
 
