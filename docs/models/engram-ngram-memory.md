@@ -224,7 +224,7 @@ missing part:
 
 | File (`tools/llamacpp/engram/`) | Role |
 | --- | --- |
-| `engram-llama.patch` | About 220 added lines in `src/models/llama.cpp`, 8 in `src/llama-quant.cpp` and 4 in `src/llama-model-loader.{h,cpp}`, nothing else. In the loader: a create flag, `TENSOR_LAYER_DEVICE`, that places one input tensor with a given layer; only the Engram table uses it. In `llama-quant.cpp`: below 6 bpw, a Llama's Engram table is stored as q4_0 (measured below); other architectures and Q6_K/Q8_0 files are byte-identical to stock, and `--tensor-type` still wins. In `llama.cpp`: `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the table (lazy-readable, on the first Engram layer's device) and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
+| `engram-llama.patch` | About 220 added lines in `src/models/llama.cpp`, 8 in `src/llama-quant.cpp`, 4 in `src/llama-model-loader.{h,cpp}` and one changed line (the split-k threshold) in `ggml/src/ggml-vulkan/ggml-vulkan.cpp`, nothing else. In the loader: a create flag, `TENSOR_LAYER_DEVICE`, that places one input tensor with a given layer; only the Engram table uses it. In `llama-quant.cpp`: below 6 bpw, a Llama's Engram table is stored as q4_0 (measured below); other architectures and Q6_K/Q8_0 files are byte-identical to stock, and `--tensor-type` still wins. In `llama.cpp`: `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the table (lazy-readable, on the first Engram layer's device) and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
 | `apply.sh LLAMA_CPP_SRC` | Applies the patch with `patch(1)`. Refuses either file unless it is the b13018 one (sha256 check, exit 3); a second run does nothing. |
 | `convert_engram_gguf.py` | `hf-backbone/` + `engram.pt` -> GGUF. The backbone goes through llama.cpp's own `convert_hf_to_gguf.py` (a from-scratch ByteLevel BPE is pinned to `tokenizer.ggml.pre = gpt-2`; other splits need `--pre`). Then the Engram keys and tensors are added. The hash constants are recomputed from the saved config, and the converter refuses to export if they differ from the stored buffers. `--outtype f16|f32` sets the projection type; the table and gate stay f32 until quantised. |
 | `parity.py` | Greedy decode in PyTorch (`EngramLlama`, full recompute) against llama-server `/completion` with `n_probs`. Reports identical ids and the largest top-k probability gap per prompt length. |
@@ -330,14 +330,21 @@ still forces it there.
 | Device, FFN 1792 | Generation vs plain: table on host | Table on the layer's device | + fewer ops | Prompt (256) vs plain |
 | --- | --- | --- | --- | --- |
 | Intel Raptor Lake-S iGPU | 0.91 | 0.99 to 1.00 (plain 142 tok/s) | about 1.00 | 1.04 |
-| NVIDIA RTX 2000 Ada laptop | 0.92 | 0.95 (plain 797 tok/s) | 1.00 (rounds 0.96 to 1.06) | 0.86 |
+| NVIDIA RTX 2000 Ada laptop | 0.92 | 0.95 (plain 797 tok/s) | 1.00 (rounds 0.96 to 1.06) | 0.86, 0.98 with split-k from 1024 |
 
 On the NVIDIA card a token takes about 1.25 ms, so the 17 small dispatches per Engram layer still cost 5%. The graph
 now issues about 10: key and value are read as views of the projection instead of being copied out; the signed
 square root is `x / sqrt(max(|x|, 1e-6))`, 4 ops instead of 7 and equal to `sign(x)·sqrt(max(|x|, 1e-6))` whenever
 |x| >= 1e-6; and the gate gain multiplies `rms_norm(key)` directly, so both RMSNorms fuse with the multiply after
 them. CPU perplexity of the trained pair is unchanged (f16 52.50, Q4_K_M 52.89). Prompt processing on NVIDIA stays
-at 0.86: there the extra projection and gathers are real work, not dispatch overhead.
+at 0.86. Vulkan's per-op timings showed why, and it is not the Engram ops: the narrower equal-FLOPs `ffn_down`
+(k = 1792) ran at half the speed of the plain model's k = 2048 (424 against 257 us for 256 tokens). ggml-vulkan splits a
+matmul over k ("split-k") only from k = 2048, so a 768-row output over 256 tokens fills about a dozen tiles on a
+24-SM card and leaves the rest idle. Across k on the NVIDIA card (q4_K, m = 768, n = 256): 1.55 to 1.62 TFLOPS for
+k = 1024 to 1792 unsplit, 2.24 to 2.43 split. The patch lowers the threshold to k = 1024 on NVIDIA only; other
+vendors (AMD, Intel Arc) keep 2048 until measured, and nothing else in ggml changes. All 2909 `test-backend-ops` MUL_MAT cases still match the CPU on that card. Six interleaved rounds, same
+model and round, 1024 against 2048: Engram pp256 +13% (0.92 -> 0.98 of plain), pp512 and the plain model within
++-2%. Generation (n = 1) is unaffected.
 
 At FFN 1952 generation stays at 0.85 (Intel) and 0.96 (NVIDIA) of plain, because the 1952-wide `ffn_down` falls back to q5_0/q8_0,
 which Vulkan runs more slowly than the K-quants: on a GPU the FFN should be a multiple of 256. Parity after the
