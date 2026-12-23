@@ -535,6 +535,7 @@ Evidence for the regimes: 8-bit optimizers 2110.02861; GaLore 2403.03507 (7B pre
 | Looped / recursive / shared-layer transformers for shipped GGUF models | llama.cpp has no such architecture. Export duplicates the weights, so the size and RAM benefit disappears. Research only. |
 | FastV / ToMe / ShowUI-style visual token pruning at inference | No hook in llama.cpp/mtmd or inferd. The zoom cascade plus resolution tuning already capture most of the win. |
 | Speculative decoding for the actor | Outputs are ~20 tokens and latency is image prefill (`ai-latency.md`), so drafting does nothing. For S2 on CPU it might help JSON decode, but llama.cpp drafts need the same vocabulary. Try llama.cpp's n-gram/lookup decoding first; *speedup not verified*. |
+| Tiny fixed KV cache for "unlimited" context ("Merc") | Reproduced: 4.2M tokens in 7 MiB, and 0 of 250 planted facts recalled. Text lookup does the remembering; see [long-context-recall.md](long-context-recall.md). |
 | KIVI-style 2-bit KV cache | Contexts are ≤4k and q8_0 KV already saves the memory that matters. llama.cpp offers q4_0/q8_0 KV, not KIVI. |
 | Sub-4-bit PTQ (IQ2/IQ3) or BitNet b1.58 (2504.12285) | Loses accuracy without QAT, and native 1-bit requires pretraining from scratch at multi-trillion-token scale. Violates "don't lose". |
 | DoReMi-style learned mixtures | Needs extra proxy-model runs. At our token counts a manual mix plus one or two ablations is cheaper. |
