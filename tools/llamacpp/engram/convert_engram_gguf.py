@@ -176,7 +176,11 @@ def main(argv: list[str] | None = None) -> int:
     pre = pre_tokenizer_id(a.backbone, a.pre)
     if a.plain:
         convert_backbone(a.backbone, a.out, a.outtype, a.llama_src, pre)
-        print(json.dumps({"out": str(a.out), "engram_layers": [], "pre": pre}))
+        res = {"out": str(a.out), "engram_layers": [], "pre": pre}
+        if a.quantize:  # no table to override: llama-quantize's own choice
+            res["quantized"] = str(quantize(a.out, a.quantize, a.quantize_bin or a.llama_src / "build/bin/llama-quantize",
+                                            "auto"))
+        print(json.dumps(res))
         return 0
     if a.engram is None:
         ap.error("--engram is required unless --plain")

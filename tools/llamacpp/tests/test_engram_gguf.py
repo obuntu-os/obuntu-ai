@@ -114,6 +114,18 @@ class QuantizeArgvTests(unittest.TestCase):
         self.assertNotIn("--tensor-type", C.quantize_argv(pathlib.Path("q"), pathlib.Path("a"), pathlib.Path("b"),
                                                           "Q8_0", "auto"))
 
+    def test_plain_honours_quantize(self):
+        calls = []
+        saved = C.convert_backbone, C.quantize, C.pre_tokenizer_id
+        C.convert_backbone = lambda *a: calls.append(("convert", a[1]))
+        C.quantize = lambda src, qtype, binary, table: calls.append(("quantize", src, qtype, table)) or src
+        C.pre_tokenizer_id = lambda *a: "gpt-2"
+        try:
+            C.main(["--plain", "--backbone", "b", "--llama-src", "/l", "--out", "p.gguf", "--quantize", "Q4_K_M"])
+        finally:
+            C.convert_backbone, C.quantize, C.pre_tokenizer_id = saved
+        self.assertEqual(calls, [("convert", pathlib.Path("p.gguf")), ("quantize", pathlib.Path("p.gguf"), "Q4_K_M", "auto")])
+
 
 @unittest.skipUnless(HAVE_HF, "torch/transformers not installed")
 class EngramPartTests(unittest.TestCase):
