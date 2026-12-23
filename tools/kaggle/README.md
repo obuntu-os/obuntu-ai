@@ -31,3 +31,10 @@ Offload long, **100% public + synthetic** training jobs (never personal data) to
 `pack_screen_dataset.py` shrinks the training screens, drops the held-out ones and their near-duplicates, and splits off a
 dev set. `screen_det_train.py` then trains two CPU-fast variants side by side on 2 x T4, distilled from the shipped model.
 Score the results locally with `tools/bench/screen_det_eval.py`.
+
+## Actor Pro on a Kaggle GPU for Gym train runs (`actor_serve.py`, `actor_proxy.py`)
+When the laptop GPU queue is full, Gym **train-split** arms can use a Kaggle GPU for the model while the Gym's throwaway VM stays on the laptop. Held-out Gym families, OSWorld and every other benchmark stay on the local GPU (`EVAL_ONLY`).
+
+1. Upload the Actor Pro GGUF and mmproj as a private dataset (`obuntu-actor-pro-gguf`). Push `actor_serve.py` as a private GPU kernel with internet on and that dataset attached. The kernel builds llama.cpp at a pinned tag, starts `llama-server` with a random API key, and prints `OBUNTU_SERVE url=… key=…` behind a Cloudflare quick tunnel.
+2. On the laptop, run `python3 tools/kaggle/actor_proxy.py --kernel <user>/<slug> --port 18080`. It reads the line from the kernel logs and serves the model on 127.0.0.1:18080 only, adding the key.
+3. Run the Gym with `--host-model-port 18080`.
