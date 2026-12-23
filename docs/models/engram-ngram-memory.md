@@ -245,10 +245,26 @@ cross ubatch boundaries and the hash reads history from the KV cache):
 The f32 and f16 rows show the port computes the same function as `engram.py`. The Q8_0 mismatches are rounding on
 models whose top candidates are nearly tied (60 training steps), not a measure of quality loss on a trained model.
 An unpatched b13018 refuses an Engram GGUF (`done_getting_tensors: wrong number of tensors; expected 23, got 20`), so
-the memory cannot be dropped silently. Not tested: CUDA or Vulkan, speed, KL on a trained model, quantised tables
+the memory cannot be dropped silently. Not tested on the CPU build: speed, KL on a trained model, quantised tables
 with real row widths (S2 head_dim 16 is not a multiple of the 32-value quant block either, so `llama-quantize` keeps the table in a fallback type), and
 the S2-sized model. `tests/test_engram_gguf.py` (CI) covers the version guard, the patch shape, the pre-tokenizer
 choice, and the converter's layout and refusal checks.
+
+On the GPU (Vulkan build of the same patched tree, `-ngl 99`, every layer offloaded; one run per device with
+`--device`), the parity checks give the same answer as on the CPU:
+
+| Check | NVIDIA RTX 2000 Ada (laptop) | Intel Graphics (Raptor Lake-S iGPU) |
+| --- | --- | --- |
+| 60-step probe, f32 | 6/6, 3e-6 | 6/6, 3e-6 |
+| Stress copy, f32 | 6/6, 3e-6 | 6/6, 3e-6 |
+| Stress copy, f16 | 6/6, 1.4e-5 | 6/6, 1.3e-5 |
+| Plain-Llama GGUF (regression) | 6/6, 4e-6 | 6/6, 4e-6 |
+
+`llama-perplexity` on the trained pair below also matches the CPU build: dense f16 58.64 on both GPUs (CPU 58.64),
+Engram f16 52.51 (52.50), dense Q4_K_M 59.09 (59.12), Engram Q4_K_M with the q4_0 table 52.87 (52.89). The
+Q4_K_M differences are backend rounding, well inside the 0.45 standard error. One earlier run on the NVIDIA card
+crashed with SIGSEGV in the driver's SPIR-V code while `llama-perplexity` was exiting, after it had printed its
+result; the rerun of the same steps exited cleanly. CUDA is not tested yet (no CUDA toolkit on the test laptop).
 
 Python is needed only where the model is made: training, and the one-time conversion of `hf-backbone/` + `engram.pt`
 to a GGUF (PyTorch checkpoint in, llama.cpp's own Python converter for the backbone). Building, quantising and
