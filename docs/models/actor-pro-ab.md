@@ -105,3 +105,25 @@ On OSWorld-G the 30% closer crop scored 68.63% against 67.65% for the same model
 **Run-to-run noise:** the shipped model scored 67.65% and 68.82% on OSWorld-G in two sessions with identical flags
 (GPU kernels are not bit-exact). Single unpaired differences of about 1 point mean nothing; compare runs made in the same
 session.
+
+## A bigger base: plain GUI-Owl-1.5-8B (2026-12-23)
+
+Would a larger base be worth fine-tuning? The test used GUI-Owl-1.5-8B-Instruct (MIT) with no fine-tuning, quantised
+the same way as Actor Pro: IQ4_XS, 4.37 GB, plus a q8_0 mmproj. It ran with the same llama-server flags and the same
+cascade (1024 px zoom, 512 px tight crop, agreement threshold 0.03). Our prompt format came from SFT on the 4B, but
+the 8B still parsed 739 of 741 answers.
+
+| Model (groundcua-dev, 741) | Accuracy | wins / losses vs shipped | McNemar p | Speed (same GPU) |
+|---|---:|---|---:|---:|
+| Shipped Actor Pro (4B, GRPO v1, IQ4_XS) | 63.43% | | | 0.41 img/s |
+| Plain GUI-Owl-1.5-8B (IQ4_XS) | 62.08% | 61 / 71 | 0.43 | 0.23 img/s |
+| GRPO v4 (4B), for reference | 66.94% | | 0.0016 | |
+
+**Not pursued.**
+- **No accuracy lead.** The untuned 8B is level with the shipped 4B within noise, and below what GRPO already gets out
+  of the 4B.
+- **Too slow and too big for the 8 GB RTX 2000 Ada.** It is about 1.8x slower per screen, and twice the 4B's
+  weights would leave little room for the KV cache.
+
+A fine-tuned 8B would have to beat GRPO v4 by enough to pay for that speed, and nothing here suggests it would. The
+Hugging Face weights stay in `~/obuntu-models/base/GUI-Owl-1.5-8B` in case a later base generation changes this.
