@@ -85,6 +85,19 @@ def speed(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def ending(r: dict[str, Any]) -> str:
+    """How a run ended: passed, false_done (the agent said it finished but the check failed),
+    handed_off (Pilot gave the task to a person), or other (gave up, error, timeout)."""
+    a = r.get("agent") or {}
+    if r.get("success"):
+        return "passed"
+    if a.get("claimed_ok"):
+        return "false_done"
+    if a.get("handed_off"):
+        return "handed_off"
+    return "other"
+
+
 def merge_clicks(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Click rows (have 'how') with their later check row (has 'check') folded in by step number."""
     clicks: list[dict[str, Any]] = []
@@ -174,6 +187,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "steps_mean": round(statistics.mean(steps), 2) if steps else None,
         "click_exec_ms_median": round(statistics.median(ms), 1) if ms else None,
         "speed": speed(rows),
+        "endings": dict(collections.Counter(ending(r) for r in rows).most_common()),
+        "false_done": sum(1 for r in rows if ending(r) == "false_done"),
+        "collateral": sum(1 for r in rows if "[guard] FAIL" in str((r.get("check") or {}).get("detail") or "")),
     }
 
 
@@ -197,6 +213,11 @@ def compare(base: list[dict[str, Any]], cand: list[dict[str, Any]]) -> dict[str,
         lo = sum(1 for k in ks if k in losses)
         out["by_app"][app] = {"n": len(ks), "wins": w, "losses": lo, "p_value": round(mcnemar_exact(w, lo), 4)}
     out["no_significant_regression"] = not (len(losses) > len(wins) and out["p_value"] < 0.05)
+    # A false "done" is worse for a person than a handoff: report it paired, beside task success.
+    fd_new = sum(1 for k in keys if ending(cm[k]) == "false_done" and ending(bm[k]) != "false_done")
+    fd_gone = sum(1 for k in keys if ending(bm[k]) == "false_done" and ending(cm[k]) != "false_done")
+    out["false_done"] = {"base": sb["false_done"], "cand": sc["false_done"], "new": fd_new, "gone": fd_gone,
+                         "p_value": round(mcnemar_exact(fd_gone, fd_new), 4)}
     return out
 
 
@@ -216,6 +237,7 @@ def print_summary(s: dict[str, Any], title: str = "") -> None:
     print(f"failed-click causes  {s['failure_causes']}")
     print(f"agent seconds median {s['agent_seconds_median']} mean {s['agent_seconds_mean']}   steps mean {s['steps_mean']}"
           f"   click exec ms median {s['click_exec_ms_median']}")
+    print(f"endings  {s['endings']}   false done {s['false_done']}   collateral (guard failed) {s['collateral']}")
     sp = s["speed"]
     print(f"speed  {sp['seconds_per_solved_task']} s per solved task (solved median {sp['solved_seconds_median']} s)   "
           f"turn medians ms: observe {sp['observe_ms_median']} think {sp['think_ms_median']} act {sp['act_ms_median']}   "
@@ -248,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"  McNemar p={r['p_value']}  {'no significant regression' if r['no_significant_regression'] else 'SIGNIFICANT REGRESSION'}")
             for app, d in r["by_app"].items():
                 print(f"  {app:8s} n={d['n']} wins {d['wins']} losses {d['losses']} p={d['p_value']}")
+            fd = r["false_done"]
+            print(f"false done  base {fd['base']}  cand {fd['cand']}  (new {fd['new']}, gone {fd['gone']}, McNemar p={fd['p_value']})")
             print_summary(r["base"], "base")
             print_summary(r["cand"], "cand")
     else:
