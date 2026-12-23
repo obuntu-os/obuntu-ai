@@ -139,5 +139,38 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(a.session)
 
 
+class KeepVmLocalTests(unittest.TestCase):
+    def test_ports_bound_to_loopback_and_8080_left_free(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("run_pilot_t", pathlib.Path(__file__).resolve().parents[1] / "osworld" / "run_pilot.py")
+        rp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rp)
+        seen = {}
+
+        class Containers:
+            def run(self, image, **kw):
+                seen.update(kw, image=image)
+                return "c"
+
+            def list(self):
+                return ["x"]
+
+        class Provider:
+            def __init__(self, region):
+                self.client = type("C", (), {"containers": Containers(), "ping": lambda s: True})()
+
+            def _get_available_port(self, start):
+                return start
+
+        rp.keep_vm_local(Provider)
+        p = Provider("")
+        self.assertEqual((p._get_available_port(8080), p._get_available_port(5000)), (18080, 5000))
+        self.assertEqual(p.client.containers.run("img", ports={5000: 5000, 8080: 18080}, environment={"RAM_SIZE": "4G"}), "c")
+        self.assertEqual(seen["ports"], {5000: ("127.0.0.1", 5000), 8080: ("127.0.0.1", 18080)})
+        self.assertEqual(seen["environment"], {"RAM_SIZE": "4G", "NETWORK": "user", "USER_PORTS": "5000,9222,8080"})
+        self.assertEqual(p.client.containers.list(), ["x"])   # everything else is the real client
+        self.assertTrue(p.client.ping())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

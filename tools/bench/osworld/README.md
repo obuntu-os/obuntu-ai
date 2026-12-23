@@ -39,10 +39,13 @@ What is needed, none of it in git:
 2. A Docker API: OSWorld's Docker provider uses `docker.from_env()`. Rootless Podman can serve it
    (`systemctl --user start podman.socket`, `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock`); `/dev/kvm`
    must be usable by the user. The runtime image is pinned by digest in the release manifest.
+   Rootless Podman also needs `pasta` (package `passt`). `run_pilot.py` binds the VM's ports to 127.0.0.1 (OSWorld's
+   provider opens them on every interface), keeps 8080 free for the model server and uses QEMU's user-mode network.
 3. The VM image `osworld-v2-ubuntu-x86.qcow2.zip` (14.9 GB, Hugging Face dataset `xlangai/v2-image`, public).
 4. Task classes and assets: gated datasets `xlangai/osworld_v2_tasks` and `xlangai/osworld_v2_assets_gated`
    (access is granted automatically on request; needs the owner's Hugging Face login), then
-   `scripts/tools/download_osworld_v2_tasks.py`, `download_osworld_v2_assets.py`, `OSWORLD_FILE_BASE_URL`.
+   `scripts/tools/download_osworld_v2_tasks.py`, `download_osworld_v2_assets.py` (both with
+   `--benchmark-release osworld-v2.1`), `OSWORLD_FILE_BASE_URL`.
 5. The mocked websites (`Task-Web/OSWorld-web@osworld-v2.1`, `WEBSITE_HOST_SUFFIX`) and GitLab for the tasks
    that use them.
 6. The model server: `obuntu-pilot-actor` on 127.0.0.1:8080 (GPU: take `~/obuntu-models/gpu.lock`).
