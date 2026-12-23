@@ -138,6 +138,16 @@ class AdapterTests(unittest.TestCase):
         a.reset()
         self.assertIsNone(a.session)
 
+    def test_repeating_gets_a_note_then_ends_as_pilot_would_hand_over(self):
+        a = self.agent(FakeServer(*[{"action": "wait", "say": "Waiting"}] * 9), mode="off")
+        obs = {"screenshot": png(), "accessibility_tree": TREE}
+        acts = [a.predict("save the file", obs)[1] for _ in range(5)]
+        self.assertEqual(acts, [["WAIT"]] * 4 + [["DONE"]])
+        self.assertEqual(sum("times and the screen did not change" in h for h in a.session.history), 2)   # turns 3 and 4
+        self.assertTrue(json.loads((a.log_dir / "clicks.jsonl").read_text().splitlines()[-1])["stuck"])
+        a.reset()
+        self.assertEqual(a.predict("save the file", obs)[1], ["WAIT"])   # the next task starts from zero
+
 
 class KeepVmLocalTests(unittest.TestCase):
     def test_ports_bound_to_loopback_and_8080_left_free(self):
