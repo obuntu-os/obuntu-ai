@@ -308,7 +308,8 @@ q5_0/q8_0. At FFN 1792, a multiple of 256, everything is a K-quant, and generati
 For an Engram model meant to ship: head_dim a multiple of 32, and the equal-FLOPs FFN rounded down to a multiple of
 256 if the budget allows, otherwise to a multiple of 32. At the S2-scratch shape with head_dim 64 the equal-FLOPs
 bound is 1962. Rounding to 1952 gives up 10 columns; rounding to 1792 gives up 170, 8% of the FFN, which is then not an
-equal-FLOPs comparison. Not measured here: a device slower than this laptop,
+equal-FLOPs comparison (it errs against Engram). `OBUNTU_S2_FFN_MULTIPLE=256` trains that shape; the S2 A/B rerun uses
+it, so a winning Engram model ships without retraining. Not measured here: a device slower than this laptop,
 and a table read from storage instead of the page cache.
 
 ### Speed on the GPU, and where the table lives

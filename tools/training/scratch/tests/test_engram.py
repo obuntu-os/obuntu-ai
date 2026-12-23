@@ -638,6 +638,13 @@ class TrainerEngram(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return P.run(*a, **kw)
 
+    def test_ffn_multiple_rounds_the_narrowed_ffn(self):
+        import s2_sharded_pretrain as P
+        for mult, want in (("0", 106), ("32", 96)):  # small model: no rounding by default
+            hp = P.hyperparams(dict(self.ENV, OBUNTU_S2_ENGRAM_TABLE_MULT="0.5", OBUNTU_S2_FFN_MULTIPLE=mult))
+            _, extra = P.build_engram_model(257, 0, True, 2, hp, None, None)
+            self.assertEqual(extra["ffn"], want)
+
     def test_pause_and_resume_matches_uninterrupted_run(self):
         import s2_sharded_pretrain as P
         from transformers import LlamaForCausalLM

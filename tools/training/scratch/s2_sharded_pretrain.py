@@ -30,7 +30,8 @@ equal-compute split; OBUNTU_S2_PAUSE_AT_TOKENS stops the small model exactly at 
 
 Engram n-gram memory (engram.py). OBUNTU_S2_ENGRAM_TABLE_MULT [0 = off] adds hashed 2/3-gram tables with that many
 times the dense model's parameters: OBUNTU_S2_ENGRAM_LAYERS [1 and depth // 2] (blocks whose input gets the memory),
-OBUNTU_S2_ENGRAM_LR_MULT [5] (table lr / schedule lr), OBUNTU_S2_ENGRAM_HOST_TABLE [0; 1 keeps the table in host
+OBUNTU_S2_ENGRAM_LR_MULT [5] (table lr / schedule lr), OBUNTU_S2_FFN_MULTIPLE [0 = 32 from 512 wide] (round
+the narrowed FFN down to a multiple of this; 256 is the shape that ships), OBUNTU_S2_ENGRAM_HOST_TABLE [0; 1 keeps the table in host
 RAM]. The FFN is narrowed until backbone + Engram projections have no more parameters than the plain model, so the
 run costs the same FLOPs per token; `params` and `train_flops` count those, the table is reported separately. One
 process on one GPU only (set CUDA_VISIBLE_DEVICES), not with model growth. A resumed run takes its Engram settings
@@ -82,6 +83,7 @@ def hyperparams(env=os.environ, n_gpus: int = 1) -> dict:
                           if env.get("OBUNTU_S2_ENGRAM_LAYERS") else None),
         "engram_lr_mult": float(env.get("OBUNTU_S2_ENGRAM_LR_MULT", "5")),
         "engram_host": env.get("OBUNTU_S2_ENGRAM_HOST_TABLE", "0") not in ("", "0"),
+        "ffn_multiple": int(env.get("OBUNTU_S2_FFN_MULTIPLE", "0")),
     }
 
 
@@ -139,7 +141,9 @@ def build_engram_model(vocab: int, eos_id: int, small: bool, layers: int, hp: di
         rows = E.rows_for_table_params(hp["engram_mult"] * n_plain, len(e_layers), 3, 8, head_dim)
         cfg = E.EngramConfig(hidden_size=d, token_map=tuple(token_map), layers=tuple(e_layers), max_ngram=3, heads=8,
                              head_dim=head_dim, rows_per_head=rows, pad_id=0, seed=hp["seed"], norm_eps=1e-5)
-        ffn = E.ffn_for_equal_flops(plain.intermediate_size, d, layers, cfg.dense_params(), multiple=align)
+        # OBUNTU_S2_FFN_MULTIPLE=256 gives the shape that ships: every ffn_down a K-quant, generation as fast as plain.
+        ffn_mult = int(hp["ffn_multiple"] or align)
+        ffn = E.ffn_for_equal_flops(plain.intermediate_size, d, layers, cfg.dense_params(), multiple=ffn_mult)
         host, lr_mult = hp["engram_host"], hp["engram_lr_mult"]
     model = E.EngramLlama(build_model(vocab, eos_id, small, layers, ffn=ffn), cfg, host_table=host)
     return model, {"config": cfg.to_dict(), "ffn": ffn, "host_table": host, "lr_mult": lr_mult}
