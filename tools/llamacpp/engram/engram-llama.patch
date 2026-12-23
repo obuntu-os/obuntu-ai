@@ -1,3 +1,39 @@
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index ca75d58..64f07e3 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1321,8 +1321,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+         }
+ 
+         // sanity checks
++        const bool on_layer_dev = (flags & TENSOR_LAYER_DEVICE) && info.layer == LLM_TENSOR_LAYER_INPUT && buft_list_layer != nullptr;
+         if (info.layer == LLM_TENSOR_LAYER_INPUT || info.layer == LLM_TENSOR_LAYER_OUTPUT) {
+-            if (tn.bid != -1) {
++            if (tn.bid != -1 && !on_layer_dev) {
+                 GGML_ABORT("input/output layer tensor %s used with a layer number", tn.str().c_str());
+             }
+         } else {
+@@ -1370,7 +1371,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+         const buft_list_t * buft_list;
+         switch (info.layer) {
+             case LLM_TENSOR_LAYER_INPUT:
+-                buft_list = buft_list_input;
++                buft_list = on_layer_dev ? buft_list_layer : buft_list_input;
+                 break;
+             case LLM_TENSOR_LAYER_OUTPUT:
+                 buft_list = buft_list_output;
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index e2db739..0db3c7f 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -69,6 +69,7 @@ struct llama_model_loader {
+     static const int TENSOR_ALLOW_RESHAPE   = 1 << 4;
+     static const int TENSOR_READ_LAZY       = 1 << 5; // read rows on demand instead of loading whole tensor; requires mmap for now
+     static const int TENSOR_NO_SCALE        = 1 << 6; // this weight takes no dequantization scale
++    static const int TENSOR_LAYER_DEVICE    = 1 << 7; // input tensor placed like the layer in tn.bid (the name has no layer number)
+ 
+     int n_kv      = 0;
+     int n_tensors = 0;
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
 index 2c93e16..e299c01 100644
 --- a/src/llama-quant.cpp
@@ -18,13 +54,14 @@ index 2c93e16..e299c01 100644
      // we quantize the token embeddings with the quantization of the output tensor
      if (category == TENSOR_CATEGORY_OUTPUT || (qs.has_tied_embeddings && category == TENSOR_CATEGORY_TOKEN_EMBD)) {
 diff --git a/src/models/llama.cpp b/src/models/llama.cpp
-index 8e1dbed..259dd0b 100644
+index 8e1dbed..c805582 100644
 --- a/src/models/llama.cpp
 +++ b/src/models/llama.cpp
-@@ -1,4 +1,110 @@
+@@ -1,4 +1,111 @@
  #include "models.h"
 +#include "llama-impl.h"
 +#include "llama-kv-cache.h"
++#include "llama-model-loader.h"
 +
 +#include <cinttypes>
 +#include <stdexcept>
@@ -132,7 +169,7 @@ index 8e1dbed..259dd0b 100644
  
  void llama_model_llama::load_arch_hparams(llama_model_loader & ml) {
      uint32_t n_vocab = 0;
-@@ -6,6 +112,55 @@ void llama_model_llama::load_arch_hparams(llama_model_loader & ml) {
+@@ -6,6 +113,55 @@ void llama_model_llama::load_arch_hparams(llama_model_loader & ml) {
  
      ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
  
@@ -188,7 +225,7 @@ index 8e1dbed..259dd0b 100644
      if (hparams.n_expert == 8) {
          switch (hparams.n_layer()) {
              case 32: type = LLM_TYPE_8x7B; break;
-@@ -31,7 +186,7 @@ void llama_model_llama::load_arch_hparams(llama_model_loader & ml) {
+@@ -31,7 +187,7 @@ void llama_model_llama::load_arch_hparams(llama_model_loader & ml) {
      }
  }
  
@@ -197,7 +234,7 @@ index 8e1dbed..259dd0b 100644
      LLAMA_LOAD_LOCALS;
  
      tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
-@@ -45,11 +200,33 @@ void llama_model_llama::load_arch_tensors(llama_model_loader &) {
+@@ -45,11 +201,40 @@ void llama_model_llama::load_arch_tensors(llama_model_loader &) {
          output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
      }
  
@@ -215,7 +252,14 @@ index 8e1dbed..259dd0b 100644
 +            }
 +            n_rows = w->tensor->ne[1];
 +        }
-+        per_layer_tok_embd = create_tensor(tn(LLM_TENSOR_PER_LAYER_TOKEN_EMBD, "weight"), {(int64_t) hparams.ple_head_dim, n_rows}, TENSOR_READ_LAZY);
++        // placed with the first Engram layer, so with that layer offloaded the gathers run on its device and the graph
++        // does not round-trip through the host every token (a lazily read table still stays on the host)
++        int il_first = 0;
++        while (!hparams.is_ple(il_first)) {
++            ++il_first;
++        }
++        per_layer_tok_embd = create_tensor(tn(LLM_TENSOR_PER_LAYER_TOKEN_EMBD, "weight", il_first), {(int64_t) hparams.ple_head_dim, n_rows},
++                                           TENSOR_READ_LAZY | llama_model_loader::TENSOR_LAYER_DEVICE);
 +    }
 +
      for (int i = 0; i < n_layer; ++i) {
@@ -231,11 +275,11 @@ index 8e1dbed..259dd0b 100644
          create_tensor_qkv(layer, i, n_embd, n_embd_head_k * n_head, n_embd_k_gqa, n_embd_v_gqa, 0);
          layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_embd_head_k * n_head, n_embd}, 0);
  
-@@ -123,7 +300,47 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
+@@ -123,7 +308,47 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
  
      ggml_tensor * inp_out_ids = build_inp_out_ids();
  
-+    // optional Engram: hash ids are inputs; the gathers sit right after the token embeddings (the table stays on the host)
++    // optional Engram: hash ids are inputs; the gathers sit right after the token embeddings, on the table's device
 +    std::vector<ggml_tensor *> engram_rows;
 +    if constexpr (!embed) {
 +        if (hparams.ple_n_heads > 0 && ubatch.token) {

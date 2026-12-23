@@ -29,12 +29,20 @@ class PatchTests(unittest.TestCase):
     def setUp(self):
         self.patch = (ENGRAM / "engram-llama.patch").read_text(encoding="utf-8")
 
-    def test_touches_only_llama_arch_and_quant(self):
+    def test_touches_only_llama_arch_quant_and_loader_flag(self):
         files = re.findall(r"^diff --git a/(\S+) b/", self.patch, flags=re.M)
-        self.assertEqual(files, ["src/llama-quant.cpp", "src/models/llama.cpp"])
+        self.assertEqual(files, ["src/llama-model-loader.cpp", "src/llama-model-loader.h", "src/llama-quant.cpp",
+                                 "src/models/llama.cpp"])
+
+    def test_table_on_layer_device(self):
+        loader = self.patch.split("diff --git a/src/llama-quant.cpp")[0]
+        self.assertIn("TENSOR_LAYER_DEVICE    = 1 << 7", loader)
+        # the flag only redirects input tensors that ask for it; every other tensor keeps its buffer list
+        self.assertIn("on_layer_dev ? buft_list_layer : buft_list_input", loader)
+        self.assertIn("TENSOR_READ_LAZY | llama_model_loader::TENSOR_LAYER_DEVICE", self.patch)
 
     def test_quant_default_is_llama_only(self):
-        quant = self.patch.split("diff --git a/src/models/llama.cpp")[0]
+        quant = self.patch.split("diff --git a/src/llama-quant.cpp")[1].split("diff --git a/src/models/llama.cpp")[0]
         self.assertIn("arch == LLM_ARCH_LLAMA", quant)
         self.assertIn("GGML_TYPE_Q4_0", quant)
         self.assertIn("< 6.0f", quant)
@@ -58,6 +66,8 @@ class ApplyScriptTests(unittest.TestCase):
         (root / "src/models").mkdir(parents=True)
         (root / "src/models/llama.cpp").write_text(llama)
         (root / "src/llama-quant.cpp").write_text(quant)
+        for rel in ("src/llama-model-loader.h", "src/llama-model-loader.cpp"):
+            (root / rel).write_text("// not b13018\n")
         return root
 
     def test_refuses_other_versions(self):
@@ -113,6 +123,18 @@ class QuantizeArgvTests(unittest.TestCase):
                                 "m-Q4_K_M.gguf", "Q4_K_M"])
         self.assertNotIn("--tensor-type", C.quantize_argv(pathlib.Path("q"), pathlib.Path("a"), pathlib.Path("b"),
                                                           "Q8_0", "auto"))
+
+    def test_plain_honours_quantize(self):
+        calls = []
+        saved = C.convert_backbone, C.quantize, C.pre_tokenizer_id
+        C.convert_backbone = lambda *a: calls.append(("convert", a[1]))
+        C.quantize = lambda src, qtype, binary, table: calls.append(("quantize", src, qtype, table)) or src
+        C.pre_tokenizer_id = lambda *a: "gpt-2"
+        try:
+            C.main(["--plain", "--backbone", "b", "--llama-src", "/l", "--out", "p.gguf", "--quantize", "Q4_K_M"])
+        finally:
+            C.convert_backbone, C.quantize, C.pre_tokenizer_id = saved
+        self.assertEqual(calls, [("convert", pathlib.Path("p.gguf")), ("quantize", pathlib.Path("p.gguf"), "Q4_K_M", "auto")])
 
 
 @unittest.skipUnless(HAVE_HF, "torch/transformers not installed")

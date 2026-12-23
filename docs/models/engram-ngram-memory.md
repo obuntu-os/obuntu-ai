@@ -224,7 +224,7 @@ missing part:
 
 | File (`tools/llamacpp/engram/`) | Role |
 | --- | --- |
-| `engram-llama.patch` | About 210 added lines in `src/models/llama.cpp` and 8 in `src/llama-quant.cpp`, nothing else. In `llama-quant.cpp`: below 6 bpw, a Llama's Engram table is stored as q4_0 (measured below); other architectures and Q6_K/Q8_0 files are byte-identical to stock, and `--tensor-type` still wins. In `llama.cpp`: `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the lazy table and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
+| `engram-llama.patch` | About 220 added lines in `src/models/llama.cpp`, 8 in `src/llama-quant.cpp` and 4 in `src/llama-model-loader.{h,cpp}`, nothing else. In the loader: a create flag, `TENSOR_LAYER_DEVICE`, that places one input tensor with a given layer; only the Engram table uses it. In `llama-quant.cpp`: below 6 bpw, a Llama's Engram table is stored as q4_0 (measured below); other architectures and Q6_K/Q8_0 files are byte-identical to stock, and `--tensor-type` still wins. In `llama.cpp`: `load_arch_hparams` reads the PLE/Engram keys when `llama.ple.layers` is present and validates them: token map length = vocab, ids >= 0, primes and offsets in range, layers in order. `load_arch_tensors` adds the table (lazy-readable, on the first Engram layer's device) and, per Engram layer, `engram_kv` and `engram_gate`. The graph adds one input object (`get_prev_tokens`, the deepseek41 hash, row prefetch) and one `ggml_get_rows` per Engram layer, and applies the deepseek41 gate with one stream to the block input. A GGUF without the keys takes the stock path. |
 | `apply.sh LLAMA_CPP_SRC` | Applies the patch with `patch(1)`. Refuses either file unless it is the b13018 one (sha256 check, exit 3); a second run does nothing. |
 | `convert_engram_gguf.py` | `hf-backbone/` + `engram.pt` -> GGUF. The backbone goes through llama.cpp's own `convert_hf_to_gguf.py` (a from-scratch ByteLevel BPE is pinned to `tokenizer.ggml.pre = gpt-2`; other splits need `--pre`). Then the Engram keys and tensors are added. The hash constants are recomputed from the saved config, and the converter refuses to export if they differ from the stored buffers. `--outtype f16|f32` sets the projection type; the table and gate stay f32 until quantised. |
 | `parity.py` | Greedy decode in PyTorch (`EngramLlama`, full recompute) against llama-server `/completion` with `n_probs`. Reports identical ids and the largest top-k probability gap per prompt length. |
@@ -310,6 +310,35 @@ For an Engram model meant to ship: head_dim a multiple of 32, and the equal-FLOP
 bound is 1962. Rounding to 1952 gives up 10 columns; rounding to 1792 gives up 170, 8% of the FFN, which is then not an
 equal-FLOPs comparison. Not measured here: a device slower than this laptop,
 and a table read from storage instead of the page cache.
+
+### Speed on the GPU, and where the table lives
+
+The same three shapes rebuilt with the native q4_0 table (Q4_K_M files: plain 71 MB, FFN 1952 139 MB, FFN 1792
+131 MB, down from 196 and 188 MB with the Q8_0 table). CPU, 4 threads, 6 rounds, same-round median: FFN 1952 0.91
+and FFN 1792 0.97 of the plain model's generation speed (plain 314 tok/s), up from 0.88 and 0.95.
+
+On the GPU (Vulkan, `-ngl 99`, `llama-bench -p 256 -n 128`, same-round medians against plain) the first version of
+the patch was slower than on the CPU: 0.92 (NVIDIA) and 0.91 (Intel iGPU) of plain generation speed at FFN 1792.
+Vulkan's per-op timings showed the Engram ops themselves add 2.4% of GPU time per token; the rest was the table.
+`per_layer_token_embd` is an input tensor, and llama.cpp keeps every input tensor in host memory, so each token the
+row gathers ran on the CPU and their output was copied to the GPU before the first Engram layer. The patch now adds
+one loader flag, `TENSOR_LAYER_DEVICE`, that places this one tensor with the first Engram layer instead (other
+architectures are unchanged). With that layer offloaded the gathers run on the GPU; with it on the CPU (partial
+offload), or under `--lazy-mode on`, the table stays in host memory as before, and `-ot per_layer_token_embd=CPU`
+still forces it there.
+
+| Device, FFN 1792 | Generation vs plain, table on host | Table on the layer's device | Prompt (256) vs plain |
+| --- | --- | --- | --- |
+| Intel Raptor Lake-S iGPU | 0.91 | 0.99 to 1.00 (plain 142 tok/s) | 1.04 |
+| NVIDIA RTX 2000 Ada laptop | 0.92 | 0.95 (rounds 0.90 to 0.99; plain 797 tok/s) | 0.86 (was 0.79) |
+
+On the NVIDIA card a token takes about 1.25 ms, so the roughly 20 small Engram ops per layer (two copies to split key
+and value, two RMSNorms, seven element-wise ops for the signed square root, the sigmoid and the add) are a larger
+share; fusing them is the next step there.
+
+At FFN 1952 generation stays at 0.85 (Intel) and 0.91 (NVIDIA) of plain, because the 1952-wide `ffn_down` falls back to q5_0/q8_0,
+which Vulkan runs more slowly than the K-quants: on a GPU the FFN should be a multiple of 256. Parity after the
+change: CPU, Intel and NVIDIA all 6/6 identical ids on the four checks above, largest gap 1.3e-5 (f16).
 
 ### A trained pair in llama.cpp, quantised
 
