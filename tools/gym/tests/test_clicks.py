@@ -27,7 +27,8 @@ def check(n, effect, cause="", **kw):
     return {"n": n, "check": effect, "cause": cause, **kw}
 
 
-def write_run(root: pathlib.Path, tasks: dict[str, tuple[bool, list[dict]]], tags: dict[str, list] | None = None) -> pathlib.Path:
+def write_run(root: pathlib.Path, tasks: dict[str, tuple[bool, list[dict]]], tags: dict[str, list] | None = None,
+              agent: dict[str, dict] | None = None) -> pathlib.Path:
     root.mkdir(parents=True)
     with (root / "results.jsonl").open("w") as f:
         for tid, (ok, lines) in tasks.items():
@@ -35,7 +36,7 @@ def write_run(root: pathlib.Path, tasks: dict[str, tuple[bool, list[dict]]], tag
             (traj / "pilot").mkdir(parents=True)
             (traj / "pilot" / "clicks.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
             f.write(json.dumps({"task": tid, "attempt": 0, "status": "success" if ok else "fail", "success": ok,
-                                "reward": 1.0 if ok else 0.0, "steps": 3, "agent": {"seconds": 30.0},
+                                "reward": 1.0 if ok else 0.0, "steps": 3, "agent": {"seconds": 30.0, **(agent or {}).get(tid, {})},
                                 "trajectory": str(traj), "tags": (tags or {}).get(tid, [])}) + "\n")
         f.write(json.dumps({"task": "skipped", "attempt": 0, "status": "skipped_requires"}) + "\n")
     return root
@@ -87,6 +88,16 @@ class ClicksTests(unittest.TestCase):
         self.assertEqual(sp["out_tok_per_s"], 25.0)
         self.assertEqual(sp["seconds_per_solved_task"], 60.0)   # 2 x 30 s for 1 solved
         self.assertEqual(sp["image_turn_share"], 0.5)
+
+    def test_false_done(self):
+        base = write_run(self.tmp / "fb", {"t1": (False, []), "t2": (False, []), "t3": (True, [])},
+                         agent={"t1": {"handed_off": True}, "t2": {"claimed_ok": True}, "t3": {"claimed_ok": True}})
+        cand = write_run(self.tmp / "fc", {"t1": (False, []), "t2": (False, []), "t3": (False, [])},
+                         agent={"t1": {"claimed_ok": True}, "t2": {"claimed_ok": True}, "t3": {"claimed_ok": True}})
+        s = C.summarize(C.load_run(base))
+        self.assertEqual(s["endings"], {"handed_off": 1, "false_done": 1, "passed": 1})
+        r = C.compare(C.load_run(base), C.load_run(cand))
+        self.assertEqual(r["false_done"], {"base": 1, "cand": 3, "new": 2, "gone": 0, "p_value": 0.5})
 
 
 if __name__ == "__main__":
