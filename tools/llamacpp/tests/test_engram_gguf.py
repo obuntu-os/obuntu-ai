@@ -31,8 +31,14 @@ class PatchTests(unittest.TestCase):
 
     def test_touches_only_llama_arch_quant_and_loader_flag(self):
         files = re.findall(r"^diff --git a/(\S+) b/", self.patch, flags=re.M)
-        self.assertEqual(files, ["src/llama-model-loader.cpp", "src/llama-model-loader.h", "src/llama-quant.cpp",
-                                 "src/models/llama.cpp"])
+        self.assertEqual(files, ["ggml/src/ggml-vulkan/ggml-vulkan.cpp", "src/llama-model-loader.cpp",
+                                 "src/llama-model-loader.h", "src/llama-quant.cpp", "src/models/llama.cpp"])
+
+    def test_vulkan_change_is_only_the_split_k_threshold(self):
+        vk = self.patch.split("diff --git a/src/llama-model-loader.cpp")[0]
+        changed = [l for l in vk.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+        self.assertEqual([l for l in changed if l.startswith("-")], ["-        if (k >= 2048) {"])
+        self.assertIn("+        if (k >= (ctx->device->vendor_id == VK_VENDOR_ID_NVIDIA ? 1024u : 2048u)) {", changed)
 
     def test_table_on_layer_device(self):
         loader = self.patch.split("diff --git a/src/llama-quant.cpp")[0]
@@ -66,7 +72,8 @@ class ApplyScriptTests(unittest.TestCase):
         (root / "src/models").mkdir(parents=True)
         (root / "src/models/llama.cpp").write_text(llama)
         (root / "src/llama-quant.cpp").write_text(quant)
-        for rel in ("src/llama-model-loader.h", "src/llama-model-loader.cpp"):
+        (root / "ggml/src/ggml-vulkan").mkdir(parents=True)
+        for rel in ("src/llama-model-loader.h", "src/llama-model-loader.cpp", "ggml/src/ggml-vulkan/ggml-vulkan.cpp"):
             (root / rel).write_text("// not b13018\n")
         return root
 

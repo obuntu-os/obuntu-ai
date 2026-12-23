@@ -1,3 +1,18 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index bab6faa..e525452 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -6963,7 +6963,9 @@ static uint32_t ggml_vk_guess_split_k(ggml_backend_vk_context * ctx, uint32_t m,
+         uint32_t m_tiles = CEIL_DIV(m, pipeline->wg_denoms[0]);
+         uint32_t n_tiles = CEIL_DIV(n, pipeline->wg_denoms[1]);
+ 
+-        if (k >= 2048) {
++        // NVIDIA from k = 1024, not 2048: with few tiles a 768x256x1792 q4_K matmul ran at 1.55 TFLOPS unsplit and 2.32
++        // split on an RTX 2000 Ada (24 SMs); 2909/2909 MUL_MAT tests pass (obuntu-ai tools/llamacpp/engram). Others unmeasured.
++        if (k >= (ctx->device->vendor_id == VK_VENDOR_ID_NVIDIA ? 1024u : 2048u)) {
+             if (m_tiles * n_tiles <= ctx->device->shader_core_count / 2) {
+                 split_k = ctx->device->shader_core_count / (m_tiles * n_tiles);
+             } else if (m_tiles * n_tiles <= ctx->device->shader_core_count * 2 / 3) {
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
 index ca75d58..64f07e3 100644
 --- a/src/llama-model-loader.cpp
