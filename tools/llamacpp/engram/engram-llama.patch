@@ -54,7 +54,7 @@ index 2c93e16..e299c01 100644
      // we quantize the token embeddings with the quantization of the output tensor
      if (category == TENSOR_CATEGORY_OUTPUT || (qs.has_tied_embeddings && category == TENSOR_CATEGORY_TOKEN_EMBD)) {
 diff --git a/src/models/llama.cpp b/src/models/llama.cpp
-index 8e1dbed..c805582 100644
+index 8e1dbed..34527d2 100644
 --- a/src/models/llama.cpp
 +++ b/src/models/llama.cpp
 @@ -1,4 +1,111 @@
@@ -275,7 +275,7 @@ index 8e1dbed..c805582 100644
          create_tensor_qkv(layer, i, n_embd, n_embd_head_k * n_head, n_embd_k_gqa, n_embd_v_gqa, 0);
          layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_embd_head_k * n_head, n_embd}, 0);
  
-@@ -123,7 +308,47 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
+@@ -123,7 +308,48 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
  
      ggml_tensor * inp_out_ids = build_inp_out_ids();
  
@@ -307,14 +307,15 @@ index 8e1dbed..c805582 100644
 +            // h += sigmoid(ssqrt(<RMSNorm(h)*q, RMSNorm(key)*k> / sqrt(d))) * value
 +            const auto & layer = model.layers[il];
 +            ggml_tensor * kv    = build_lora_mm(layer.engram_kv, engram_rows[e]);
-+            ggml_tensor * key   = ggml_cont(ctx0, ggml_view_2d(ctx0, kv, n_embd, n_tokens, kv->nb[1], 0));
-+            ggml_tensor * value = ggml_cont(ctx0, ggml_view_2d(ctx0, kv, n_embd, n_tokens, kv->nb[1], ggml_row_size(kv->type, n_embd)));
++            // key and value are row views of kv: rms_norm and mul read them in place, no copies
++            ggml_tensor * key   = ggml_view_2d(ctx0, kv, n_embd, n_tokens, kv->nb[1], 0);
++            ggml_tensor * value = ggml_view_2d(ctx0, kv, n_embd, n_tokens, kv->nb[1], ggml_row_size(kv->type, n_embd));
 +            ggml_tensor * egate = ggml_is_quantized(layer.engram_gate->type) ? ggml_cast(ctx0, layer.engram_gate, GGML_TYPE_F32) : layer.engram_gate;
-+            ggml_tensor * dot = ggml_mul(ctx0, ggml_mul(ctx0, ggml_rms_norm(ctx0, inpL, norm_rms_eps), ggml_rms_norm(ctx0, key, norm_rms_eps)), egate);
++            // rms_norm(key)*gain first: backends fuse rms_norm followed by mul
++            ggml_tensor * dot = ggml_mul(ctx0, ggml_mul(ctx0, ggml_rms_norm(ctx0, key, norm_rms_eps), egate), ggml_rms_norm(ctx0, inpL, norm_rms_eps));
 +            dot = ggml_scale(ctx0, ggml_sum_rows(ctx0, dot), 1.0f/sqrtf((float) n_embd));
-+            ggml_tensor * mag  = ggml_sqrt(ctx0, ggml_clamp(ctx0, ggml_abs(ctx0, dot), 1e-6f, INFINITY));
-+            ggml_tensor * sign = ggml_scale_bias(ctx0, ggml_step(ctx0, ggml_neg(ctx0, dot)), -2.0f, 1.0f);
-+            ggml_tensor * gate = ggml_sigmoid(ctx0, ggml_mul(ctx0, mag, sign));
++            // ssqrt(x) = sign(x)*sqrt(|x|) = x/sqrt(|x|), with |x| floored at 1e-6 as before (equal for |x| >= 1e-6)
++            ggml_tensor * gate = ggml_sigmoid(ctx0, ggml_div(ctx0, dot, ggml_sqrt(ctx0, ggml_clamp(ctx0, ggml_abs(ctx0, dot), 1e-6f, INFINITY))));
 +            cb(gate, "engram_gate", il);
 +            inpL = ggml_add(ctx0, inpL, ggml_mul(ctx0, value, gate));
 +            cb(inpL, "engram_out", il);
