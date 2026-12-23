@@ -62,7 +62,9 @@ SESSION_FIXES = ("dpkg -s python3-xlib >/dev/null 2>&1 || sudo DEBIAN_FRONTEND=n
 # [x]-patterns: `pkill -f` would otherwise match this very ssh command line and kill it half-way
 CLOSE_APPS = ("pkill -f '[s]office'; pkill -f '/opt/google/[c]hrome/'; pkill -f '/usr/share/[c]ode/'; "
               "pkill -f '[t]hunderbird'; pkill -x nautilus; pkill -f '[g]nome-control-center'; "
-              "pkill -f '[g]nome-text-editor'; pkill -f '[g]nome-calculator'; sleep 1; true")
+              "pkill -f '[g]nome-text-editor'; pkill -f '[g]nome-calculator'; "
+              # Thunderbird opens its sign-in and donate links in the snap Firefox, which outlived the walk
+              "pkill -f '/snap/[f]irefox/'; pkill -f '[a]pport-gtk'; sleep 1; true")
 SETUP = r'''
 set -e
 mkdir -p ~/Documents ~/project ~/site
@@ -215,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"app": app, "n": done, "elements": len(snap["elements"]),
                                   "active": snap["active_app"]}), flush=True)
                 done += 1
-                if not BR.candidates(snap):
+                if not BR.candidates(snap, BR.SCREEN_APPS.get(app)):
                     break  # the app's window is gone (AT-SPI can keep a stale tree): relaunch it
                 act = choose_action(snap, rng)
                 if act is None:
