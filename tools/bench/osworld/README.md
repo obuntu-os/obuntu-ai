@@ -17,6 +17,7 @@ action space `pyautogui`) built from Pilot's own parts, imported from the Obuntu
 | element list shown to the model | `perception.format_for_model` | built from OSWorld's accessibility tree (exact boxes) |
 | where a click goes | `computer.click_ground` (off / a11y / snap / retry) | the same; a tree hit is a mouse click at the box centre (OSWorld has no AT-SPI action channel) |
 | did the click do anything | `computer.verifier` + local pixel diff | the same; one retry on "nothing changed" to a nearby control the model's caption names, never for a step the safety classifier gates, with no extra model call |
+| repeating itself | a note to the model after 3 identical turns, a handover to a person after 5 | the same note; at 5 the run ends and OSWorld checks the screen as it is (nobody can take over) |
 | actions | Pilot actions | `pyautogui` code; `open_url` = Ctrl+L, type, Enter; `open_app` starts a known GNOME app; Obuntu's `set` is not offered (no such capability there) |
 
 Pilot's per-click log (`clicks.jsonl`) is written into each task folder next to OSWorld's `traj.jsonl`, so

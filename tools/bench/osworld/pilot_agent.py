@@ -39,6 +39,7 @@ _paths.add_obuntu_lib()
 from computer import Rect, ScreenState, UIElement  # noqa: E402
 from computer import verifier as V  # noqa: E402
 from computer.perception import format_for_model, select_model_elements  # noqa: E402
+from computer.pilot_loop import REPEAT_HANDOFF, REPEAT_NUDGE  # noqa: E402
 from computer.providers import jsonplan  # noqa: E402
 from computer.providers.base import ActionOutcome, Geometry, Observation, PilotAction, ProviderError  # noqa: E402
 from computer.providers.local_vlm import LocalVisionPilot  # noqa: E402
@@ -237,6 +238,8 @@ class ObuntuPilotAgent:
         self.n = 0
         self.t_model = 0.0
         self.model_calls = 0
+        self.last_sig: tuple[str, ...] | None = None
+        self.repeats = 0
 
     def _log(self, row: dict[str, Any]) -> None:
         if self.log_dir is None:
@@ -354,6 +357,20 @@ class ObuntuPilotAgent:
             return res.question, []          # OSWorld's user simulator answers; Pilot reads it next step
         if not res.actions:
             return "no action", ["WAIT"]
+        # Pilot's own repeat rule (pilot_loop): a note to the model after REPEAT_NUDGE identical turns, and after
+        # REPEAT_HANDOFF it hands over to a person. Nobody answers here, so the run ends and OSWorld checks the screen
+        # as it is. That is DONE, not FAIL: FAIL would claim the task cannot be done, and zero any partial score.
+        sig = tuple(f"{a.kind}|{a.target}|{a.text}|{a.x}|{a.y}" for a in res.actions)
+        self.repeats = self.repeats + 1 if sig == self.last_sig else 1
+        self.last_sig = sig
+        if self.repeats >= REPEAT_HANDOFF:
+            self._log({"stuck": True, "repeats": self.repeats, "say": res.actions[0].caption()})
+            return "stuck: Pilot would hand over to a person here", ["DONE"]
+        if self.repeats >= REPEAT_NUDGE:
+            nudge = (f"Note: you have done '{res.actions[0].caption()}' {self.repeats} times "
+                     "and the screen did not change. Do something different, or ask_user.")
+        else:
+            nudge = ""
         act = res.actions[0]
         g = None
         gated = False
@@ -371,6 +388,8 @@ class ObuntuPilotAgent:
                                            f"'{act.kind}' is not available on this computer; use the mouse and keyboard")]
                             + [ActionOutcome(a.call_id, ok=False, skipped=True, detail="Not executed: one action per step.")
                                for a in res.actions[1:]])
+        if nudge:
+            self.session.history.append(nudge)
         if g is not None:
             self.n += 1
             self._log(dict(CG.log_row(g, n=self.n, kind=act.kind, say=act.say, ok=ok, detail="", ms=0.0), gated=gated))
