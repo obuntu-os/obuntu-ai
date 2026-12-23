@@ -17,10 +17,15 @@ Permissive training datasets (strictly excluding held-out eval apps & all .EVAL_
   - OS-Atlas Linux desktop subset (Apache-2.0) when available
   - Synthetic multi-scale jittered crops & relative spatial QA pairs generated on-the-fly
 
+Weight averaging: rank 0 keeps an EMA copy of the weights per decay in OBUNTU_GROUNDER_EMA_DECAYS
+(default "0.9985,0.9998"; "" turns it off), evaluates raw and every EMA on the unseen-app val set each
+epoch, saves each one's best checkpoint, and exports whichever scored best (named in metrics.json).
+
 Exports `obuntu-grounder.onnx`, `obuntu-grounder.int8.onnx`, `config.json`, and `metrics.json`.
 """
 from __future__ import annotations
 
+import copy
 import datetime
 import io
 import json
@@ -547,6 +552,43 @@ def should_stop(elapsed_min: float, epoch_min: float, budget_min: float, stale: 
     return ""
 
 
+def parse_ema_decays(spec: str) -> tuple[float, ...]:
+    """"0.9985,0.9998" -> (0.9985, 0.9998). Empty means no EMA. Each decay must be in (0, 1)."""
+    out: list[float] = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        d = float(part)
+        if not 0.0 < d < 1.0:
+            raise ValueError(f"EMA decay must be in (0, 1), got {d}")
+        if d not in out:
+            out.append(d)
+    return tuple(out)
+
+
+def ema_name(decay: float) -> str:
+    return f"ema{decay:g}"
+
+
+def ema_decay_at(step: int, decay: float) -> float:
+    """Decay used at optimizer step `step` (1-based): ramps up as (1+t)/(10+t) so early random weights wash
+    out fast, then holds at `decay`. Its averaging horizon is about 1/(1-decay) steps."""
+    return min(decay, (1.0 + step) / (10.0 + step))
+
+
+def ema_update_(torch: Any, ema_tensors: Sequence[Any], tensors: Sequence[Any], decay: float) -> None:
+    """In place: ema <- decay * ema + (1 - decay) * current, for every pair of tensors."""
+    with torch.no_grad():
+        torch._foreach_lerp_(list(ema_tensors), list(tensors), 1.0 - decay)
+
+
+def best_weights(best: Mapping[str, float]) -> str:
+    """Name of the highest-scoring weight set; ties go to "raw", then to the earlier EMA."""
+    order = sorted(best, key=lambda k: (k != "raw",))
+    return max(order, key=lambda k: best[k])
+
+
 def main() -> int:
     rank, local_rank, world = dist_env()
     if "LOCAL_RANK" not in os.environ and os.environ.get("OBUNTU_SKIP_PIP", "") != "1":
@@ -709,6 +751,18 @@ def main() -> int:
     model = model.to(memory_format=torch.channels_last)
     n_params = sum(p.numel() for p in model.parameters())
     log(f"ObuntuGrounder 100% from-scratch params: {n_params / 1e6:.2f}M")
+    # EMA copies live on rank 0 only (DDP keeps every rank's weights identical). All tensors are float:
+    # the model has GroupNorm/LayerNorm only, so there are no integer running-stat buffers to skip.
+    ema_decays = parse_ema_decays(os.environ.get("OBUNTU_GROUNDER_EMA_DECAYS", "0.9985,0.9998"))
+    emas: dict[str, tuple[float, Any]] = {}
+    if rank == 0:
+        for d in ema_decays:
+            m = copy.deepcopy(model).requires_grad_(False)
+            emas[ema_name(d)] = (d, m)
+    live_tensors = list(model.state_dict().values())
+    ema_tensors = {name: list(m.state_dict().values()) for name, (_, m) in emas.items()}
+    if emas:
+        log(f"EMA weights: {', '.join(emas)}")
     train_model: Any = model
     if ddp:
         import inspect
@@ -769,17 +823,18 @@ def main() -> int:
         )
 
     @torch.no_grad()
-    def evaluate(items: list[dict[str, Any]]) -> dict[str, float]:
-        """Rank 0 only, on the unwrapped module (no collectives)."""
+    def evaluate(items: list[dict[str, Any]], net: Any = None) -> dict[str, float]:
+        """Rank 0 only, on an unwrapped module (no collectives): the live model or an EMA copy."""
+        net = model if net is None else net
         if not items or val_loader is None:
             return {"hit_acc": 0.0, "n": 0}
-        model.eval()
+        net.eval()
         hits = 0
         seen = 0
         for batch in val_loader:
             imgs, toks, *_ = to_device(batch)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=cuda):
-                hm_logits, pred_off, _ = model(imgs, toks)
+                hm_logits, pred_off, _ = net(imgs, toks)
             hm_np = hm_logits.float().cpu().numpy()
             off_np = pred_off.float().cpu().numpy()
             chunk = items[seen : seen + hm_np.shape[0]]
@@ -794,7 +849,8 @@ def main() -> int:
     best_acc = -1.0
     step = 0
     t0 = time.time()
-    best_state = None
+    best_by: dict[str, float] = {"raw": -1.0, **{name: -1.0 for name in emas}}
+    best_states: dict[str, Any] = {}
     # Kaggle sessions end hard (~12 h incl. setup): stop early enough to always reach the export below.
     budget_min = float(os.environ.get("OBUNTU_GROUNDER_BUDGET_MIN", "600"))
     # Unseen-app accuracy plateaus long before train loss does (the 2xT4 run: +0.2 pts over the last
@@ -843,6 +899,8 @@ def main() -> int:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 opt.step()
+            for name, (d, _) in emas.items():
+                ema_update_(torch, ema_tensors[name], live_tensors, ema_decay_at(step, d))
 
             l_det = loss.detach().float()
             bad = (~torch.isfinite(l_det)).float()
@@ -860,6 +918,8 @@ def main() -> int:
                     if recoveries > 5:
                         raise SystemExit("training keeps diverging; the best checkpoint so far is saved")
                     model.load_state_dict(good)
+                    for _, m in emas.values():  # the averages may hold NaN/inf from the broken window
+                        m.load_state_dict(good)
                     opt.state.clear()
                     scaler = torch.amp.GradScaler("cuda", enabled=scaler.is_enabled())
                 elif float(win_bad) == 0:
@@ -873,20 +933,31 @@ def main() -> int:
         ep_loss_v = float(ep_loss)
         train_s = time.time() - t_ep
         ev = evaluate(val_items) if rank == 0 else {"hit_acc": 0.0, "n": 0}
+        ev_by = {"raw": ev["hit_acc"]}
+        if rank == 0:
+            for name, (_, m) in emas.items():
+                ev_by[name] = evaluate(val_items, m)["hit_acc"]
         log(json.dumps({
             "epoch": ep, "of": epochs,
             "loss": round(ep_loss_v / max(1.0, n_batches - float(ep_bad) / world), 4),
             "bad_steps": int(ep_bad),
             "unseen_app_acc": ev["hit_acc"], "val_n": ev["n"],
+            **({"ema_acc": {k: v for k, v in ev_by.items() if k != "raw"}} if emas else {}),
             "samples_s": round(n_batches * global_bs / max(1e-6, train_s), 1),
             "min": round((time.time() - t0) / 60.0, 1),
         }))
         if rank == 0:
-            stale = 0 if ev["hit_acc"] >= best_acc + min_gain else stale + 1
-        if rank == 0 and ev["hit_acc"] >= best_acc:
-            best_acc = ev["hit_acc"]
-            best_state = {k: v.detach().to("cpu", copy=True).contiguous() for k, v in model.state_dict().items()}
-            torch.save(best_state, out_dir / "obuntu-grounder.pt")
+            # Plateau and early stopping follow the best of raw and EMA weights.
+            ep_best = max(ev_by.values())
+            stale = 0 if ep_best >= best_acc + min_gain else stale + 1
+            best_acc = max(best_acc, ep_best)
+            nets = {"raw": model, **{name: m for name, (_, m) in emas.items()}}
+            for name, acc in ev_by.items():
+                if acc >= best_by[name]:
+                    best_by[name] = acc
+                    best_states[name] = {k: v.detach().to("cpu", copy=True).contiguous() for k, v in nets[name].state_dict().items()}
+                    fname = "obuntu-grounder.pt" if name == "raw" else f"obuntu-grounder-{name}.pt"
+                    torch.save(best_states[name], out_dir / fname)
         barrier()  # ranks wait here while rank 0 evaluates and checkpoints
         elapsed_min = (time.time() - t0) / 60.0
         epoch_min = elapsed_min / ep
@@ -900,6 +971,8 @@ def main() -> int:
 
     if rank == 0:
         raw_mod = train_model.module if hasattr(train_model, "module") else train_model  # unwrap DDP
+        exported = best_weights(best_by) if best_states else "raw"
+        best_state = best_states.get(exported)
         if best_state is not None:
             raw_mod.load_state_dict(best_state)
         raw_mod.eval().cpu().to(memory_format=torch.contiguous_format)
@@ -939,6 +1012,9 @@ def main() -> int:
             "gpus": world,
             "global_batch": global_bs,
             "best_unseen_app_acc": best_acc,
+            "best_unseen_app_acc_by_weights": best_by,
+            "exported_weights": exported,
+            "ema_decays": list(ema_decays),
             "train_minutes": round((time.time() - t0) / 60.0, 1),
         }
         (out_dir / "config.json").write_text(json.dumps(meta, indent=2) + "\n")
