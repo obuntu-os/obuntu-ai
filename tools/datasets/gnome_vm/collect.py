@@ -156,11 +156,13 @@ class VM:
         raise SystemExit("the VM's GNOME session did not come up")
 
 
-def choose_action(snap: dict[str, Any], rng: random.Random) -> dict[str, Any] | None:
-    """A random safe element to click, or None (press Escape instead)."""
+def choose_action(snap: dict[str, Any], rng: random.Random, apps: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    """A random safe element to click, or None (press Escape instead). With `apps` (BR.SCREEN_APPS[label]) only the
+    walked app's own elements: never a browser window that app opened, which would then be walked instead."""
     els = [e for e in snap.get("elements", [])
            if e["role"] in SAFE_ROLES and e["name"].strip() and not UNSAFE.search(e["name"])
-           and not BR.held_out(e.get("app", "")) and e.get("app") != "gnome-shell"]
+           and not BR.held_out(e.get("app", "")) and e.get("app") != "gnome-shell"
+           and (apps is None or e.get("app", "").lower() in apps)]
     if not els or rng.random() < 0.2:
         return None
     return rng.choice(els)
@@ -219,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
                 done += 1
                 if not BR.candidates(snap, BR.SCREEN_APPS.get(app)):
                     break  # the app's window is gone (AT-SPI can keep a stale tree): relaunch it
-                act = choose_action(snap, rng)
+                act = choose_action(snap, rng, BR.SCREEN_APPS.get(app))
                 if act is None:
                     vm.ssh("xdotool key Escape; true")
                 else:

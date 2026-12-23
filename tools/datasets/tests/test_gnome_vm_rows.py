@@ -121,6 +121,12 @@ class WalkTests(unittest.TestCase):
                              el("Insert", "menu", [0, 0, 9, 9])]}
         picks = {(C.choose_action(snap, random.Random(i)) or {}).get("name") for i in range(200)}
         self.assertEqual(picks, {"Insert", None})
+        # a Thunderbird walk never clicks the Firefox window that Thunderbird opened
+        tb = {"elements": [el("Sign in", "push button", [0, 0, 9, 9], app="Thunderbird"),
+                           el("Donate", "link", [0, 0, 9, 9], app="Firefox")]}
+        picks = {(C.choose_action(tb, random.Random(i), BR.SCREEN_APPS["thunderbird"]) or {}).get("name")
+                 for i in range(200)}
+        self.assertEqual(picks, {"Sign in", None})
 
     def test_settings_panels_and_apps_skip_held_out(self) -> None:
         self.assertFalse(any(BR.held_out(a) for a in C.APPS))
