@@ -60,3 +60,48 @@ prompts whose rollouts all agree skipped, 4 informative prompts per update, 240 
   scored on the dev set.
 - **Most of the time was wasted:** about 80% of the prompts were unanimous, so 830 prompts gave about 41 updates.
   `tools/training/actor/filter_rows.py` now finds the informative prompts with cheap llama-server rollouts first.
+
+### Follow-up checks (2026-12-22/23)
+
+| Check | Result |
+|---|---|
+| Is v4's dev gain the imatrix? | No. v1 + imatrix scores 63.16% on groundcua-dev (shipped 63.43%, p = 0.87); v4 beats it by +3.78 pts (41 / 13, p = 0.0002). |
+| UI-Vision (900 items) | Shipped 32.56% → v4 **36.89%** (81 / 42, p = 0.0006). Without the 20 screens that are near-duplicates of training screens: +4.43 pts at ≤ 4 bits (p = 0.0006). |
+| Overlap effect on UI-Vision | The shipped model hits 65% of the 20 near-duplicate items and 31.8% of the rest, so the overlap adds about 0.7 pts to its published score. |
+
+## GRPO v5: only the prompts v4 finds hard (2026-12-23)
+
+From the v4 adapter. `filter_rows.py` sampled v4 (IQ4_XS, llama-server) 4 times on 4,715 new GroundCUA rows in
+195 minutes: 2,926 always right, 1,141 always wrong, 648 kept. Training on the 648 (G=6, 4 informative prompts per
+update) took 224 minutes for 66 updates; 59% of the prompts were still unanimous under the trainer's own sampling.
+
+| Suite | Shipped | GRPO v5 | wins / losses | McNemar p |
+|---|---:|---:|---:|---:|
+| OSWorld-G (510) | 68.82% | 68.63% (−0.20) | 29 / 30 | 1.00 |
+| groundcua-dev (741) | 63.43% | 66.53% (+3.10) | 54 / 31 | 0.017 |
+
+- **Not promoted**, and no better than v4 on either suite.
+- **Conclusion: GRPO on GroundCUA has stopped paying.** Its gains reach unseen GroundCUA apps and UI-Vision but not
+  OSWorld-G, and more prompts of the same kind no longer add anything. A next RL run needs prompts that look like
+  OSWorld-G's (from a different source), not more GroundCUA.
+
+## Closer crop and voting for unsure answers (shipped model, 2026-12-23)
+
+`bench_industry.py --micro/--vote` (PR #93): the lowest digit-token probability of an answer is its confidence. On
+groundcua-dev the least confident 30% of answers are right 56–58% of the time, the rest 74%. Thresholds were set on the
+dev set and applied once to OSWorld-G.
+
+| Variant (groundcua-dev, 741) | Accuracy | vs no add-on |
+|---|---:|---|
+| none | 63.43% | |
+| 256 px crop, least confident 30% | **64.78%** | 17 / 7, p = 0.064 |
+| 256 px crop, least confident 50% | 64.51% | |
+| 4-sample vote, least confident 30% | 62.62% | worse |
+| 4-sample vote, least confident 50% | 62.21% | worse |
+
+On OSWorld-G the 30% closer crop scored 68.63% against 67.65% for the same model without it in the same session
+(14 / 9, p = 0.41): **not significant, not adopted.** Voting with temperature 0.7 samples makes answers worse.
+
+**Run-to-run noise:** the shipped model scored 67.65% and 68.82% on OSWorld-G in two sessions with identical flags
+(GPU kernels are not bit-exact). Single unpaired differences of about 1 point mean nothing; compare runs made in the same
+session.
