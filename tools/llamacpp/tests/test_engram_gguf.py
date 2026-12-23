@@ -93,12 +93,13 @@ class ApplyScriptTests(unittest.TestCase):
             (pathlib.Path(td) / "src/models/llama.cpp").write_text("//\n")     # llama-quant.cpp missing
             self.assertEqual(self.run_apply(td).returncode, 2)
 
-    def test_second_run_is_noop(self):
+    def test_other_patch_version_is_refused(self):
+        # the Engram marker without this patch's lines: an older patch version, never reported as applied
         with tempfile.TemporaryDirectory() as td:
             self.tree(td, llama="struct llm_graph_input_llama_engram;\n")
             r = self.run_apply(td)
-            self.assertEqual(r.returncode, 0)
-            self.assertIn("already applied", r.stdout)
+            self.assertEqual(r.returncode, 4, r.stderr)
+            self.assertIn("older version", r.stderr)
 
 
 class PreTokenizerTests(unittest.TestCase):

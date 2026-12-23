@@ -21,7 +21,12 @@ for rel in "${!base[@]}"; do
     [ -f "$src/$rel" ] || { echo "apply.sh: $src/$rel not found (is $src a llama.cpp tree?)" >&2; exit 2; }
 done
 if grep -q llm_graph_input_llama_engram "$src/src/models/llama.cpp"; then
-    echo "apply.sh: already applied"; exit 0
+    # applied before: fine only if it is this version of the patch (it reverses cleanly)
+    if patch -d "$src" -p1 -R --dry-run --quiet < "$patch" >/dev/null 2>&1; then
+        echo "apply.sh: already applied"; exit 0
+    fi
+    echo "apply.sh: $src carries an older version of the Engram patch; use a fresh b13018 checkout." >&2
+    exit 4
 fi
 for rel in "${!base[@]}"; do
     have=$(sha256sum "$src/$rel" | cut -d' ' -f1)
