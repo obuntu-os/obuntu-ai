@@ -32,6 +32,42 @@ def split_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     return ap.parse_known_args(argv)
 
 
+def keep_vm_local(provider_cls=None) -> None:
+    """OSWorld's Docker provider publishes the VM's control API, VNC and Chrome ports on every interface, and may take
+    port 8080, which the model server uses. Bind them to 127.0.0.1 and start the VLC port search at 18080. The guest
+    gets QEMU's user-mode network with the same three ports forwarded: the image's default (tap + NAT) needs a TUN
+    device, IP forwarding and the legacy iptables kernel modules, which rootless Podman does not provide."""
+    if provider_cls is None:
+        from desktop_env.providers.docker.provider import DockerProvider as provider_cls  # type: ignore
+    orig_init, orig_port = provider_cls.__init__, provider_cls._get_available_port
+
+    def init(self, *a, **kw):
+        orig_init(self, *a, **kw)
+        run = self.client.containers.run
+
+        def local_run(image, *ra, **rk):
+            rk["ports"] = {c: ("127.0.0.1", h) if isinstance(h, int) else h for c, h in (rk.get("ports") or {}).items()}
+            rk["environment"] = {**(rk.get("environment") or {}), "NETWORK": "user", "USER_PORTS": "5000,9222,8080"}
+            return run(image, *ra, **rk)
+
+        client = self.client
+
+        class Containers:
+            def __getattr__(self, name):
+                return local_run if name == "run" else getattr(client.containers, name)
+
+        class Client:
+            containers = Containers()
+
+            def __getattr__(self, name):
+                return getattr(client, name)
+
+        self.client = Client()
+
+    provider_cls.__init__ = init
+    provider_cls._get_available_port = lambda self, start: orig_port(self, 18080 if start == 8080 else start)
+
+
 def main(argv: list[str] | None = None) -> int:
     pa, rest = split_args(sys.argv[1:] if argv is None else argv)
     sys.path.insert(0, os.getcwd())     # the OSWorld checkout
@@ -41,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     import run as osworld_run  # type: ignore
     from pilot_agent import ObuntuPilotAgent
 
+    if "docker" in rest:
+        keep_vm_local()
     agents: list[ObuntuPilotAgent] = []
 
     def make_agent(**kw):  # run.test() builds the agent with PromptAgent(...) keyword arguments
