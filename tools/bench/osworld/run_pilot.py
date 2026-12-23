@@ -29,12 +29,31 @@ def split_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap.add_argument("--pilot-url", default=os.environ.get("OBUNTU_PILOT_URL", "http://127.0.0.1:8080/v1"))
     ap.add_argument("--pilot-model", default="obuntu-actor-vl")
     ap.add_argument("--pilot-ground", default="retry", choices=("off", "a11y", "snap", "retry"))
+    ap.add_argument("--sites-network", default="", help="Podman network of the mock sites (sites.py): osworld-web")
+    ap.add_argument("--sites-port", type=int, default=18081, help="their proxy on 127.0.0.1")
     ap.add_argument("--judge", default="claude-subscription", choices=("claude-subscription", "osworld"),
                     help="LLM checks: Sonnet 5.6 through `claude -p`, or OSWorld's own OSWORLD_EVAL_MODEL_* settings")
     return ap.parse_known_args(argv)
 
 
-def keep_vm_local(provider_cls=None) -> None:
+def route_sites(suffix: str, port: int) -> None:
+    """OSWorld's setup and checkers run here and open http://<site>.<suffix>/. Send those names, and only those, to the
+    mock sites' proxy on 127.0.0.1:<port> (sites.py). The guest resolves the same names on the sites' own network."""
+    import socket
+    orig = socket.getaddrinfo
+
+    def getaddrinfo(host, p, *a, **kw):
+        name = host.decode() if isinstance(host, bytes) else host
+        if isinstance(name, str) and name.lower().rstrip(".").endswith("." + suffix.lower()):
+            if p in (80, "80", "http"):
+                return orig("127.0.0.1", port, *a, **kw)
+            raise socket.gaierror(socket.EAI_NONAME, f"{name}: the mock sites serve http on port 80 only")
+        return orig(host, p, *a, **kw)
+
+    socket.getaddrinfo = getaddrinfo
+
+
+def keep_vm_local(provider_cls=None, network: str = "") -> None:
     """OSWorld's Docker provider publishes the VM's control API, VNC and Chrome ports on every interface, and may take
     port 8080, which the model server uses. Bind them to 127.0.0.1 and start the VLC port search at 18080. The guest
     gets QEMU's user-mode network with the same three ports forwarded: the image's default (tap + NAT) needs a TUN
@@ -50,6 +69,8 @@ def keep_vm_local(provider_cls=None) -> None:
         def local_run(image, *ra, **rk):
             rk["ports"] = {c: ("127.0.0.1", h) if isinstance(h, int) else h for c, h in (rk.get("ports") or {}).items()}
             rk["environment"] = {**(rk.get("environment") or {}), "NETWORK": "user", "USER_PORTS": "5000,9222,8080"}
+            if network:
+                rk["network"] = network   # the mock sites' private network: the guest finds them by name there
             return run(image, *ra, **rk)
 
         client = self.client
@@ -80,7 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     from pilot_agent import ObuntuPilotAgent
 
     if "docker" in rest:
-        keep_vm_local()
+        keep_vm_local(network=pa.sites_network)
+    if pa.sites_network:
+        route_sites(os.environ["WEBSITE_HOST_SUFFIX"], pa.sites_port)
     if pa.judge == "claude-subscription":
         import claude_judge
         claude_judge.install()
