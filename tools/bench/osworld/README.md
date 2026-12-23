@@ -46,8 +46,9 @@ What is needed, none of it in git:
    (access is granted automatically on request; needs the owner's Hugging Face login), then
    `scripts/tools/download_osworld_v2_tasks.py`, `download_osworld_v2_assets.py` (both with
    `--benchmark-release osworld-v2.1`), `OSWORLD_FILE_BASE_URL`.
-5. The mocked websites (`Task-Web/OSWorld-web@osworld-v2.1`, `WEBSITE_HOST_SUFFIX`) and GitLab for the tasks
-   that use them.
+5. The mocked websites: check out `Task-Web/OSWorld-web@osworld-v2.1` with its submodules as `web/` beside `src/`,
+   then `sites.py build`, `sites.py up` and `sites.py check`. Run with `WEBSITE_HOST_SUFFIX=osworld.test` and
+   `--sites-network osworld-web`. GitLab is separate (`Task-Web/gitlab`) and not set up here yet.
 6. The model server: `obuntu-pilot-actor` on 127.0.0.1:8080 (GPU: take `~/obuntu-models/gpu.lock`).
 
 Then, from the OSWorld checkout:
