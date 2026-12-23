@@ -69,7 +69,7 @@ class PackGrounderTests(unittest.TestCase):
                         "imgs/000001.jpg": b"OSATLAS", "imgs/000002.jpg": b"OLDGCUA", "imgs/000003.jpg": b"VALJPG"})
             out = td / "new.tar.gz"
             self.assertEqual(P.main(["--groundcua", str(gcua), "--base-archive", str(base), "--out", str(out),
-                                     "--workers", "1"]), 0)
+                                     "--workers", "1", "--max-val-shift", "1.0"]), 0)
             with tarfile.open(out) as tf:
                 m = json.load(tf.extractfile("manifest.json"))
                 self.assertEqual(m["val"][0]["pairs"], [["brush", [0, 0, .1, .1]]])
@@ -84,6 +84,53 @@ class PackGrounderTests(unittest.TestCase):
             (pathlib.Path(td) / ".EVAL_ONLY").write_text("")
             with self.assertRaises(SystemExit):
                 P.refuse_eval_tree(pathlib.Path(td))
+
+
+class MixReportTests(unittest.TestCase):
+    BOX = [0.1, 0.1, 0.2, 0.2]
+
+    def _man(self, train_texts: list[list[str]], val_texts: list[str], app: str = "groundcua/Files") -> dict:
+        return {"train": [{"img": f"imgs/{i}.jpg", "app": app, "pairs": [[t, self.BOX] for t in texts]}
+                          for i, texts in enumerate(train_texts)],
+                "val": [{"img": "imgs/v.jpg", "app": "groundcua/GIMP", "pairs": [[t, self.BOX] for t in val_texts]}]}
+
+    def test_length_buckets_and_sources(self) -> None:
+        self.assertEqual([P.length_bucket(t) for t in ("Save", "Save as", "Open a file", "a b c d e", "x " * 12)],
+                         ["1", "2", "3-4", "5-8", "9+"])
+        self.assertEqual(P.source_of("groundcua/Inkscape"), "groundcua")
+        self.assertEqual(P.source_of("osatlas/linux"), "osatlas")
+        self.assertEqual(P.source_of(""), "unknown")
+
+    def test_report_applies_the_trainer_cap_and_shares_sum_to_one(self) -> None:
+        man = self._man([["Save", "Open", "a long label of many words here"]], ["Save"])
+        man["train"].append({"img": "imgs/j.jpg", "app": "jedi/os_layout", "pairs": [["Close", self.BOX]]})
+        rep = P.mix_report(man, train_pairs=2)  # the third (long) label is past the cap
+        self.assertEqual(rep["train_pairs"], 3)
+        self.assertEqual(rep["train_label_words"]["1"], 1.0)
+        self.assertAlmostEqual(sum(rep["train_label_words"].values()), 1.0, places=3)
+        self.assertEqual(rep["source_pair_share"], {"groundcua": 0.6667, "jedi": 0.3333})
+        self.assertEqual(rep["train_vs_val_length_tv"], 0.0)
+        self.assertEqual(P.mix_report(man, train_pairs=0)["train_pairs"], 4)  # 0 = no cap
+
+    def test_tv_distance(self) -> None:
+        self.assertEqual(P.tv_distance({"a": 1.0}, {"a": 1.0}), 0.0)
+        self.assertEqual(P.tv_distance({"a": 1.0}, {"b": 1.0}), 1.0)
+        self.assertEqual(P.tv_distance({"a": 0.5, "b": 0.5}, {"a": 1.0}), 0.5)
+
+    def test_cli_fails_a_pack_whose_train_lengths_drift_from_val(self) -> None:
+        long = "a label that is much longer than any val label"
+        with tempfile.TemporaryDirectory() as td:
+            good, bad = pathlib.Path(td) / "good.json", pathlib.Path(td) / "bad.json"
+            good.write_text(json.dumps(self._man([["Save", "Open"]], ["Save", "Close"])))
+            bad.write_text(json.dumps(self._man([[long, long]], ["Save", "Close"])))
+            _tar(pathlib.Path(td) / "bad.tar.gz", {"imgs/0.jpg": b"x", "manifest.json": bad.read_bytes()})
+            out = io.StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(P.main(["--mix-report", str(good)]), 0)
+                self.assertEqual(P.main(["--mix-report", str(pathlib.Path(td) / "bad.tar.gz"), "--against", str(good)]), 2)
+            self.assertIn("MIX SHIFT", out.getvalue())
+            self.assertIn("vs ref: label-length TV 1.000", out.getvalue())
 
 
 if __name__ == "__main__":
