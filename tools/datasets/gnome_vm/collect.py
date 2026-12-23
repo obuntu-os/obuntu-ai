@@ -55,7 +55,10 @@ OVERVIEW_OFF = ("gdbus call --session --dest org.gnome.Shell --object-path /org/
 # per session: the "upgrade to the next release" prompt would cover every screen ([c]: pkill must not match itself)
 SESSION_FIXES = ("dpkg -s python3-xlib >/dev/null 2>&1 || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "
                  "python3-xlib >/dev/null 2>&1; sudo sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades; "
-                 "pkill -f '[c]heck-new-release'; " + OVERVIEW_OFF + " true")
+                 "pkill -f '[c]heck-new-release'; "
+                 # the crash reporter's dialogs steal focus and cover the app being walked
+                 "sudo systemctl disable --now apport >/dev/null 2>&1; sudo sed -i 's/^enabled=1/enabled=0/' "
+                 "/etc/default/apport; pkill -f '[a]pport-gtk'; sudo rm -f /var/crash/*; " + OVERVIEW_OFF + " true")
 # [x]-patterns: `pkill -f` would otherwise match this very ssh command line and kill it half-way
 CLOSE_APPS = ("pkill -f '[s]office'; pkill -f '/opt/google/[c]hrome/'; pkill -f '/usr/share/[c]ode/'; "
               "pkill -f '[t]hunderbird'; pkill -x nautilus; pkill -f '[g]nome-control-center'; "
@@ -182,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     for app in [x for x in a.apps.split(",") if x]:
         if BR.held_out(app):
             continue
+        vm.ssh(SESSION_FIXES)
         done = len(list(a.out.glob(f"{app}-*.json")))
         fails = 0
         while done < a.steps and fails < 5:

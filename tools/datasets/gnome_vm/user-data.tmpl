@@ -64,6 +64,7 @@ write_files:
 runcmd:
   - dconf update
   - [sh, -c, "sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades || true"]
+  - [sh, -c, "systemctl disable apport; sed -i 's/^enabled=1/enabled=0/' /etc/default/apport || true"]
   # no tty here: VS Code's postinst asks (via debconf) whether to add Microsoft's apt repo, and waited forever
   - [sh, -c, "echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections"]
   - [sh, -c, "wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb < /dev/null"]
