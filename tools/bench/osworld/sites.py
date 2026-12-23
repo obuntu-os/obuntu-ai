@@ -131,11 +131,16 @@ def check() -> int:
 
 
 def down() -> int:
-    names = [n for n in pod("ps", "-a", "--format", "{{.Names}}").stdout.split() if n.startswith("osworld_")]
-    if names:
-        pod("rm", "-f", "-t", "5", "--depend", *names)
-    left = [n for n in pod("ps", "-a", "--format", "{{.Names}}").stdout.split() if n.startswith("osworld_")]
-    print(f"{len(names) - len(left)} containers removed", *left)
+    def ours() -> list[str]:
+        return [n for n in pod("ps", "-a", "--format", "{{.Names}}").stdout.split() if n.startswith("osworld_")]
+
+    first = left = ours()
+    for _ in range(4):   # `rm` stops at a container that another one still depends on
+        if not left:
+            break
+        pod("rm", "-f", "-t", "5", "--depend", *left)
+        left = ours()
+    print(f"{len(first) - len(left)} containers removed", *left)
     return len(left)
 
 
