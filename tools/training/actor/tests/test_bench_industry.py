@@ -107,3 +107,41 @@ class ConfidenceStagesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RetryTests(unittest.TestCase):
+    def test_stall_is_retried_and_http_error_is_not(self):
+        import urllib.error
+
+        calls = []
+
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def stall_once(req, timeout):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise TimeoutError("timed out")
+            return Reply(b'{"ok": 1}')
+
+        self.assertEqual(BI.post_json_retry("http://x", b"{}", wait_s=0, opener=stall_once), {"ok": 1})
+        self.assertEqual(len(calls), 2)
+
+        def always_stall(req, timeout):
+            raise TimeoutError("timed out")
+
+        with self.assertRaises(TimeoutError):
+            BI.post_json_retry("http://x", b"{}", wait_s=0, attempts=2, opener=always_stall)
+
+        def bad_request(req, timeout):
+            calls.append("http")
+            raise urllib.error.HTTPError("http://x", 400, "bad", {}, None)
+
+        calls.clear()
+        with self.assertRaises(urllib.error.HTTPError):
+            BI.post_json_retry("http://x", b"{}", wait_s=0, opener=bad_request)
+        self.assertEqual(calls, ["http"])

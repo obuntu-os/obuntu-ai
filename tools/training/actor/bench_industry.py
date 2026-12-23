@@ -27,6 +27,7 @@ import pathlib
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -357,11 +358,30 @@ class ServerBackend:
                 ],
             }],
         }).encode()
-        req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=180) as r:
-            data = json.loads(r.read())
+        data = post_json_retry(self.url, body)
         ch = data["choices"][0]
         return str(ch["message"]["content"] or ""), digit_confidence((ch.get("logprobs") or {}).get("content") or [])
+
+
+def post_json_retry(url: str, body: bytes, timeout: float = 180, attempts: int = 3, wait_s: float = 10,
+                    opener: Any = None) -> dict[str, Any]:
+    """POST and parse JSON; a stalled or dropped request is sent again.
+
+    A greedy reply with a fixed seed does not depend on the attempt, so a retry cannot change a score. Without it,
+    one stall under memory pressure ended a 4-hour benchmark run (2026-12-23).
+    """
+    opener = opener or urllib.request.urlopen
+    for k in range(attempts):
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        try:
+            with opener(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except (TimeoutError, ConnectionError, urllib.error.URLError) as e:
+            if isinstance(e, urllib.error.HTTPError) or k == attempts - 1:
+                raise
+            print(f"[server] {type(e).__name__}: retry {k + 1} of {attempts - 1}", file=sys.stderr, flush=True)
+            time.sleep(wait_s)
+    raise AssertionError("unreachable")
 
 
 def digit_confidence(tokens: list[dict[str, Any]]) -> float:
