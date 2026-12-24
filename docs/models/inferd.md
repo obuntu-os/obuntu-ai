@@ -33,8 +33,15 @@ Without the early exit, inferd was 1.10x to 1.26x as fast as llama-server on 120
   zoom when that answer has a confidence of at least 0.35.
 - **Side effect found in the Gym:** picture-first plans say "done" too early (24 of 40 tasks, 7 before). Asking the
   text-first plan to confirm "done" brought it to 11 of 40, against 7 for its own baseline (p = 0.34).
+- **79-task Gym check (Balanced mode, on top of four harness fixes):** `train-C2gate` passed 21 / 79 (26.6%) against
+  23 / 79 (29.1%) for `train-C1fix4` (5 wins / 7 losses, p = 0.77; `train-C1base` was 18 / 79). False "done" dropped to
+  18 / 79 (22 in `C1fix4`, p = 0.45), and pure pointing tasks improved (`gen-pixel-switches` 3 / 3 vs 1 / 3), but
+  picture-first planning regressed multi-step actions (failed `type` calls rose from 11 / 93 to 16 / 50; clicks with a
+  visible pixel change were 66.2% vs 69.8%). `exp/pilot-click-goal-first` was not merged.
 
 ## Settings tried on the new click flow (inferd `--guess 10`)
+
+At 30 W (Cool mode):
 
 | Change | n | Hit rate (baseline on the same screens) | Mean per click | Verdict |
 |---|---|---|---|---|
@@ -47,12 +54,26 @@ Without the early exit, inferd was 1.10x to 1.26x as fast as llama-server on 120
 
 Changes that look safe one at a time are not safe together: test the combination.
 
+In Balanced mode (55–75 W, GPU 70.6–72.5 °C across 6 interleaved shards, n = 741):
+
+| Setup | Hit rate (vs `base60`, wins / losses) | Mean per click | Plan / point / zoom | VRAM | Verdict |
+|---|---|---|---|---|---|
+| `base60` (current libs, 1024 min tokens) | 62.08% (exact match to 30 W `base`) | 2155 ms (-512 ms vs 30 W) | 1370 / 208 / 993 ms | 3760 MiB | baseline |
+| `hybrid` (640 main, ~1040 zoom) | 61.81% (-0.27 pt, 26 / 28, p = 0.89) | 2017 ms (-137 ± 40 ms) | 1123 / 207 / 989 ms | 3760 MiB | safe |
+| `hybridnew` (`hybrid` + llama.cpp b13589) | 61.81% (-0.27 pt, 27 / 29, p = 0.89) | 1815 ms (-340 ± 36 ms) | 1017 / 200 / 817 ms | 3754 MiB | best speed within 1 pt |
+
+In Balanced mode, updating llama.cpp to b13589 saved ~202 ms per click (more than double its 86 ms gain at 30 W) with no
+accuracy drop. Note VRAM: `inferd` with 2 × 4096 q8_0 KV slots uses 3760 MiB vs 3430 MiB for `llama-server` (+330 MiB);
+`--cache-type q4_0` brings `inferd` to 3472 MiB.
+
 ## Where the time goes
 
 A plan call at 30 W: vision encode 434 ms, image prefill 560 ms, decode about 23 ms per token. The GPU was at its power
 limit, not waiting for the engine. With plain llama.cpp b13589 (n = 5), raising the limit from 30 W to 55 W (cooling mode
 Balanced) took decode at 2600 tokens of context from 41.8 to 74.3 tokens/s and a 2116-token prefill from 2193 to 3092
-tokens/s. No custom GPU kernel was written: at 30 W none was likely to pay off.
+tokens/s. At 44 W (Balanced, empty context, n = 5), IQ4_XS decoded at 84.6 tokens/s (2.10 GB) vs 72.4 tokens/s (2.26 GB)
+for Q4_K_S, so IQ4_XS stays the fastest quantization tested. No custom GPU kernel was written: at 30 W none was likely
+to pay off.
 
 `--guess` is exact in intent (the model's own choice always decides) but not bit-identical: on CPU the changed batch shape
 moved close digit choices on 3 of 4 screens. Without it, chat answers matched llama-server on 4 of 4 with
