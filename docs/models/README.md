@@ -160,6 +160,8 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 
 ## Actor Pro A/B results
 
+[`inferd.md`](inferd.md): obuntu-inferd against llama-server, the click-prompt findings and the settings that failed (2026-12-24).
+
 [`actor-pro-ab.md`](actor-pro-ab.md): paired OSWorld-G comparison of the shipped Actor Pro against imatrix and GRPO v2 variants (2026-12-21). Neither beat the shipped model.
 
 ## Efficiency & Training Roadmap
