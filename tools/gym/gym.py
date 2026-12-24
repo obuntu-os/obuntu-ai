@@ -233,10 +233,13 @@ class VmBackend:
         # install tasks would fail at random. This VM is thrown away, so stop them (they stop between packages).
         self.run("sudo -n systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service "
                  "apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1; true", timeout=300)
-        # The base image boots into its first-run welcome terminal, which keeps focus (a fullscreen or
-        # float dispatch lands on it). Mark first boot done and close it, so every task starts on a plain desktop.
-        self.run('d="${XDG_STATE_HOME:-$HOME/.local/state}/obuntu"; mkdir -p "$d" && touch "$d/first-boot-done"; '
-                 "hyprctl dispatch closewindow 'title:^(Welcome to Obuntu.*)$' >/dev/null; sleep 1; true", timeout=60)
+        # The base image boots into its first-run windows. The old welcome is a terminal; the newer "Set up your Obuntu"
+        # and "Welcome" are modal forms that cover every app and hold the keyboard, and whether they win the race with
+        # this code varies from boot to boot. Close them, and never start measuring on a covered desktop.
+        self.run("hyprctl dispatch closewindow 'title:^(Welcome to Obuntu.*)$' >/dev/null; true", timeout=60)
+        rc, out = self.run(gymctl("plain-desktop"), timeout=90)
+        if rc != 0:
+            raise RuntimeError(f"the guest's desktop is not clear for a run: {out.strip()[-200:]}")
         # no "choose a password for the new keyring" prompt in front of the browser (best effort)
         V.ssh(self.vm_dir, self.clone, ["env", "OBUNTU_DATAGEN_DISPOSABLE=1", "python3", "gym/guest/gym_guest.py",
                                         "browser-prep"], check=False, timeout=60)
@@ -504,7 +507,8 @@ def run_task(task: dict[str, Any], backend: Any, *, agent: str, attempts: int, o
                     row["perturb"] = json.loads(pout.strip().splitlines()[-1]) if rc == 0 else {}
                 except (json.JSONDecodeError, IndexError):
                     row["perturb"] = {}
-            for cmd in task["setup"]:
+            # plain-desktop first: a shell form left open would cover this task's apps
+            for cmd in (gymctl("plain-desktop"), *task["setup"]):
                 rc, _ = backend.run(cmd, timeout=180)
                 if rc != 0:
                     row.update(status="setup_failed", success=False, reward=0.0, detail=f"setup failed (rc={rc}): {cmd}")

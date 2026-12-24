@@ -52,6 +52,7 @@ import time
 import urllib.parse
 import urllib.request
 import zlib
+from typing import Any, Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 GYM_HOME = HERE.parent
@@ -148,6 +149,51 @@ def _kill_group(p: subprocess.Popen) -> None:
             time.sleep(0.1)
     if p.poll() is None:
         p.wait(timeout=5)
+
+
+FORM_LAYER = "obuntu-form"   # the shell's modal form: it dims the screen and holds the keyboard until answered
+SHELL_CFG = "/usr/share/obuntu/quickshell/shell.qml"
+FIRST_RUN = ("obuntu-first-boot", "obuntu-apps-setup", "obuntu-form")
+
+
+def form_open(layers: Any) -> bool:
+    """Is the shell's modal form on screen? `layers` is `hyprctl layers -j`."""
+    return any(l.get("namespace") == FORM_LAYER for mon in (layers or {}).values()
+               for lvl in (mon.get("levels") or {}).values() for l in lvl or [])
+
+
+def plain_desktop(layers: Callable[[], Any], close: Callable[[], None], *, wait: float = 30.0, still: float = 3.0,
+                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> bool:
+    """Close any first-run or left-over form, and say whether the desktop then stays clear for `still` seconds.
+    A form that opens during the wait (first boot races with us) is closed too."""
+    end, clear = clock() + wait, None
+    close()
+    while clock() < end:
+        if form_open(layers()):
+            clear = None
+            close()
+        else:
+            clear = clock() if clear is None else clear
+            if clock() - clear >= still:
+                return True
+        sleep(0.5)
+    return False
+
+
+def close_forms(env: dict[str, str]) -> None:
+    """End the first-run scripts (parents first, so none opens the next form), then dismiss what is on screen."""
+    state = pathlib.Path(env.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "obuntu"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "first-boot-done").touch()
+    for name in FIRST_RUN:
+        subprocess.run(["pkill", "-f", f"/{name}( |$)"], env=env, check=False)
+    user = pathlib.Path(env.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "quickshell/obuntu/shell.qml"
+    cfg = str(user) if user.is_file() else SHELL_CFG   # the same choice obuntu-form makes
+    try:
+        subprocess.run(["qs", "-p", cfg, "ipc", "call", "form", "cancel"], env=env, check=False, timeout=10,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass   # plain_desktop looks again and reports what is still there
 
 
 def png_bytes(w: int, h: int, rgb: tuple[int, int, int] = (70, 130, 180)) -> bytes:
@@ -424,6 +470,10 @@ def main(argv: list[str]) -> int:
     if cmd == "type":
         r = subprocess.run(["wtype", "--", " ".join(args)], env=s.env, timeout=120)
         return r.returncode
+    if cmd == "plain-desktop":
+        ok = plain_desktop(lambda: s.hypr("layers"), lambda: close_forms(s.env))
+        print("clear" if ok else "a form still covers the desktop")
+        return 0 if ok else 1
     if cmd == "clients":
         print(json.dumps(sorted(c.get("address", "") for c in s.hypr("clients") or [])))
         return 0
