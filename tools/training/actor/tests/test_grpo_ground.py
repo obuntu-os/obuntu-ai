@@ -140,7 +140,10 @@ class GrpoGroundTests(unittest.TestCase):
         self.assertAlmostEqual(GG.lr_multiplier(100, 100, warmup_steps=5, min_lr_ratio=0.2), 0.2)
 
     def test_adapter_ema_smooths_and_copies(self) -> None:
-        import torch
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
 
         p = torch.nn.Parameter(torch.tensor([1.0, 1.0]))
         named = [("lora.weight", p)]
