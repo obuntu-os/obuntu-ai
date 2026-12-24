@@ -58,6 +58,32 @@ class Eval(unittest.TestCase):
             self.assertTrue(4 <= a.shape[1] <= synth.MAXW)
             self.assertTrue(t and all(c in crops.CHARSET for c in t), t)
 
+    def test_synth_emits_ui_paths_and_punctuation(self):
+        s = synth.Synth(vocab=["colour", "organise", "settings"], labels=["Settings"], seed=11)
+        texts = [s.text() for _ in range(200)]
+        self.assertTrue(any("/" in t or t.startswith("~") for t in texts), texts[:8])
+        self.assertTrue(any(any(c in t for c in ".:%") for t in texts))
+        self.assertTrue(any("Ctrl" in t or "+" in t for t in texts))
+
+
+@unittest.skipUnless(HAVE, "numpy/Pillow not installed")
+class Mine(unittest.TestCase):
+    def test_deny_and_eval_only(self):
+        import tempfile
+        import mine_crops
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)
+            (p / ".EVAL_ONLY").write_text("1")
+            self.assertTrue(mine_crops._eval_only(str(p / "x.json")))
+        a = np.zeros((32, 10), np.uint8)
+        self.assertEqual(len(mine_crops.crop_hash(a)), 40)
+
+    def test_interesting_flags(self):
+        import mine_crops
+        self.assertTrue(mine_crops._interesting("Save as...", 80, 16, {"punct"}))
+        self.assertTrue(mine_crops._interesting("~/Documents/notes.txt", 180, 16, {"path"}))
+        self.assertFalse(mine_crops._interesting("Save", 40, 16, {"path"}))
+
 
 if __name__ == "__main__":
     unittest.main()
