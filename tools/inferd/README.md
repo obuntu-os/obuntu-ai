@@ -34,3 +34,5 @@ CPU the changed batch shape moved close digit choices on 3 of 4 screens; without
 | `obuntu_inferd.cpp` | model, KV slots, cascade, socket server |
 
 Compare engines with `tools/bench/engine_ab.py`; `bench_industry.py --inferd SOCKET` runs one suite.
+
+Results: [docs/models/inferd.md](../../docs/models/inferd.md).
