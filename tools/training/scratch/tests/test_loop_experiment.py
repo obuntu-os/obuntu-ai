@@ -78,6 +78,47 @@ class LoopExperimentTests(unittest.TestCase):
         self.assertEqual(nogate.gate_means(), [])
         self.assertEqual(tuple(nogate(x).shape), (2, 10, 64))
 
+    def test_sample_dory_depth_respects_bounds(self) -> None:
+        import random
+
+        rng = random.Random(0)
+        ks = [LE.sample_dory_depth(rng, max_k=4, one_loop_prob=0.10) for _ in range(200)]
+        self.assertTrue(all(1 <= k <= 4 for k in ks))
+        self.assertGreater(ks.count(1), 40)
+
+    @unittest.skipUnless(HAS_TORCH_TF, "torch/transformers not installed")
+    def test_dory_loop_zero_init_identity_and_depth_distill(self) -> None:
+        import torch
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        cfg = LlamaConfig(
+            vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=6,
+            num_attention_heads=2, num_key_value_heads=2, max_position_embeddings=64,
+            rms_norm_eps=1e-5, tie_word_embeddings=True,
+        )
+        torch.manual_seed(0)
+        lm = LlamaForCausalLM(cfg).eval()
+        x = torch.randint(0, 64, (2, 10))
+        with torch.no_grad():
+            base_logits = lm(input_ids=x).logits
+
+        dory = LE.DoryLoopedLlama(lm, prelude=2, loop=2, max_k=3).eval()
+        # Zero-init loop conditioning means k=1 retrofit is bit-for-bit identical to the base model!
+        with torch.no_grad():
+            k1_logits = dory(x, k=1)
+        self.assertTrue(torch.allclose(base_logits, k1_logits, atol=1e-5))
+
+        # Depth distillation from k=2 (detached teacher) to k=1 (student) backprops cleanly
+        dory.train()
+        lg_s = dory(x, k=1)
+        with torch.no_grad():
+            lg_t = dory(x, k=2)
+        loss = LE.depth_distill_loss(lg_s, lg_t)
+        self.assertGreaterEqual(float(loss.detach()), 0.0)
+        loss.backward()
+        self.assertIsNotNone(dory.loop_cond.fc2.weight.grad)
+        self.assertIsNotNone(dory.coda_cond.fc2.weight.grad)
+
 
 if __name__ == "__main__":
     unittest.main()
