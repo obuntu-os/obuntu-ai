@@ -2,7 +2,26 @@
 
 Status: **v1 trained here; v2 and later are shipped and wired into voice, Pilot and the AI router** (feature `obuntu-model-router`, Experimental). The numbers below are for v1; later versions are published as `model-s1-vN` releases. Weights are not in git.
 
-> **v3.1 (current)** is v3 with fused attention (`tools/training/fuse_int8_attention.py`): the same weights, exactly equal scores on 9,317 requests, 22-25% less time. Release `model-s1-v3.1`.
+> **v4 (current, installed locally & release `model-s1-v4`):** Same 23.1 MB fused `QAttention` int8 MiniLM architecture and ~1 ms CPU speed, trained with three additions: (1) `intent-kinds` train split (`2,993` rows) + `3,205` strictly decontaminated synthetic colloquial paraphrases, disjoint lexical traps, in-app contrasts and multi-step chains (`tools/datasets/gen_s1_synth.py`, 0 overlap across 16,874 held-out texts); (2) 3-seed teacher ensemble soft-label distillation (`tools/training/s1_rlvr.py`); and (3) Stage-2 exact analytical RLVR (closed-form expected verifiable reward penalising `false_act`, `wrong_act` and `unsafe_misroutes` with a KL anchor), finished as a 50/50 same-basin soup of the 3-seed soup and born-again KD model (`blend-soup50-kd50`). Verified `300/300` exact route and intent match with AVX-VNNI hidden (`tools/bench/novnni/novnni.c`, max prob diff `0.0091`).
+>
+> Paired exact McNemar comparison against shipped `v3.1` (`2026-12-24`, `tools/training/scratch/eval_s1_sets.py`, `intent_kinds_eval.py`, `gen_voice_eval.py`):
+>
+> | Held-out set | n | v3.1 | **v4** | Delta | Paired w/l (McNemar p) |
+> |---|---:|---:|---:|---:|---|
+> | **6-set macro route acc** | 12,794 | 90.14% | **91.16%** | **+1.02** | pooled 286 / 240 (**p = 0.0497**) |
+> | Obuntu test (route / intent) | 1,001 | 98.90% / 91.71% | 98.50% / **92.98%** | −0.40 / **+1.27** | route 1 / 5 (p = 0.22) |
+> | Everyday phrasing (route / intent) | 70 | 77.14% / 62.50% | **81.43%** / **67.50%** | **+4.29 / +5.00** | route 5 / 2 (p = 0.45) |
+> | SLURP test | 2,972 | 90.04% | **91.02%** | **+0.98** | 85 / 56 (**p = 0.018**) |
+> | MASSIVE held-out | 2,360 | 89.53% | **90.72%** | **+1.19** | 71 / 43 (**p = 0.011**) |
+> | HWU64 test | 995 | 92.96% | **93.27%** | +0.30 | 25 / 22 (p = 0.77) |
+> | CLINC150 test | 5,396 | 92.25% | 92.01% | −0.24 | 99 / 112 (p = 0.41) |
+> | 6-set bad auto-actions (`false_act` + `wrong_act`) | 12,794 | 50 + 64 = 114 | **54 + 49 = 103** | **−11** | 0 unsafe misroutes |
+> | `intent-kinds` held-out (`kind_acc` / `open_app` misuse) | 1,200 | 22.1% / 1.2% (15) | **44.2% / 0.0% (0)** | **+22.1 / −15** | `in_app` 56.9→83.3%, `open_url` 6.7→95.8% |
+> | `voice_test` lexical traps & chat (no false `act`) | 980 | 51.22% (478 false) | **88.47% (113 false)** | **+37.24** | 370 / 5 (**p = 1.6e-102**) |
+>
+> The same distillation + RLVR recipe on the 17.5 MB 100% from-scratch MIT encoder (`obuntu-enc` v6-KD soup) also improved `intent-kinds` (`39.2–42.9%`, 0.2–0.3% misuse) and cut `voice_test` false actions from ~478 to 277, reaching `90.06%` 6-set macro (`everyday` 80.0%, `fa=49`), but still trails MiniLM v4 on real public sets (`clinc150` 91.09%, `slurp` 89.67%), so MiniLM v4 ships.
+>
+> **v3.1** is v3 with fused attention (`tools/training/fuse_int8_attention.py`): the same weights, exactly equal scores on 9,317 requests, 22-25% less time. Release `model-s1-v3.1`.
 >
 > **v3.** Adds the text of real public request datasets (SLURP, MASSIVE, HWU64, CLINC150, Snips; train/dev splits only) so S1 learns what is *not* a one-step command. Same int8 ONNX format, runner and slot code; install with `obuntu-model-fetch s1` (release `model-s1-v3`). Compared with v2 on identical held-out rows (exact-text overlap with training removed; gate 0.5; `tools/bench/s1_compare.py`):
 >
