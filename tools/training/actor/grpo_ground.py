@@ -43,10 +43,15 @@ def compute_grounding_reward(
     bbox_norm: tuple[float, float, float, float],
     width: int = 1000,
     height: int = 1000,
+    reward_mode: str = "exp",
 ) -> tuple[float, bool]:
-    """Compute verifiable geometric reward in [-0.5, 1.5] and exact inside-box hit flag.
+    """Compute verifiable geometric reward and exact inside-box hit flag.
 
     `bbox_norm` is (x0, y0, x1, y1) normalized to [0, 1].
+    `reward_mode`:
+      - "exp"      : 0.2 format + 1.0 hit + 0.3 * exp(-4 * dist) in [-0.5, 1.5]
+      - "gaussian" : GUI-G2 box-scaled Gaussian shaping so small icons pull tightly toward center
+                     (0.2 format + 1.0 hit + 0.25 * exp(-0.5*((dx/rx)^2+(dy/ry)^2)) + 0.15 * exp(-4*dist))
     """
     pt = BI.parse_point_1000(reply, width, height)
     if pt is None:
@@ -57,8 +62,17 @@ def compute_grounding_reward(
     cx = 0.5 * (x0 + x1)
     cy = 0.5 * (y0 + y1)
     dist = math.hypot(px - cx, py - cy)
-    prox = 0.3 * math.exp(-4.0 * dist)
-    reward = 0.2 + (1.0 if hit else 0.0) + prox
+    if reward_mode == "gaussian":
+        rx = max(0.02, 0.5 * (x1 - x0))
+        ry = max(0.02, 0.5 * (y1 - y0))
+        dx = (px - cx) / rx
+        dy = (py - cy) / ry
+        gauss = 0.25 * math.exp(-0.5 * (dx * dx + dy * dy))
+        far = 0.15 * math.exp(-4.0 * dist)
+        reward = 0.2 + (1.0 if hit else 0.0) + gauss + far
+    else:
+        prox = 0.3 * math.exp(-4.0 * dist)
+        reward = 0.2 + (1.0 if hit else 0.0) + prox
     return round(reward, 5), hit
 
 
@@ -208,6 +222,10 @@ def main(argv=None) -> int:
                     help="std = vanilla GRPO; none = Dr. GRPO (no std division)")
     ap.add_argument("--loss-agg", choices=["seq-mean", "token-sum"], default="seq-mean",
                     help="seq-mean = vanilla GRPO; token-sum = Dr. GRPO (no length normalisation)")
+    ap.add_argument("--reward-mode", choices=["exp", "gaussian"], default="exp",
+                    help="exp = original exp(-4*dist); gaussian = GUI-G2 box-scaled Gaussian shaping")
+    ap.add_argument("--gen-batch", type=int, default=2,
+                    help="rollout generation micro-batch size (2 fits 4B QLoRA and 2B bf16 on 8 GB)")
     ap.add_argument("--max-new-tokens", type=int, default=20)
     ap.add_argument("--max-pixels", type=int, default=960 * 540,
                     help="processor max_pixels for rollouts; inference runs at ~1.35M (train_actor default), "
@@ -309,7 +327,7 @@ def main(argv=None) -> int:
         rem = a.group_size
         with torch.no_grad():
             while rem > 0:
-                mb = min(2, rem)
+                mb = min(max(1, a.gen_batch), rem)
                 g_out = model.generate(
                     **inp,
                     do_sample=True,
@@ -335,7 +353,7 @@ def main(argv=None) -> int:
         for ids_c in comp_ids:
             with proc_lock:
                 rep = proc.decode(ids_c, skip_special_tokens=True).strip()
-            r_val, is_hit = compute_grounding_reward(rep, row["bbox"])
+            r_val, is_hit = compute_grounding_reward(rep, row["bbox"], reward_mode=a.reward_mode)
             rewards.append(r_val)
             hits.append(int(is_hit))
         hit_hist.append(max(hits))
@@ -416,6 +434,7 @@ def main(argv=None) -> int:
         "rows": len(train_rows),
         "adv_scale": a.adv_scale,
         "loss_agg": a.loss_agg,
+        "reward_mode": a.reward_mode,
         "kl_beta": a.kl_beta,
         "hit_first_100": round(sum(mean_hist[:100]) / max(1, len(mean_hist[:100])), 4),
         "hit_last_100": round(sum(mean_hist[-100:]) / max(1, len(mean_hist[-100:])), 4),
