@@ -26,6 +26,12 @@ class LoopExperimentTests(unittest.TestCase):
             LE.loop_effective_layers(6, 4, 3, 2)
 
     @unittest.skipUnless(HAS_TORCH_TF, "torch/transformers not installed")
+    def test_cli_help_does_not_crash(self) -> None:
+        with self.assertRaises(SystemExit) as cm:
+            LE.main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+
+    @unittest.skipUnless(HAS_TORCH_TF, "torch/transformers not installed")
     def test_damp_gate_init_matches_glm54(self) -> None:
         import torch
 

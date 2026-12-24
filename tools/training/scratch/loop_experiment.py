@@ -367,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--arms", default=",".join(ALL_ARMS))
     ap.add_argument("--seeds", default="0,1")
-    ap.add_argument("--base-tokens", type=float, default=44e6, help="Pretraining tokens for +10% FLOP budget")
+    ap.add_argument("--base-tokens", type=float, default=44e6, help="Pretraining tokens for the extra-FLOPs budget")
     ap.add_argument("--extra-flops-frac", type=float, default=0.10, help="Continued training FLOP share (GLM-5.4: 0.10)")
     ap.add_argument("--prelude", type=int, default=2)
     ap.add_argument("--loop", type=int, default=2)
