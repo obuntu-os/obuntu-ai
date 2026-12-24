@@ -34,6 +34,7 @@ import torch.nn.functional as F
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
+import s1_rlvr  # noqa: E402
 import train_s1 as T  # noqa: E402  (load_examples, evaluate, batches, ROUTES/PERCEPTION/JOBS, pick_device)
 from gpu_meter import fused_adamw_kwargs  # noqa: E402
 from model import EncConfig, Encoder, mean_pool  # noqa: E402
@@ -181,12 +182,25 @@ def main(argv=None) -> int:
     ap.add_argument("--intent-kinds", type=pathlib.Path, default=None,
                     help="opt-in: folder from tools/datasets/gen_intent_kinds.py (TRAIN rows added, held-out decontaminated)")
     ap.add_argument("--intent-kinds-weight", type=int, default=1, help="--intent-kinds: copies of each added row")
+    ap.add_argument("--extra-data", type=pathlib.Path, action="append", default=[],
+                    help="opt-in: extra JSONL training rows (e.g. gen_s1_synth.py)")
+    ap.add_argument("--extra-weight", type=int, default=1)
+    ap.add_argument("--teacher-logits", type=pathlib.Path, default=None,
+                    help="opt-in: cached teacher logits .pt for offline soft-label KD")
+    ap.add_argument("--kd-alpha", type=float, default=0.5)
+    ap.add_argument("--kd-temp", type=float, default=2.0)
+    ap.add_argument("--rlvr-epochs", type=int, default=0, help="Stage-2 exact analytical RLVR epochs")
+    ap.add_argument("--rlvr-lr", type=float, default=2e-5)
+    ap.add_argument("--rlvr-kl", type=float, default=0.35)
+    ap.add_argument("--rlvr-false-act-pen", type=float, default=3.0)
+    ap.add_argument("--rlvr-wrong-act-pen", type=float, default=2.5)
+    ap.add_argument("--rlvr-unsafe-pen", type=float, default=6.0)
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args(argv)
     torch.manual_seed(a.seed)
     rng = random.Random(a.seed)
     device = T.pick_device(a.device)
-    decontam.guard_paths([a.data])
+    decontam.guard_paths([a.data, *a.extra_data])
     a.heldout = a.heldout or [pathlib.Path("/root/obuntu-models/s1-heldout")]
     if a.intent_kinds:
         a.heldout.append(a.intent_kinds / "heldout")
@@ -194,9 +208,14 @@ def main(argv=None) -> int:
         if not (h / decontam.MARKER).exists():
             raise SystemExit(f"{h} is not an EVAL_ONLY folder: run decontam_sets.py first")
     ex, intents, acts = T.load_examples(a.data)
+    valid_intents = set(intents)
     if a.intent_kinds:
         n_ik = add_intent_kinds(ex, intents, a.intent_kinds, a.intent_kinds_weight)
         print(json.dumps({"intent_kinds": {"rows": n_ik, "weight": a.intent_kinds_weight}}), flush=True)
+    for ep_path in a.extra_data:
+        erows = [r for r in T.read_jsonl(ep_path) if r.get("intent", "none") in valid_intents]
+        ex["train"] += [r for r in erows for _ in range(max(1, a.extra_weight))]
+        print(json.dumps({"extra_data": {"path": str(ep_path), "rows": len(erows), "weight": a.extra_weight}}), flush=True)
     dc = decontam.Decontaminator(a.heldout)
     n_before = len(ex["train"])
     ex["train"] = [r for r in ex["train"] if dc.keep({"text": r["text"]})]
@@ -214,7 +233,11 @@ def main(argv=None) -> int:
     model, cfg = build(a.enc, len(intents), tok.vocab_size)
     model.to(device)
     ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()} if a.ema > 0 else None
-    train = [r for r in ex["train"] for _ in range(1 if r["route"] == "act" else a.non_act_weight)]
+    t_index, t_heads = s1_rlvr.load_teacher_cache(a.teacher_logits) if a.teacher_logits else (None, None)
+    train = [
+        r for r in ex["train"]
+        for _ in range(1 if (r["route"] == "act" or r.get("origin")) else a.non_act_weight)
+    ]
     groups, max_lrs = param_groups_llrd(model, a.lr, a.head_mult, a.llrd)
     opt = torch.optim.AdamW(groups, weight_decay=0.01, **fused_adamw_kwargs(groups))
     steps = a.epochs * ((len(train) + a.bs - 1) // a.bs)
@@ -231,7 +254,7 @@ def main(argv=None) -> int:
     for ep in range(a.epochs):
         model.train()
         tot = torch.zeros((), dtype=torch.float64, device=device)   # GPU-side epoch loss; read once per epoch
-        for _, enc, y in T.batches(train, tok, lab, a.bs, True, rng):
+        for chunk, enc, y in T.batches(train, tok, lab, a.bs, True, rng):
             ids = enc["input_ids"].to(device)
             mask = enc["attention_mask"].to(device)
             y = {k: v.to(device) for k, v in y.items()}
@@ -249,6 +272,14 @@ def main(argv=None) -> int:
                 loss = _task_loss(out1, y)
                 if a.supcon > 0:
                     loss = loss + a.supcon * supcon_loss(emb1, y["intent"], ignore_index=none_intent_id)
+            if t_index is not None and t_heads is not None:
+                matched = [(bi, t_index[r["text"]]) for bi, r in enumerate(chunk) if r["text"] in t_index]
+                if matched:
+                    b_idx = torch.tensor([m[0] for m in matched], device=device)
+                    t_idx = torch.tensor([m[1] for m in matched], dtype=torch.long)
+                    s_sub = tuple(t[b_idx] for t in out1)
+                    t_sub = tuple(t_heads[k][t_idx].to(device) for k in ("route", "perception", "job", "intent"))
+                    loss = (1.0 - a.kd_alpha) * loss + a.kd_alpha * s1_rlvr.s1_kd_loss(s_sub, t_sub, temp=a.kd_temp)
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -280,6 +311,61 @@ def main(argv=None) -> int:
         if score > best:
             best, best_state = score, cand_state
     model.load_state_dict(best_state)
+    rlvr_log = []
+    if a.rlvr_epochs > 0:
+        ref_model = S1Scratch(EncConfig(**cfg), len(intents)).to(device)
+        ref_model.load_state_dict(best_state)
+        ref_model.eval()
+        for p in ref_model.parameters():
+            p.requires_grad_(False)
+        safe_mask = s1_rlvr.build_safe_intent_mask(intents, acts, device)
+        act_route_id = lab["route"]["act"]
+        rl_rows = ex["train"]
+        rl_opt = torch.optim.AdamW(model.parameters(), lr=a.rlvr_lr, weight_decay=0.01)
+        rl_steps = a.rlvr_epochs * ((len(rl_rows) + a.bs - 1) // a.bs)
+        rl_sched = torch.optim.lr_scheduler.CosineAnnealingLR(rl_opt, T_max=max(1, rl_steps))
+        best_rl_score, best_rl_state = best, best_state
+        for ep in range(a.rlvr_epochs):
+            model.train()
+            rew_sum = kl_sum = fa_sum = wa_sum = 0.0
+            n_b = 0
+            for chunk, enc, y in T.batches(rl_rows, tok, lab, a.bs, True, rng):
+                ids, mask = enc["input_ids"].to(device), enc["attention_mask"].to(device)
+                y_r = y["route"].to(device)
+                y_i = y["intent"].to(device)
+                y_c = torch.tensor([r.get("safety", "safe") != "safe" for r in chunk], dtype=torch.bool, device=device)
+                with torch.no_grad():
+                    ref_out = ref_model(ids, mask)
+                cur_out = model(ids, mask)
+                loss, st = s1_rlvr.rlvr_expected_reward_loss(
+                    cur_out, ref_out, y_r, y_i, y_c, safe_mask,
+                    act_route_id=act_route_id, none_intent_id=none_intent_id,
+                    false_act_pen=a.rlvr_false_act_pen, wrong_act_pen=a.rlvr_wrong_act_pen,
+                    unsafe_pen=a.rlvr_unsafe_pen, kl_beta=a.rlvr_kl,
+                )
+                rl_opt.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                rl_opt.step()
+                rl_sched.step()
+                rew_sum += st["exp_reward"]; kl_sum += st["kl"]
+                fa_sum += st["p_false_act"]; wa_sum += st["p_wrong_act"]; n_b += 1
+            dev = T.evaluate(model, ex["dev"], tok, lab, inv, acts, device)
+            rscore = dev["route_acc"] + dev["intent_acc"] - 0.02 * dev["unsafe_misroutes"]
+            entry = {
+                "rlvr_epoch": ep + 1,
+                "exp_reward": round(rew_sum / max(1, n_b), 4),
+                "kl": round(kl_sum / max(1, n_b), 4),
+                "p_false_act": round(fa_sum / max(1, n_b), 5),
+                "p_wrong_act": round(wa_sum / max(1, n_b), 5),
+                **{k: dev[k] for k in ("route_acc", "intent_acc", "argv_exact", "unsafe_misroutes")},
+            }
+            rlvr_log.append(entry)
+            print(json.dumps(entry), flush=True)
+            if rscore >= best_rl_score - 0.002:
+                best_rl_score = max(best_rl_score, rscore)
+                best_rl_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        model.load_state_dict(best_rl_state)
     test = T.evaluate(model, ex["test"], tok, lab, inv, acts, device)
     a.out.mkdir(parents=True, exist_ok=True)
     torch.save({"state": model.state_dict(), "config": cfg}, a.out / "model.pt")
