@@ -8,6 +8,7 @@ All Obuntu models are trained on openly licensed public datasets and synthetic O
 |---|---|
 | Obuntu S1 v4 (command router, `all-MiniLM-L6-v2` + synthetic traps/paraphrases + ensemble KD + exact RLVR, fused `QAttention` int8, 23.1 MB) | `obuntu-model-fetch s1`, from the [`model-s1-v4`](https://github.com/obuntu-os/obuntu/releases/tag/model-s1-v4) release (`91.16%` 6-set macro, `44.2%` `intent-kinds` with `0` `open_app` misuse, `4.2×` fewer voice-trap misfires; see [obuntu-s1.md](obuntu-s1.md)) |
 | Obuntu Screen Vision v1 (Screen Det 0.2.0 + OCR) | `obuntu-model-fetch vision`, from the [`model-vision-v1`](https://github.com/obuntu-os/obuntu/releases/tag/model-vision-v1) release |
+| Obuntu Verifier v2 (post-action step & goal verifier) | `obuntu-model-fetch verifier`, from the [`model-verifier-v2`](https://github.com/obuntu-os/obuntu/releases/tag/model-verifier-v2) release |
 
 **The other models below are not published yet**, and neither are the `obuntu-model-*` APT packages. The catalog describes the current builds and their measured results; the from-scratch S1 in it is a newer build than the one you can download, and is not a clear improvement on it (see [cpu-speed.md](cpu-speed.md)). The plan is open weights: release assets on GitHub (`obuntu-os/obuntu-ai`, each under 2.0 GiB) and signed packages on `obuntu.dev`. Model weights are never committed to git.
 
@@ -19,7 +20,7 @@ All Obuntu models are trained on openly licensed public datasets and synthetic O
 | **Obuntu Actor Pointer** | `obuntu-model-actor-pointer` | ONNX (`int8`) | 12 MB | 17.2 MB (`obuntu-actor-pointer.int8.onnx`) | 100% from scratch (`obuntu-enc`) | Fast (`23.7 ms` CPU) AT-SPI2 / DOM UI element selector (`100.0%` on unseen apps) | MIT |
 | **Obuntu OCR** | `obuntu-model-ocr` | ONNX (`QDQ int8` AVX-VNNI) | 2.8 MB | 3.1 MB (`obuntu-ocr-rec.onnx`) | 100% from scratch (CRNN+CTC) | Screen text recogniser (`2.60 ms/crop` CPU, `88.88%` word acc, `2.12%` CER) | MIT |
 | **Obuntu Screen Det** | `obuntu-model-screen-det` | ONNX (`fp32`) | 5.5 MB | 6.0 MB (`obuntu-screen-det.onnx`) | 100% from scratch (CenterNet) | UI element bounding-box detector (`0.8316` F1 across 1,322 held-out screens; 3.2x faster on the CPU than 0.1.0, see [cpu-speed.md](cpu-speed.md)) | MIT |
-| **Obuntu Verifier** | `obuntu-model-verifier` | JSON weights | 4.1 KB | 5.3 KB (`obuntu-verifier.json`) | 100% from scratch | Post-action step-worked & goal-done verifier (`0.942` AUC, `0.5 ms` CPU) | MIT |
+| **Obuntu Verifier** | `obuntu-model-verifier` | JSON weights | 3.5 KB | 4.6 KB (`obuntu-verifier.json`) | 100% from scratch | Post-action step-worked & goal-done verifier (`0.9557` goal / `0.9387` step AUC, `98.0%` neg. precision, `< 1 ms` CPU) | MIT |
 | **Obuntu STT EN** | `obuntu-model-stt-en` | CTranslate2 (`int8`) | 127 MB | 161 MiB (`model.bin`) | `distil-whisper/distil-small.en` LoRA | Modular English speech-to-text specialist (`3.9–4.1×` realtime on CPU, `faster-whisper`) | MIT |
 | **Obuntu Actor Lite** | `obuntu-model-actor-lite` | GGUF (`Q4_K_M`) | 326 MB | 333 MiB (English-pruned) | `Qwen3-0.6B` LoRA | Ultra-lightweight pure-CPU text-element & desktop action actor (`1.30 s/step` CPU) | Apache-2.0 |
 | **Obuntu S2** | `obuntu-model-s2` | GGUF (`Q4_K_M`) | 1.0 GiB | 1.02 GiB (English-pruned) | `Qwen3.5-2B` LoRA | Multi-step desktop task planner & safety gate (`98.75%` `ask_ok` on 400 real tasks) | Apache-2.0 |
@@ -70,7 +71,7 @@ Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `G
 | **Obuntu S2** | 400 real held-out multi-step tasks + safety gate | **98.75% `ask_ok`** · **96% `hand_pass`** | `1.02 GiB` GGUF (`Q4_K_M`) |
 | **Obuntu OCR** | 5,226 held-out UI crops (Static QDQ INT8 AVX-VNNI) | **88.88% word acc** · **2.12% CER** (`4.7×` faster than FP32) | `2.60 ms/crop` pure CPU · `3.1 MB` ONNX |
 | **Obuntu Screen Det** | 1,322 held-out desktop screens | **0.8316 F1** | `6.0 MB` ONNX (`fp32`) |
-| **Obuntu Verifier** | Held-out Obuntu Gym step/goal deltas | **0.942 AUC** (`96.3%` negative precision) | `0.5 ms` pure CPU · `5.3 KB` JSON |
+| **Obuntu Verifier** | Held-out Obuntu Gym step/goal deltas | **0.9557 goal / 0.9387 step AUC** (`98.0%` negative precision, 3 vs 6 false alarms) | `< 1 ms` pure CPU · `4.6 KB` JSON |
 | **Obuntu STT EN** | Artificial Analysis `AA-WER` (`n=80` each) | LibriSpeech clean **4.66%** (`3.9× RT`), other **8.21%**, Earnings-22 **18.82%** | `161 MiB` MIT CTranslate2 int8 (3.98× smaller than 641 MB AGPL baseline) |
 | **Obuntu STT EN → Local 4B** | Artificial Analysis `Big Bench Audio` (`n=200`, 0 unparsed) | **69.00% overall** (`navigate 78%`, `web_of_lies 72%`, `object_counting 70%`, `formal_fallacies 56%`) | 100% offline (`4.09× RT` CPU STT + local CUDA0 JSON-constrained 4B) |
 
