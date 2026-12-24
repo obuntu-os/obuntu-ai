@@ -29,6 +29,8 @@ import subprocess
 import sys
 from typing import Any
 
+import specialist_mode as SM
+
 
 @dataclasses.dataclass(frozen=True)
 class HardwareProfile:
@@ -139,6 +141,44 @@ def onnx_kernel_flags(hw: HardwareProfile) -> tuple[str, ...]:
     threads = max(1, min(4, hw.cpu_cores // 2 if hw.cpu_cores >= 4 else hw.cpu_cores))
     isa = hw.simd[0] if hw.simd else "generic"
     return (f"ort_opt=ORT_ENABLE_ALL", f"intra_threads={threads}", f"simd={isa}", "provider=CPUExecutionProvider")
+
+
+def _hw_flags(hw: HardwareProfile) -> dict[str, tuple[str, ...]]:
+    cpu_hw = dataclasses.replace(hw, vram_mib=0)
+    return {
+        "onnx": onnx_kernel_flags(hw),
+        "llama_cpu": llama_kernel_flags(cpu_hw, vision=False),
+        "llama_gpu": llama_kernel_flags(hw, vision=False),
+        "llama_vision": llama_kernel_flags(hw, vision=True),
+        "stt": (f"cpu_threads={max(2, min(8, hw.cpu_cores // 2))}", "compute_type=int8"),
+    }
+
+
+def route_job(
+    job: str,
+    hw: HardwareProfile,
+    *,
+    has_structured_tree: bool = False,
+    pointer_conf: float = 0.0,
+    needs_vision: bool = False,
+    neon: bool | None = None,
+    neon_ready: bool | None = None,
+    local_vision: bool | None = None,
+    pointer_min_conf: float = 0.92,
+) -> SM.SpecialistDecision:
+    """Specialist mode: smallest local model that can do this job on this machine."""
+    return SM.decide(
+        job,
+        tier=select_tier(hw),
+        hw_flags=_hw_flags(hw),
+        has_structured_tree=has_structured_tree,
+        pointer_conf=pointer_conf,
+        pointer_min_conf=pointer_min_conf,
+        needs_vision=needs_vision,
+        neon=neon,
+        neon_ready=neon_ready,
+        local_vision=local_vision,
+    )
 
 
 def route_request(
@@ -258,14 +298,39 @@ def route_request(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--route", default="act", help="S1 route label (command|plan|act|verify)")
+    ap.add_argument("--job", default="", help="Specialist-mode job (speech|command|plan|pick|ground|verify|chat|code|...)")
     ap.add_argument("--structured", action="store_true", help="AT-SPI2 / Browser DOM element tree available")
     ap.add_argument("--pointer-conf", type=float, default=0.0, help="obuntu-actor-pointer top-1 softmax confidence")
     ap.add_argument("--vision", action="store_true", help="Visual screenshot grounding required")
     ap.add_argument("--audio", action="store_true", help="Spoken audio input")
+    ap.add_argument("--neon", action="store_true", help="Opt in to the optional local Neon neural layer")
+    ap.add_argument("--local-vision", action="store_true", help="Opt in to optional local Actor / Actor Pro vision")
     ap.add_argument("--screen-width", type=int, default=1920)
+    ap.add_argument("--describe", action="store_true", help="Print the specialist-mode catalog")
     a = ap.parse_args(argv)
 
+    if a.describe:
+        print(json.dumps(SM.describe(), indent=2))
+        return 0
+
     hw = detect_hardware()
+    if a.job or a.neon or a.local_vision:
+        job = a.job or ("speech" if a.audio else "pick" if a.route == "act" else a.route)
+        dec = route_job(
+            job, hw,
+            has_structured_tree=a.structured,
+            pointer_conf=a.pointer_conf,
+            needs_vision=a.vision,
+            neon=True if a.neon else None,
+            local_vision=True if a.local_vision else None,
+        )
+        print(json.dumps({
+            "hardware": dataclasses.asdict(hw),
+            "mode": "specialist",
+            "decision": dataclasses.asdict(dec),
+        }, indent=2))
+        return 0
+
     dec = route_request(
         s1_route=a.route,
         hw=hw,
