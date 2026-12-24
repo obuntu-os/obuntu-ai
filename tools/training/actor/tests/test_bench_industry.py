@@ -145,3 +145,47 @@ class RetryTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             BI.post_json_retry("http://x", b"{}", wait_s=0, opener=bad_request)
         self.assertEqual(calls, ["http"])
+
+
+class StrictOfficialTests(unittest.TestCase):
+    def test_polygon_takes_precedence_over_mimo_bbox(self):
+        # Diamond polygon inside [0,0,100,100]; corner (5,5) is inside mimo_bbox but OUTSIDE the polygon.
+        poly = [50.0, 0.0, 100.0, 50.0, 50.0, 100.0, 0.0, 50.0]
+        parsed = BI._parse_osworld_g_box("polygon", poly, mb=[0.0, 0.0, 100.0, 100.0])
+        assert parsed is not None
+        bbox, got_poly, is_ref = parsed
+        self.assertFalse(is_ref)
+        self.assertEqual(got_poly, poly)
+        item = {"bbox": bbox, "polygon": got_poly, "refusal": is_ref}
+        self.assertTrue(BI.hit_target((50.0, 50.0), item))
+        self.assertFalse(BI.hit_target((5.0, 5.0), item))
+
+    def test_official_osworld_g_refusal_scoring(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "official" / "images").mkdir(parents=True)
+            Image.new("RGB", (100, 100)).save(root / "official" / "images" / "a.png")
+            rows = [
+                {"id": "1", "image_path": "a.png", "instruction": "click ok", "box_type": "bbox", "box_coordinates": [40, 40, 20, 20], "GUI_types": ["Button"]},
+                {"id": "2", "image_path": "a.png", "instruction": "missing item", "box_type": "refusal", "box_coordinates": [0, 0, 0, 0], "GUI_types": ["Label"]},
+            ]
+            (root / "official" / "OSWorld-G.json").write_text(json.dumps(rows), encoding="utf-8")
+            items = BI.load_osworld_g(root, include_refusal=True)
+            self.assertEqual(len(items), 2)
+            self.assertEqual([it["split"] for it in items], ["bbox", "refusal"])
+            # Clicking on a refusal item is a strict miss; refusing (pt=None) is a hit and not unparsed
+            self.assertFalse(BI.hit_target((50.0, 50.0), items[1]))
+            self.assertTrue(BI.hit_target(None, items[1]))
+
+            class RefusingBackend:
+                def predict(self, im, instr, **kw):
+                    return "none" if "missing" in instr else "(500, 500)"
+
+            res = BI.run_suite("osworld-g", items, RefusingBackend())
+            self.assertEqual(res["n"], 2)
+            self.assertEqual(res["accuracy"], 1.0)
+            self.assertEqual(res["unparsed"], 0)
+            self.assertEqual(res["by_split"]["refusal"], [1.0, 1])

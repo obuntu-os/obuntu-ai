@@ -94,6 +94,8 @@ def point_in_polygon(pt: tuple[float, float] | None, poly: list[float]) -> bool:
 
 
 def hit_target(pt: tuple[float, float] | None, item: dict[str, Any]) -> bool:
+    if item.get("refusal"):
+        return pt is None
     if item.get("polygon"):
         return point_in_polygon(pt, item["polygon"])
     return point_in_bbox(pt, item["bbox"])
@@ -216,31 +218,72 @@ def load_screenspot_v2(root: pathlib.Path) -> list[dict[str, Any]]:
     return items
 
 
-def load_osworld_g(root: pathlib.Path) -> list[dict[str, Any]]:
+def _parse_osworld_g_box(
+    btype: str,
+    bc: Any,
+    mb: Any = None,
+) -> tuple[list[float], list[float] | None, bool] | None:
+    """Parse an OSWorld-G annotation strictly: polygons stay polygons, never loosened to mimo_bbox."""
+    if btype == "refusal":
+        return [0.0, 0.0, 0.0, 0.0], None, True
+    if btype == "polygon" and bc and len(bc) >= 6:
+        return [0.0, 0.0, 0.0, 0.0], [float(v) for v in bc], False
+    if bc and len(bc) == 4:
+        x, y, w, h = [float(v) for v in bc]
+        return [x, y, x + w, y + h], None, False
+    if mb and len(mb) == 4:
+        return [float(v) for v in mb], None, False
+    return None
+
+
+def load_osworld_g(
+    root: pathlib.Path,
+    *,
+    include_refusal: bool = False,
+    official_json: pathlib.Path | None = None,
+) -> list[dict[str, Any]]:
+    """Load OSWorld-G strictly (polygons use point_in_polygon; optional full 564-item official JSON)."""
+    json_path = official_json or (root / "official" / "OSWorld-G.json")
+    img_dir = json_path.parent / "images"
+    if include_refusal and json_path.is_file() and img_dir.is_dir():
+        items: list[dict[str, Any]] = []
+        for row in json.loads(json_path.read_text(encoding="utf-8")):
+            btype = str(row.get("box_type") or "bbox").lower()
+            parsed = _parse_osworld_g_box(btype, row.get("box_coordinates"), row.get("mimo_bbox"))
+            if parsed is None:
+                continue
+            bbox, poly, is_refusal = parsed
+            img_p = img_dir / pathlib.Path(str(row["image_path"])).name
+            if not img_p.is_file():
+                continue
+            gtypes = row.get("GUI_types") or ["other"]
+            grp = "Refusal" if is_refusal else (str(gtypes[0]) if isinstance(gtypes, list) and gtypes else str(gtypes))
+            items.append({
+                "image": img_p,
+                "instruction": str(row["instruction"]),
+                "bbox": bbox,
+                "polygon": poly,
+                "refusal": is_refusal,
+                "split": "refusal" if is_refusal else ("polygon" if poly else "bbox"),
+                "group": grp,
+            })
+        return items
+
     import pyarrow.parquet as pq
     pf = root / "data" / "test-00000-of-00001.parquet"
     table = pq.read_table(pf)
-    items: list[dict[str, Any]] = []
+    items = []
     for idx in range(len(table)):
         row = {c: table[c][idx].as_py() for c in table.column_names}
         btype = str(row.get("box_type") or "bbox").lower()
-        if btype == "refusal":
+        if btype == "refusal" and not include_refusal:
             continue
-        mb = row.get("mimo_bbox")
-        bc = row.get("box_coordinates")
-        bbox: list[float] | None = None
-        poly: list[float] | None = None
-        if mb and len(mb) == 4:
-            bbox = [float(v) for v in mb]
-        elif btype == "polygon" and bc and len(bc) >= 6:
-            poly = [float(v) for v in bc]
-        elif bc and len(bc) == 4:
-            x, y, w, h = [float(v) for v in bc]
-            bbox = [x, y, x + w, y + h]
-        else:
+        parsed = _parse_osworld_g_box(btype, row.get("box_coordinates"), row.get("mimo_bbox"))
+        if parsed is None:
             continue
+        bbox, poly, is_refusal = parsed
         gtypes = row.get("GUI_types") or ["other"]
-        grp = str(gtypes[0]) if isinstance(gtypes, list) and gtypes else str(gtypes)
+        grp = "Refusal" if is_refusal else (str(gtypes[0]) if isinstance(gtypes, list) and gtypes else str(gtypes))
         img_obj = row.get("image") or {}
         img_bytes = img_obj.get("bytes") if isinstance(img_obj, dict) else None
         if not img_bytes:
@@ -248,8 +291,10 @@ def load_osworld_g(root: pathlib.Path) -> list[dict[str, Any]]:
         items.append({
             "image_bytes": img_bytes,
             "instruction": str(row["instruction"]),
-            "bbox": bbox or [0.0, 0.0, 0.0, 0.0],
+            "bbox": bbox,
             "polygon": poly,
+            "refusal": is_refusal,
+            "split": "refusal" if is_refusal else ("polygon" if poly else "bbox"),
             "group": grp,
         })
     return items
@@ -565,7 +610,7 @@ def run_suite(
                 pt = best_pt
 
         ms = (time.monotonic() - t_item) * 1e3
-        if pt is None:
+        if pt is None and not item.get("refusal"):
             unparsed += 1
         hit = int(hit_target(pt, item))
         ok += hit
@@ -640,8 +685,12 @@ def main(argv=None) -> int:
                     help="Run every N-th item starting at I: alternate engines shard by shard on a busy machine")
     ap.add_argument("--ui-vision-limit", type=int, default=300,
                     help="Per-split sample cap for UI-Vision (0 = full 5,479)")
+    ap.add_argument("--strict-official", action="store_true",
+                    help="Full like-for-like official suites: OSWorld-G 564 (incl. 54 refusals & strict polygons) + full UI-Vision 5,479")
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
+    if a.strict_official:
+        a.ui_vision_limit = 0
 
     if not (a.bench_dir / ".EVAL_ONLY").exists():
         raise SystemExit(f"Refusing to run: {a.bench_dir} is missing .EVAL_ONLY marker")
@@ -662,7 +711,7 @@ def main(argv=None) -> int:
 
     loaders = {
         "screenspot-v2": lambda: load_screenspot_v2(a.bench_dir / "screenspot-v2"),
-        "osworld-g": lambda: load_osworld_g(a.bench_dir / "osworld-g"),
+        "osworld-g": lambda: load_osworld_g(a.bench_dir / "osworld-g", include_refusal=a.strict_official),
         "screenspot-pro": lambda: load_screenspot_pro(a.bench_dir / "screenspot-pro"),
         "ui-vision": lambda: load_ui_vision(a.bench_dir / "ui-vision", limit_per_split=a.ui_vision_limit),
         "groundcua-dev": lambda: load_groundcua_dev(a.bench_dir / "groundcua-dev"),
