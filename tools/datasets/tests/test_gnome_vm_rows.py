@@ -111,6 +111,79 @@ class CandidateTests(unittest.TestCase):
         for kind in set(BR.CLICKABLE.values()):
             self.assertIn("Zoom", BR.instruction({"kind": kind, "name": "Zoom"}, rng))
 
+    def test_gtk4_button_and_child_label_are_not_ambiguous(self) -> None:
+        s = self.snap(
+            el("Network", "push button", [10, 50, 200, 80], app="gnome-control-center", uid="1.0.1"),
+            el("Network", "label", [40, 55, 150, 75], app="gnome-control-center", uid="1.0.1.0"),
+            el("Sound", "push button", [10, 90, 200, 120], app="gnome-control-center", uid="1.0.2"),
+            el("Sound", "label", [40, 95, 150, 115], app="gnome-control-center", uid="1.0.2.0"),
+        )
+        got = BR.candidates(s, ("gnome-control-center",), include_labels=False)
+        self.assertEqual(sorted(c["name"] for c in got), ["Network", "Sound"])
+
+    def test_recovery_screen_and_gnome_shell_and_spatial_neighbor(self) -> None:
+        rec = self.snap(el("Recover Selected", "push button", [100, 100, 220, 130]))
+        self.assertTrue(BR.is_recovery_screen(rec["elements"]))
+        self.assertEqual(BR.candidates(rec, skip_recovery=True), [])
+
+        app_win = {"pid": 50, "bbox": [66, 32, 1920, 1080]}
+        s = {
+            "w": SNAP_W, "h": SNAP_H, "active_app": "soffice", "windows": [{"pid": 0, "bbox": [0, 0, 1920, 1080]}, app_win],
+            "elements": [
+                dict(el("Firefox", "push button", [0, 38, 60, 98], app="gnome-shell", uid="0.1"), pid=10),
+                dict(el("Files", "push button", [0, 102, 60, 162], app="gnome-shell", uid="0.2"), pid=10),
+                dict(el("Align Left", "push button", [100, 80, 132, 112], app="soffice", uid="1.1"), pid=50),
+                dict(el("Align Center", "push button", [136, 80, 168, 112], app="soffice", uid="1.2"), pid=50),
+                dict(el("Align Right", "push button", [172, 80, 204, 112], app="soffice", uid="1.3"), pid=50),
+            ],
+        }
+        cands = BR.candidates(s, ("soffice",), include_labels=False, include_shell=True)
+        names = {c["name"]: c for c in cands}
+        self.assertIn("Firefox", names)
+        self.assertIn("Files", names)
+        sp_center = BR.spatial_neighbor(names["Align Center"], cands)
+        self.assertIsNotNone(sp_center)
+        assert sp_center is not None
+        self.assertIn(sp_center["landmark"], ("Align Left", "Align Right"))
+        sp_files = BR.spatial_neighbor(names["Files"], cands)
+        self.assertIsNotNone(sp_files)
+        assert sp_files is not None
+        self.assertEqual(sp_files["relation"], "directly below")
+        self.assertEqual(sp_files["landmark"], "Firefox")
+
+
+class RewriteTests(unittest.TestCase):
+    def test_parse_llm_json_and_spatial_template(self) -> None:
+        import rewrite_rows as RW
+
+        parsed = RW.parse_llm_json('<think>hmm</think>{"functional": "Center text horizontally in the cell", '
+                                   '"intent": "Align cell contents to the middle", "skip": false}')
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertFalse(parsed["skip"])
+        self.assertEqual(parsed["functional"], "Center text horizontally in the cell")
+
+        self.assertIsNone(RW.parse_llm_json('{"functional": "Click (500, 300)", "skip": false}'))
+        skipped = RW.parse_llm_json('{"skip": true}')
+        self.assertEqual(skipped, {"skip": True, "functional": None, "intent": None})
+
+        sp = RW.make_spatial_instruction(
+            {"in_toolbar": True, "is_icon": True, "kind": "button",
+             "spatial": {"relation": "immediately to the right of", "landmark": "Align Left", "landmark_kind": "button"}},
+            random.Random(0),
+        )
+        self.assertIsNotNone(sp)
+        assert sp is not None
+        self.assertIn("Align Left", sp)
+        self.assertIn("immediately to the right of", sp)
+
+        det_cell = RW.deterministic_rewrite({"app": "calc", "meta": {"role": "table cell", "name": "H1"}})
+        self.assertIsNotNone(det_cell)
+        assert det_cell is not None
+        self.assertIn("H1", det_cell["functional"])
+        self.assertFalse(RW.passes_specificity("Toggle the primary mouse button setting", "Left"))
+        self.assertTrue(RW.passes_specificity("Set the left mouse button as primary", "Left"))
+
 
 class WalkTests(unittest.TestCase):
     def test_walk_never_clicks_unsafe_or_held_out(self) -> None:

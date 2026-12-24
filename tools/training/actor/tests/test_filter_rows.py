@@ -58,6 +58,36 @@ class FilterRowsTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_mix_rows_filters_held_out_and_eval_and_balances(self) -> None:
+        import mix_rows as MR
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            p1 = root / "p.jsonl"
+            p2 = root / "s.jsonl"
+            p1.write_text("\n".join([
+                json.dumps({"image": "/a.png", "instruction": "Center the text in the cell", "bbox": [0.1, 0.1, 0.2, 0.2], "app": "calc"}),
+                json.dumps({"image": "/a.png", "instruction": "Center the text in the cell", "bbox": [0.1, 0.1, 0.2, 0.2], "app": "calc"}),
+                json.dumps({"image": "/b.png", "instruction": "Open filters", "bbox": [0.1, 0.1, 0.2, 0.2], "app": "GIMP"}),
+                json.dumps({"image": "/c.png", "instruction": "Leaked benchmark instruction", "bbox": [0.1, 0.1, 0.2, 0.2], "app": "writer"}),
+                json.dumps({"image": "/d.png", "instruction": "Toggle grid lines in the sheet", "bbox": [0.1, 0.1, 0.2, 0.2], "app": "calc"}),
+                json.dumps({"image": "/e.png", "instruction": "Insert a new slide comment", "bbox": [0.1, 0.1, 0.2, 0.2], "app": "impress"}),
+            ]) + "\n")
+            p2.write_text("\n".join([
+                json.dumps({"image": "/x.png", "instruction": "Open preferences menu", "bbox": [0.2, 0.2, 0.3, 0.3], "app": "VSCode"}),
+                json.dumps({"image": "/y.png", "instruction": "Play the current track", "bbox": [0.2, 0.2, 0.3, 0.3], "app": "VLC Media Player"}),
+                json.dumps({"image": "/z.png", "instruction": "Toggle sidebar visibility", "bbox": [0.2, 0.2, 0.3, 0.3], "app": "VSCode"}),
+            ]) + "\n")
+            eval_texts = {"leaked benchmark instruction"}
+            prim, drop_p = MR.load_clean(p1, eval_texts)
+            sec, drop_s = MR.load_clean(p2, eval_texts)
+            self.assertEqual(len(prim), 3)
+            self.assertEqual(drop_p, {"duplicate": 1, "held_out_app": 1, "eval_text": 1})
+            self.assertEqual(len(sec), 2)
+            self.assertEqual(drop_s, {"held_out_app": 1})
+            mixed = MR.mix_lists(prim, sec, secondary_frac=0.25, seed=7)
+            self.assertEqual(len(mixed), 4)  # 3 primary + 1 secondary
+
 
 if __name__ == "__main__":
     unittest.main()
