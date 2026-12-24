@@ -63,21 +63,30 @@ def add_intent_kinds(rows: list[dict], path: pathlib.Path | None, weight: float,
     if any(r.get("EVAL_ONLY") or r.get("split") == "heldout" for r in extra):
         raise SystemExit(f"refusing to train on evaluation data (rows marked EVAL_ONLY): {path}")
     whole, part = int(weight), weight - int(weight)
-    picked = [dict(r, _anchor_skip=True) for r in extra * whole]
+    picked = extra * whole
     if part > 0:
         rest = list(extra)
         random.Random(seed).shuffle(rest)
-        picked += [dict(r, _anchor_skip=True) for r in rest[: round(part * len(extra))]]
+        picked += rest[: round(part * len(extra))]
     return rows + picked
+
+
+def is_new_skill_row(row: dict) -> bool:
+    """True for newly added skill rows (intent-kinds or explicit `_anchor_skip`) that should not be
+    pulled back toward the old model's answers."""
+    if row.get("_anchor_skip"):
+        return True
+    src = str(row.get("src") or row.get("source") or "")
+    return src.startswith("intent_kinds")
 
 
 def replace_with_teacher_answers(rows: list[dict], teacher_answers: dict[str, str]) -> list[dict]:
     """Pseudo-rehearsal (Experiment 2 Variant 0): replace old-mix targets with the shipped model's
-    own greedy outputs keyed by row id, leaving newly added rows (marked `_anchor_skip`) untouched."""
+    own greedy outputs keyed by row id, leaving newly added rows untouched."""
     out: list[dict] = []
     for r in rows:
         rid = r.get("id")
-        if not r.get("_anchor_skip") and rid is not None and str(rid) in teacher_answers:
+        if not is_new_skill_row(r) and rid is not None and str(rid) in teacher_answers:
             r2 = dict(r)
             if "answer" in r2 and r2["answer"] is not None:
                 r2["answer"] = teacher_answers[str(rid)]
@@ -196,7 +205,7 @@ def main() -> int:
         if len(full_ids) > max_len or len(prompt_ids) >= len(full_ids):
             skipped += 1
             continue
-        use_anchor = KL_ANCHOR_ALL or not bool(r.get("_anchor_skip"))
+        use_anchor = KL_ANCHOR_ALL or not is_new_skill_row(r)
         samples.append((full_ids, len(prompt_ids), use_anchor))
     print(f"Prepared {len(samples)} training sequences (skipped {skipped} > {max_len} tok)", flush=True)
 
