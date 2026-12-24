@@ -74,6 +74,12 @@ Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `G
 | **Obuntu STT EN** | Artificial Analysis `AA-WER` (`n=80` each) | LibriSpeech clean **4.66%** (`3.9× RT`), other **8.21%**, Earnings-22 **18.82%** | `161 MiB` MIT CTranslate2 int8 (3.98× smaller than 641 MB AGPL baseline) |
 | **Obuntu STT EN → Local 4B** | Artificial Analysis `Big Bench Audio` (`n=200`, 0 unparsed) | **69.00% overall** (`navigate 78%`, `web_of_lies 72%`, `object_counting 70%`, `formal_fallacies 56%`) | 100% offline (`4.09× RT` CPU STT + local CUDA0 JSON-constrained 4B) |
 
+## Specialist mode
+
+[specialist-mode.md](specialist-mode.md): local Lite-first specialist mode. Talk, plan, chat and
+code stay on Actor Lite. No cloud route and no token cost. Larger local models are teachers.
+Optional local vision and Neon stay off until opted in.
+
 ## Unified Specialist Router & Hardware Tiers
 
 Use `tools/router/obuntu_router.py` as the single entrypoint across every Obuntu specialist. It probes local VRAM, RAM, CPU cores, and SIMD capabilities (`avx_vnni`, `avx2`, `neon`), chooses the right hardware tier, and emits tuned engine/kernel flags:
