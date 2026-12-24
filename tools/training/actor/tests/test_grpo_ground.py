@@ -73,6 +73,53 @@ class GrpoGroundTests(unittest.TestCase):
         self.assertFalse(GG.unanimous([0, 1, 0]))
         self.assertFalse(GG.unanimous([]))
 
+    def test_filter_rollout_group_glm5_hygiene(self) -> None:
+        # 3 of 4 valid (> 50%): keep and pad to 4
+        rollouts = [
+            {"id": 0, "valid": True, "reward": 1.0},
+            {"id": 1, "valid": False, "reward": 0.0},
+            {"id": 2, "valid": True, "reward": 0.2},
+            {"id": 3, "valid": True, "reward": 0.5},
+        ]
+        kept = GG.filter_rollout_group(rollouts, group_size=4)
+        self.assertIsNotNone(kept)
+        assert kept is not None
+        self.assertEqual(len(kept), 4)
+        self.assertTrue(all(r["valid"] for r in kept))
+        self.assertTrue(kept[-1].get("_padded"))
+
+        # 2 of 4 valid (== 50%, not strictly greater): drop whole group
+        half_crashed = [
+            {"id": 0, "valid": True},
+            {"id": 1, "valid": False},
+            {"id": 2, "valid": True},
+            {"id": 3, "valid": True, "stale": True},
+        ]
+        self.assertIsNone(GG.filter_rollout_group(half_crashed, group_size=4))
+
+    def test_token_importance_mask_and_masked_aggregate(self) -> None:
+        import importlib.util
+        import math
+
+        # ratio = exp(0) = 1.0 (keep), exp(0.1) ~= 1.105 (keep), exp(0.5) ~= 1.65 (drop), exp(-0.5) ~= 0.61 (drop)
+        lp_pi = [-1.0, -1.9, -0.5, -2.5]
+        lp_ro = [-1.0, -2.0, -1.0, -2.0]
+        mask = GG.token_importance_mask(lp_pi, lp_ro, clip_eps=0.2)
+        self.assertEqual(mask, [1.0, 1.0, 0.0, 0.0])
+        agg = GG.masked_aggregate_logp(lp_pi, 4, "seq-mean", 20, logp_rollout=lp_ro, clip_eps=0.2)
+        self.assertAlmostEqual(agg, (-1.0 + -1.9) / 2.0, places=5)
+        self.assertGreater(math.exp(0.1), 1.0)
+
+        if importlib.util.find_spec("torch") is not None:
+            import torch
+
+            t_pi = torch.tensor(lp_pi)
+            t_ro = torch.tensor(lp_ro)
+            t_mask = GG.token_importance_mask(t_pi, t_ro, clip_eps=0.2)
+            self.assertEqual(t_mask.tolist(), [1.0, 1.0, 0.0, 0.0])
+            t_agg = GG.masked_aggregate_logp(t_pi, 4, "token-sum", 10, logp_rollout=t_ro, clip_eps=0.2)
+            self.assertAlmostEqual(float(t_agg), (-1.0 + -1.9) / 10.0, places=5)
+
     def test_rows_jsonl_reads_views_and_refuses_eval_trees(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d) / "train.jsonl"

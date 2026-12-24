@@ -76,6 +76,45 @@ Hardware: RTX 2000 Ada laptop GPU (8 GB, shared through `gpu.lock`); Kaggle 2×T
 | 6 | **Consolidation on the laptop.** Opt-in: stored successes from experiment 1 join the next Actor-lite LoRA retrain, using experiment 2's anchored recipe. | Depends on 1 and 2; start only if both are positive. | Qwen3-0.6B LoRA fits 8 GB. One user's data is small, so the run takes minutes. | Gym held-out families plus the gate's guards. Every result must also pass a privacy review: user text must never leave the machine or enter a released model. | After 1 and 2 |
 | 7 | **GLM RL hygiene** for the Gym-split GRPO arms: drop crashed environments, the group padding/drop rule, and token-ratio masking. | Only if the arms show crashed or off-policy rollouts. Otherwise none. | Code only. | The same GRPO evaluation the thread already runs. | Actor Pro GRPO thread |
 
+## Measured results (2026-12-24)
+
+Tools for experiments 2, 3, 4, 6 and 7 landed in PR #130 (`92a026d`), and the ultra-low-bit QAT (`BitNet b1.58`,
+`ParetoQ` 2-bit) and O(1) KV-cache hybrid Gated Linear Attention proxy benchmarks landed in PR #131 (`44beab3`).
+
+### Experiment 3 — Engram hashed tables as the fast learner: **clear win on forgetting**
+
+Pretrained 6-layer equal-FLOPs FineWeb-Edu 16k proxy checkpoints (`dense` 8.62M vs `engram-x2-h8x32n3` 8.56M dense +
+17.4M hashed table), adapted for 200 steps (`bs=32`, `seq_len=256`, 1.64M tokens) to Obuntu actor command text
+(`train_text_actor.jsonl`, non-eval, 90/10 split), averaged across 2 seeds on the RTX 2000 Ada laptop GPU:
+
+| arm | dense trainable | table trainable | FineWeb before | FineWeb after | forgetting (+nat) | Obuntu before | Obuntu after | new gain (-nat) | gain / forget | sec |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dense-full` | 8,621,312 | 0 | 4.2167 | 5.3371 | +1.1204 | 6.4013 | 1.4396 | +4.9617 | 4.43 | 25.4 |
+| `dense-lora` | 224,256 | 0 | 4.2167 | 4.5642 | +0.3475 | 6.4013 | 3.9023 | +2.4990 | 7.19 | 27.4 |
+| `engram-full` | 8,556,800 | 17,399,872 | 4.1089 | 5.1382 | +1.0293 | 6.3492 | 1.4422 | +4.9071 | 4.77 | 28.8 |
+| **`engram-tables-only`** | **0** | **17,399,872** | **4.1089** | **4.1158** | **+0.0069** | **6.3492** | **4.1120** | **+2.2372** | **324.71** | **23.5** |
+| `engram-tables+lora` | 205,824 | 17,399,872 | 4.1089 | 4.6509 | +0.5420 | 6.3492 | 2.7268 | +3.6225 | 6.68 | 35.7 |
+
+**Takeaway.** Updating only the hashed Engram tables (`engram-tables-only`) delivered 90% of `dense-lora`'s new-domain
+gain (+2.24 vs +2.50 nats) while causing **50× less forgetting than LoRA** (+0.0069 vs +0.3475 nats) and **162× less
+forgetting than full fine-tuning** (+1.1204 nats), in 23.5 s with zero backbone weights touched. This confirms sparse,
+pattern-separated hashed n-gram tables act as a low-interference fast learner (McClelland et al. 1995) suitable for
+per-skill or strictly local per-user updates.
+
+### Experiment 2 — LoRA adapter interpolation control (CPU)
+
+`tools/training/actor/interpolate_lora.py` blended the saved `s2-r5` and `s2-r6` LoRA adapters (372 tensors) at
+`α ∈ {0.25, 0.5, 0.75}` on CPU: `cosine_sim = 0.9699`, `base_l2 = 33.02`, `new_l2 = 33.16`, `delta_l2 = 8.12`. Both
+adapters lie in the same basin, making linear interpolation a valid zero-training control whenever a candidate loses a
+guard item.
+
+### Queued on `gpu.lock`
+
+- Experiment 4 (`tools/training/scratch/loop_experiment.py`, GLM-5.4 damp-gated loop at +10% equal FLOPs) — queued in
+  `obuntu-exp4-loop.service`.
+- Ultra-low-bit QAT (`tools/training/scratch/qat_experiment.py`) and O(1) KV-cache hybrid GLA
+  (`tools/training/scratch/hybrid_attn_experiment.py`) — queued in `obuntu-qat-hybrid.service`.
+
 ## What was not usable
 
 - The GLM-5.4 weights and anything that needs them.
