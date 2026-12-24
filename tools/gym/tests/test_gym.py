@@ -944,5 +944,42 @@ class TestRecorder(unittest.TestCase):
         rc, _, _ = gym_guest.run_group("sleep 2", env, 30, handoff_grace=0.5)
         self.assertEqual(rc, 0)
 
+class PlainDesktopTests(unittest.TestCase):
+    FORM = {"Virtual-1": {"levels": {"2": [{"namespace": "obuntu-bar"}], "3": [{"namespace": "obuntu-form"}]}}}
+    CLEAR = {"Virtual-1": {"levels": {"2": [{"namespace": "obuntu-bar"}], "3": []}}}
+
+    def go(self, screens):
+        """`screens`: what each look shows (the last one repeats). Returns (clear?, times close() ran)."""
+        sys.path.insert(0, str(pathlib.Path(gym.__file__).parent / "guest"))
+        import gym_guest  # noqa: E402
+        t, closes, seen = [0.0], [], list(screens)
+        ok = gym_guest.plain_desktop(lambda: seen.pop(0) if len(seen) > 1 else seen[0], lambda: closes.append(1), wait=10,
+                                     still=2, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+        return ok, len(closes)
+
+    def test_clear_desktop(self):
+        self.assertEqual(self.go([self.CLEAR]), (True, 1))
+
+    def test_a_form_that_opens_late_is_closed_too(self):
+        self.assertEqual(self.go([self.CLEAR, self.CLEAR, self.FORM, self.CLEAR]), (True, 2))
+
+    def test_a_form_that_stays_is_reported(self):
+        self.assertFalse(self.go([self.FORM])[0])
+
+    def test_a_covered_desktop_never_reaches_the_agent(self):
+        class B(gym.DryRunBackend):
+            ran: list[str] = []
+
+            def run(self, cmd, timeout=120, **_):
+                self.ran.append(cmd)
+                return (1, "a form still covers the desktop") if "plain-desktop" in cmd else (0, "[]")
+        task = {"id": "t", "family": "f", "split": "train", "tags": [], "difficulty": 1, "goal": "g", "setup": ["true"],
+                "check": {"type": "cmd", "cmd": "true"}, "teardown": [], "max_steps": 3, "schema": 1}
+        with tempfile.TemporaryDirectory() as d:
+            rows = gym.run_task(task, B(), agent="AGENT {goal}", attempts=1, out_dir=pathlib.Path(d))
+        self.assertEqual((rows[0]["status"], rows[0]["success"]), ("setup_failed", False))
+        self.assertFalse([c for c in B.ran if c.startswith("AGENT")])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
