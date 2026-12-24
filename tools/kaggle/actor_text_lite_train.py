@@ -28,6 +28,10 @@ INPUT = pathlib.Path(os.environ.get("KAGGLE_INPUT", "/kaggle/input"))
 OUT_DIR = WORK / "actor-text-lite"
 BASE_MODEL = os.environ.get("OBUNTU_LITE_BASE", "Qwen/Qwen2.5-0.5B-Instruct")
 INTENT_KINDS_WEIGHT = float(os.environ.get("OBUNTU_INTENT_KINDS_WEIGHT", "0") or 0)
+KL_ANCHOR_BETA = float(os.environ.get("OBUNTU_KL_ANCHOR_BETA", "0") or 0)
+KL_ANCHOR_TEMP = float(os.environ.get("OBUNTU_KL_ANCHOR_TEMP", "1.0") or 1.0)
+ANCHOR_ADAPTER = os.environ.get("OBUNTU_ANCHOR_ADAPTER", "").strip()
+KL_ANCHOR_ALL = os.environ.get("OBUNTU_KL_ANCHOR_ALL", "0").strip() in ("1", "true", "yes")
 EVAL_MARKERS = ("EVAL_ONLY", ".EVAL_ONLY")
 
 
@@ -65,6 +69,61 @@ def add_intent_kinds(rows: list[dict], path: pathlib.Path | None, weight: float,
         random.Random(seed).shuffle(rest)
         picked += rest[: round(part * len(extra))]
     return rows + picked
+
+
+def is_new_skill_row(row: dict) -> bool:
+    """True for newly added skill rows (intent-kinds or explicit `_anchor_skip`) that should not be
+    pulled back toward the old model's answers."""
+    if row.get("_anchor_skip"):
+        return True
+    src = str(row.get("src") or row.get("source") or "")
+    return src.startswith("intent_kinds")
+
+
+def replace_with_teacher_answers(rows: list[dict], teacher_answers: dict[str, str]) -> list[dict]:
+    """Pseudo-rehearsal (Experiment 2 Variant 0): replace old-mix targets with the shipped model's
+    own greedy outputs keyed by row id, leaving newly added rows untouched."""
+    out: list[dict] = []
+    for r in rows:
+        rid = r.get("id")
+        if not is_new_skill_row(r) and rid is not None and str(rid) in teacher_answers:
+            r2 = dict(r)
+            if "answer" in r2 and r2["answer"] is not None:
+                r2["answer"] = teacher_answers[str(rid)]
+            else:
+                r2["assistant"] = teacher_answers[str(rid)]
+            out.append(r2)
+        else:
+            out.append(r)
+    return out
+
+
+def compute_anchored_loss(
+    student_logits,
+    targets,
+    *,
+    teacher_logits=None,
+    kl_beta: float = 0.0,
+    temp: float = 1.0,
+):
+    """Cross-entropy plus optional forward KL to a frozen shipped-model anchor on answer tokens.
+
+    Implements cross-stage distillation / pseudo-rehearsal (GLM-5 §4, McClelland et al. 1995):
+    holds the shipped model's answer distribution in place on old-mix prompts while learning new rows.
+    """
+    import torch.nn.functional as F
+
+    ce = F.cross_entropy(student_logits.reshape(-1, student_logits.shape[-1]), targets.reshape(-1))
+    if kl_beta <= 0.0 or teacher_logits is None:
+        return ce, ce.detach(), None
+    t = max(1e-4, float(temp))
+    log_p = F.log_softmax(student_logits.float() / t, dim=-1)
+    q = F.softmax(teacher_logits.detach().float() / t, dim=-1)
+    kl = F.kl_div(log_p, q, reduction="batchmean") * (t * t)
+    # batchmean divides by batch size; normalise per answer token to match mean cross-entropy scale.
+    n_tok = max(1, int(targets.numel()))
+    kl = kl * (targets.shape[0] / n_tok)
+    return ce + float(kl_beta) * kl, ce.detach(), kl.detach()
 
 
 def main() -> int:
@@ -112,8 +171,22 @@ def main() -> int:
                 p.data = p.data.float()
     model.print_trainable_parameters()
 
+    anchor_model = None
+    if KL_ANCHOR_BETA > 0:
+        from peft import PeftModel
+        if ANCHOR_ADAPTER:
+            anchor_base = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=dtype, device_map="auto")
+            anchor_model = PeftModel.from_pretrained(anchor_base, ANCHOR_ADAPTER, is_trainable=False)
+        else:
+            anchor_model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, dtype=dtype, device_map="auto")
+        anchor_model.eval()
+        for p in anchor_model.parameters():
+            p.requires_grad_(False)
+        print(f"KL anchor active: beta={KL_ANCHOR_BETA}, temp={KL_ANCHOR_TEMP}, "
+              f"adapter={ANCHOR_ADAPTER or 'base'}, all_rows={KL_ANCHOR_ALL}", flush=True)
+
     # Tokenize once: assistant-only supervised loss
-    samples: list[tuple[list[int], int]] = []  # (full ids, prompt length); loss only on the answer
+    samples: list[tuple[list[int], int, bool]] = []  # (full ids, prompt length, use_anchor)
     max_len = 2048
     skipped = 0
     for r in rows:
@@ -132,7 +205,8 @@ def main() -> int:
         if len(full_ids) > max_len or len(prompt_ids) >= len(full_ids):
             skipped += 1
             continue
-        samples.append((full_ids, len(prompt_ids)))
+        use_anchor = KL_ANCHOR_ALL or not is_new_skill_row(r)
+        samples.append((full_ids, len(prompt_ids), use_anchor))
     print(f"Prepared {len(samples)} training sequences (skipped {skipped} > {max_len} tok)", flush=True)
 
     epochs = 3
@@ -167,20 +241,27 @@ def main() -> int:
 
     for ep in range(epochs):
         rng.shuffle(samples)
-        for ids, n_prompt in samples:
+        for ids, n_prompt, use_anchor in samples:
             x = torch.tensor([ids], dtype=torch.long, device=device)
             # Vocab logits only where the answer is: the full (seq x 151k) fp32 logits for a
             # 2k-token prompt are ~1.2 GB of activations that were never trained on.
             k = len(ids) - n_prompt + 1
             with torch.autocast("cuda", dtype=dtype):
                 logits = model(input_ids=x, logits_to_keep=k).logits[:, :-1].float()
-            ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), x[:, n_prompt:].reshape(-1))
-            loss = ce / accum
+            t_logits = None
+            if anchor_model is not None and use_anchor:
+                with torch.no_grad(), torch.autocast("cuda", dtype=dtype):
+                    t_logits = anchor_model(input_ids=x, logits_to_keep=k).logits[:, :-1].float()
+            tot_loss, ce_det, _ = compute_anchored_loss(
+                logits, x[:, n_prompt:], teacher_logits=t_logits,
+                kl_beta=KL_ANCHOR_BETA if use_anchor else 0.0, temp=KL_ANCHOR_TEMP,
+            )
+            loss = tot_loss / accum
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
             else:
                 loss.backward()
-            loss_acc += float(ce.detach())
+            loss_acc += float(ce_det)
             n_micro += 1
 
             if n_micro % accum == 0:
