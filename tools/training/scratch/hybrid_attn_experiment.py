@@ -219,7 +219,7 @@ def run_arm(
     t0 = time.monotonic()
     model.train()
     for step in range(1, a.steps + 1):
-        cur_lr = sched.lr((step - 1) * per_step)
+        cur_lr = sched.lr_at((step - 1) * per_step)
         for g in opt.param_groups:
             g["lr"] = cur_lr
         x = torch.from_numpy(loader.next_batch()).to(dev)

@@ -71,8 +71,10 @@ def _build_torch_classes():
         return w + (w_q - w).detach()
 
     def quantize_paretoq_2bit(w: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-        """Symmetric 2-bit 4-level grid {-1.5, -0.5, +0.5, +1.5} * s with LSQ/ParetoQ STE."""
-        s = scale.abs().clamp(min=1e-5)
+        """Symmetric 2-bit 4-level grid {-1.5, -0.5, +0.5, +1.5} * s with LSQ/ParetoQ gradient-scaled STE."""
+        gs = 1.0 / math.sqrt(max(1, w.numel()) * 1.5)
+        s_raw = scale.abs().clamp(min=1e-5)
+        s = s_raw.detach() + (s_raw - s_raw.detach()) * gs
         u = w / s
         q_idx = torch.clamp(torch.floor(u + 2.0), 0.0, 3.0) - 1.5
         u_ste = u + (q_idx - u).detach()
