@@ -17,6 +17,7 @@ import base64
 import io
 import json
 import pathlib
+import random
 import sys
 import time
 import urllib.request
@@ -65,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-new-tokens", type=int, default=20)
     ap.add_argument("--want", type=int, default=0, help="stop after this many kept rows (0 = score all)")
     ap.add_argument("--budget-min", type=float, default=0)
+    ap.add_argument("--sort-difficulty", action="store_true",
+                    help="order kept rows with middle-difficulty prompts (hits nearest k/2) first")
+    ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args(argv)
     load_rows_jsonl(a.rows)                # refuses EVAL_ONLY trees
     raw = [json.loads(x) for x in a.rows.read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -100,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
                 kept = sum(informative(h, a.k) for h in done.values())
                 print(f"[filter] scored={len(done)} kept={kept} ({(time.monotonic() - t0) / fresh:.2f} s/row)", flush=True)
     keep = [{**raw[n], "hits": h, "k": a.k} for n, h in sorted(done.items()) if informative(h, a.k)]
+    if a.sort_difficulty:
+        rng = random.Random(a.seed)
+        keep.sort(key=lambda r: (abs(r["hits"] - a.k / 2.0), rng.random()))
     a.out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep), encoding="utf-8")
     hist = {h: sum(v == h for v in done.values()) for h in range(a.k + 1)}
     print(json.dumps({"scored": len(done), "kept": len(keep), "hits_histogram": hist,

@@ -132,6 +132,29 @@ class GrpoGroundTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 GG.load_rows_jsonl(p)
 
+    def test_lr_multiplier_warmup_and_cosine(self) -> None:
+        self.assertAlmostEqual(GG.lr_multiplier(0, 100, warmup_steps=0, min_lr_ratio=1.0), 1.0)
+        self.assertAlmostEqual(GG.lr_multiplier(0, 100, warmup_steps=5, min_lr_ratio=0.2), 0.2)
+        self.assertAlmostEqual(GG.lr_multiplier(4, 100, warmup_steps=5, min_lr_ratio=0.2), 1.0)
+        self.assertAlmostEqual(GG.lr_multiplier(5, 100, warmup_steps=5, min_lr_ratio=0.2), 1.0)
+        self.assertAlmostEqual(GG.lr_multiplier(100, 100, warmup_steps=5, min_lr_ratio=0.2), 0.2)
+
+    def test_adapter_ema_smooths_and_copies(self) -> None:
+        import torch
+
+        p = torch.nn.Parameter(torch.tensor([1.0, 1.0]))
+        named = [("lora.weight", p)]
+        ema = GG.AdapterEMA(named, decay=0.9)
+        with torch.no_grad():
+            p.copy_(torch.tensor([2.0, 2.0]))
+        ema.step(named)
+        # d = min(0.9, 2/9) = 2/9 -> shadow = 2/9 * 1 + 7/9 * 2 = 16/9
+        self.assertAlmostEqual(float(ema.shadow["lora.weight"][0]), 16.0 / 9.0, places=5)
+        with torch.no_grad():
+            p.copy_(torch.tensor([5.0, 5.0]))
+        ema.copy_to(named)
+        self.assertAlmostEqual(float(p.detach()[0]), 16.0 / 9.0, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

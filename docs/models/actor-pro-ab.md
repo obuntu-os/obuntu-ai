@@ -127,3 +127,31 @@ the 8B still parsed 739 of 741 answers.
 
 A fine-tuned 8B would have to beat GRPO v4 by enough to pay for that speed, and nothing here suggests it would. The
 Hugging Face weights stay in `~/obuntu-models/base/GUI-Owl-1.5-8B` in case a later base generation changes this.
+
+## GRPO v6: templated GNOME VM screens (2026-12-24)
+
+From the shipped GRPO v1 adapter; 1,361 templated AT-SPI rows from 745 Ubuntu 24.04 GNOME VM screens
+(`tools/datasets/gnome_vm/build_rows.py`, 40% cascade crops, `held_out_apps.py` excluded, 55 screens near eval
+dropped), G=6, `--skip-unanimous`, 4 informative prompts per update, 240 minutes, Dr. GRPO (`--adv-scale none
+--loss-agg token-sum --kl-beta 0`). Exported as English-pruned `IQ4_XS` + imatrix (2,053.9 MiB). Both candidate and
+shipped were scored back-to-back in the same session (`v1-shipped-IQ4_XS-s6` vs `v6-gnome-IQ4_XS`).
+
+| Suite | Shipped (GRPO v1) | GRPO v6 (GNOME VM) | wins / losses | McNemar p |
+|---|---:|---:|---:|---:|
+| OSWorld-G (510) | 67.65% | **69.22%** (+1.57) | 27 / 19 | 0.302 |
+| groundcua-dev (741, six held-out apps) | 63.43% | 62.89% (−0.54) | 22 / 26 | 0.666 |
+
+- **Not promoted:** OSWorld-G gain (+1.57 pts, p = 0.302) did not cross the significance gate.
+- **Signal despite extreme sparsity:** 1,739 of 1,886 steps (**92.2%**) were skipped as unanimous because literal
+  name templates ("Click the Bold button", "Press Recover Selected") are already solved by v1, leaving only **37
+  optimizer updates** in 4 hours (and rows were unshuffled, grouped alphabetically by app). Even so, those 37 updates
+  moved OSWorld-G +1.57 pts.
+- **Root causes fixed for v7:**
+  1. GTK4 buttons carry child `label` nodes with the same name, so naive screen-wide name counting dropped most
+     interactive widgets in Settings, Files, Chrome, Calculator, and Text Editor, while including static `label`s and
+     LibreOffice Document Recovery dialogs.
+  2. Unshuffled app-grouped ordering caused per-app drift; literal templates did not test functional, icon, or spatial
+     grounding.
+  3. Starting from v1 instead of v4 left behind v4's +3.51 pts (`groundcua-dev`) and +4.33 pts (`UI-Vision`).
+  4. Unfiltered rows wasted 92.2% of GPU rollout time; pre-filtering with `filter_rows.py` (`0 < pass@6 < 1`) removes
+     both easy unanimous prompts and noisy zero-hit prompts before GRPO.

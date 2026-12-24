@@ -26,6 +26,7 @@ import os
 import pathlib
 import random
 import re
+import signal
 import sys
 import threading
 import time
@@ -183,6 +184,45 @@ def unanimous(hits: list[int]) -> bool:
     return bool(hits) and len(set(hits)) == 1
 
 
+def lr_multiplier(update_idx: int, total_updates: int, warmup_steps: int = 0, min_lr_ratio: float = 1.0) -> float:
+    """Linear warmup followed by cosine decay down to `min_lr_ratio` (constant 1.0 when defaults used)."""
+    if warmup_steps > 0 and update_idx < warmup_steps:
+        return max(1e-3, (update_idx + 1) / float(warmup_steps))
+    if min_lr_ratio >= 1.0 or total_updates <= warmup_steps:
+        return 1.0
+    progress = min(1.0, max(0.0, (update_idx - warmup_steps) / float(max(1, total_updates - warmup_steps))))
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
+
+
+class AdapterEMA:
+    """FP32 exponential moving average over trainable LoRA parameters (tiny memory footprint)."""
+
+    def __init__(self, named_params: list[tuple[str, Any]], decay: float) -> None:
+        import torch
+
+        self.decay = float(decay)
+        self.updates = 0
+        self.shadow: dict[str, Any] = {
+            name: p.detach().float().cpu().clone() for name, p in named_params if p.requires_grad
+        }
+        self._torch = torch
+
+    def step(self, named_params: list[tuple[str, Any]]) -> None:
+        self.updates += 1
+        d = min(self.decay, (1.0 + self.updates) / (8.0 + self.updates))
+        with self._torch.no_grad():
+            for name, p in named_params:
+                if name in self.shadow:
+                    self.shadow[name].mul_(d).add_(p.detach().float().cpu(), alpha=1.0 - d)
+
+    def copy_to(self, named_params: list[tuple[str, Any]]) -> None:
+        with self._torch.no_grad():
+            for name, p in named_params:
+                if name in self.shadow:
+                    p.copy_(self.shadow[name].to(device=p.device, dtype=p.dtype))
+
+
 def filter_rollout_group(
     rollouts: list[dict[str, Any]],
     *,
@@ -275,6 +315,13 @@ def main(argv=None) -> int:
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--group-size", type=int, default=4)
     ap.add_argument("--lr", type=float, default=5e-6)
+    ap.add_argument("--warmup-steps", type=int, default=0, help="linear LR warmup over first N optimizer updates")
+    ap.add_argument("--min-lr-ratio", type=float, default=1.0, help="cosine LR floor ratio (1.0 = constant LR)")
+    ap.add_argument("--est-updates", type=int, default=150, help="expected optimizer updates for cosine decay horizon")
+    ap.add_argument("--ema-decay", type=float, default=0.0,
+                    help="EMA decay for trainable LoRA weights (0 = disabled; e.g. 0.985 saves EMA to --out and raw to --out/raw)")
+    ap.add_argument("--shuffle", action="store_true", help="shuffle training rows each pass (recommended for multi-app mixes)")
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--kl-beta", type=float, default=0.04)
     ap.add_argument("--temp", type=float, default=0.75)
     ap.add_argument("--qlora", action="store_true")
@@ -309,10 +356,12 @@ def main(argv=None) -> int:
         train_rows = load_rows_jsonl(a.rows_jsonl)
         train_rows = train_rows[: a.rows] if a.rows else train_rows
     else:
-        train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=a.rows or max(a.steps * 2, 2000))
+        train_rows = load_jedi_os_layout_train(a.jedi_dir, limit=a.rows or max(a.steps * 2, 2000), seed=a.seed)
     if not train_rows:
         raise SystemExit(f"No training rows loaded from {a.rows_jsonl or a.jedi_dir}")
-    print(f"[grpo] loaded {len(train_rows)} rows from {a.rows_jsonl or a.jedi_dir}", flush=True)
+    if a.shuffle:
+        random.Random(a.seed).shuffle(train_rows)
+    print(f"[grpo] loaded {len(train_rows)} rows from {a.rows_jsonl or a.jedi_dir} (shuffle={a.shuffle})", flush=True)
 
     px_kw = {"min_pixels": a.min_pixels} if a.min_pixels else {}
     proc = AutoProcessor.from_pretrained(a.base, max_pixels=a.max_pixels, **px_kw)
@@ -331,8 +380,10 @@ def main(argv=None) -> int:
     model.gradient_checkpointing_enable(**gc_kw)
     if hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=a.lr, weight_decay=0.0,
-                            **fused_adamw_kwargs([p for p in model.parameters() if p.requires_grad]))
+    trainable_named = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    opt = torch.optim.AdamW([p for _, p in trainable_named], lr=a.lr, weight_decay=0.0,
+                            **fused_adamw_kwargs([p for _, p in trainable_named]))
+    ema = AdapterEMA(trainable_named, a.ema_decay) if a.ema_decay > 0 else None
 
     tok = getattr(proc, "tokenizer", proc)
     stop_ids = {int(t) for t in (tok.eos_token_id, tok.pad_token_id) if t is not None}
@@ -343,21 +394,40 @@ def main(argv=None) -> int:
     hit_hist: list[int] = []
     rew_hist: list[float] = []
     mean_hist: list[float] = []
-    updated = pending = skipped = 0
+    updated = pending = skipped = all_hit = all_miss = mixed_cnt = 0
     step = 0
+    stop_requested = False
+
+    def _on_term(_sig: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    signal.signal(signal.SIGTERM, _on_term)
 
     def optimizer_step() -> None:
         nonlocal updated, pending
+        mult = lr_multiplier(updated, a.est_updates, a.warmup_steps, a.min_lr_ratio)
+        for pg in opt.param_groups:
+            pg["lr"] = a.lr * mult
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
+        if ema is not None:
+            ema.step(trainable_named)
         updated, pending = updated + 1, 0
 
     proc_lock = threading.Lock()    # the prefetch thread and the main thread (decode) share one tokenizer
 
     def prep(step: int):
         """Image decode + thumbnail + processor for one step, on CPU (pinned), run one step ahead."""
-        row = train_rows[(step - 1) % len(train_rows)]
+        epoch = (step - 1) // len(train_rows)
+        idx = (step - 1) % len(train_rows)
+        if a.shuffle and epoch > 0:
+            perm = list(range(len(train_rows)))
+            random.Random(a.seed + epoch).shuffle(perm)
+            row = train_rows[perm[idx]]
+        else:
+            row = train_rows[idx]
         im = Image.open(row["image"]).convert("RGB")
         if row.get("view"):
             im = im.crop(tuple(row["view"]))
@@ -419,16 +489,26 @@ def main(argv=None) -> int:
         hit_hist.append(max(hits))
         rew_hist.append(sum(rewards) / len(rewards))
         mean_hist.append(sum(hits) / len(hits))
+        if all(h == 1 for h in hits):
+            all_hit += 1
+        elif all(h == 0 for h in hits):
+            all_miss += 1
+        else:
+            mixed_cnt += 1
         if step % 20 == 0 or step == a.steps:
             n = min(100, len(hit_hist))
             print(
-                f"[grpo] step={step}/{a.steps} updates={updated} skipped={skipped} last{n}: "
+                f"[grpo] step={step}/{a.steps} updates={updated} skipped={skipped} "
+                f"(hit100={all_hit} miss100={all_miss} mixed={mixed_cnt}) last{n}: "
                 f"hit={sum(mean_hist[-n:])/n*100:.1f}% pass@{a.group_size}={sum(hit_hist[-n:])/n*100:.1f}% "
                 f"mean_rew={sum(rew_hist[-n:])/n:.3f} ({(time.monotonic()-t0)/60:.1f}m)",
                 flush=True,
             )
         if a.save_every and step % a.save_every == 0:
             model.save_pretrained(a.out)
+        if stop_requested:
+            print(f"[grpo] SIGTERM received; saving at step {step}", flush=True)
+            break
         if a.budget_min and (time.monotonic() - t0) / 60 >= a.budget_min:
             print(f"[grpo] time budget reached at step {step}", flush=True)
             break
@@ -479,12 +559,21 @@ def main(argv=None) -> int:
     if pending:
         optimizer_step()
     a.out.mkdir(parents=True, exist_ok=True)
+    if ema is not None and ema.updates > 0:
+        raw_dir = a.out / "raw"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(raw_dir)
+        ema.copy_to(trainable_named)
     model.save_pretrained(a.out)
     proc.save_pretrained(a.out)
     meta = {
         "base": a.base,
+        "adapter": a.adapter,
         "steps": step,
         "skipped_steps": skipped,
+        "all_hit_steps": all_hit,
+        "all_miss_steps": all_miss,
+        "mixed_steps": mixed_cnt,
         "accum": a.accum,
         "min_pixels": a.min_pixels,
         "updated_steps": updated,
@@ -495,6 +584,11 @@ def main(argv=None) -> int:
         "adv_scale": a.adv_scale,
         "loss_agg": a.loss_agg,
         "kl_beta": a.kl_beta,
+        "lr": a.lr,
+        "warmup_steps": a.warmup_steps,
+        "min_lr_ratio": a.min_lr_ratio,
+        "ema_decay": a.ema_decay,
+        "shuffle": a.shuffle,
         "hit_first_100": round(sum(mean_hist[:100]) / max(1, len(mean_hist[:100])), 4),
         "hit_last_100": round(sum(mean_hist[-100:]) / max(1, len(mean_hist[-100:])), 4),
         "mean_reward": round(sum(rew_hist) / max(1, len(rew_hist)), 4),
