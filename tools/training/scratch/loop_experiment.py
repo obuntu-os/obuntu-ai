@@ -32,6 +32,7 @@ import argparse
 import json
 import math
 import pathlib
+import random
 import sys
 import time
 from typing import Any
@@ -40,7 +41,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import grow as G  # noqa: E402
 import token_loader as TL  # noqa: E402
 
-ALL_ARMS = ("dense-cont", "loop-gated", "loop-nogate")
+ALL_ARMS = ("dense-cont", "loop-gated", "loop-nogate", "loop-dory")
 
 
 def loop_effective_layers(total_layers: int, prelude: int, loop: int, cycles: int) -> int:
@@ -52,6 +53,13 @@ def loop_effective_layers(total_layers: int, prelude: int, loop: int, cycles: in
 
 def damp_gate_init_bias(cycles: int) -> float:
     return -math.log(max(1, cycles - 1)) if cycles > 1 else 0.0
+
+
+def sample_dory_depth(rng: random.Random, max_k: int = 2, one_loop_prob: float = 0.10) -> int:
+    """Dory 2.0 mixed-depth sampling: 10% forced k=1 override, else uniform in {1..max_k}."""
+    if max_k <= 1 or rng.random() < one_loop_prob:
+        return 1
+    return rng.randint(1, max_k)
 
 
 def _build_torch_classes():
@@ -163,14 +171,171 @@ def _build_torch_classes():
             x = m.norm(x)
             return self.lm.lm_head(x)
 
-    return DampGate, LoopedLlama
+    class LoopConditioner(nn.Module):
+        """Dory 2.0 zero-init sinusoidal MLP conditioning on progress tau=i/k and budget kappa=k/K."""
+
+        def __init__(self, hidden_size: int, n_freqs: int = 8):
+            super().__init__()
+            self.register_buffer("freqs", torch.tensor([2.0 ** f * math.pi for f in range(n_freqs)], dtype=torch.float32))
+            in_dim = 4 * n_freqs
+            self.fc1 = nn.Linear(in_dim, hidden_size)
+            self.fc2 = nn.Linear(hidden_size, hidden_size)
+            # Zero-init output projection so retrofitting a 1-loop checkpoint is bit-for-bit identical at step 0
+            nn.init.zeros_(self.fc2.weight)
+            nn.init.zeros_(self.fc2.bias)
+
+        def _fourier(self, val: float, device: torch.device) -> torch.Tensor:
+            ang = self.freqs.to(device) * float(val)
+            return torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
+
+        def forward(self, tau: float, kappa: float, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+            feat = torch.cat([self._fourier(tau, device), self._fourier(kappa, device)], dim=-1)
+            h = torch.nn.functional.silu(self.fc1(feat))
+            return self.fc2(h).to(dtype)
+
+    class AdaptiveDeltaGate(nn.Module):
+        """Dory 2.0 adaptive per-token/channel gate: s_i = s_{i-1} + beta_i * (r_i - s_{i-1})."""
+
+        def __init__(self, hidden_size: int, max_k: int = 2, eps: float = 1e-5):
+            super().__init__()
+            self.eps = eps
+            self.norm_w = nn.Parameter(torch.ones(hidden_size))
+            self.state_proj = nn.Linear(hidden_size, hidden_size, bias=True)
+            self.cond_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+            nn.init.zeros_(self.state_proj.weight)
+            nn.init.constant_(self.state_proj.bias, damp_gate_init_bias(max_k))
+            nn.init.zeros_(self.cond_proj.weight)
+            self.last_mean_beta: float = 0.5
+
+        def _rms_norm(self, x: torch.Tensor) -> torch.Tensor:
+            xf = x.float()
+            y = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+            return (y * self.norm_w.float()).to(x.dtype)
+
+        def forward(self, s_prev: torch.Tensor, s_in: torch.Tensor, r_cur: torch.Tensor, c_i: torch.Tensor) -> torch.Tensor:
+            beta = torch.sigmoid(self.state_proj(self._rms_norm(s_in)) + self.cond_proj(c_i))
+            self.last_mean_beta = float(beta.detach().float().mean())
+            return s_prev + beta * (r_cur - s_prev)
+
+    class DoryLoopedLlama(nn.Module):
+        """Nemotron Dory 2.0 loop wrapper: unconditioned prelude, input re-injection, adaptive-delta gate,
+        zero-init (tau, kappa) conditioning, variable depth k in {1..max_k} (bit-for-bit identical at k=1 init)."""
+
+        def __init__(self, lm, *, prelude: int = 2, loop: int = 2, max_k: int = 2):
+            super().__init__()
+            n_layers = len(lm.model.layers)
+            self._eff_layers = loop_effective_layers(n_layers, prelude, loop, max_k)
+            self.lm = lm
+            self.prelude = prelude
+            self.loop = loop
+            self.max_k = max_k
+            eps = float(getattr(lm.config, "rms_norm_eps", 1e-5))
+            d = int(lm.config.hidden_size)
+            self.loop_cond = LoopConditioner(d)
+            self.coda_cond = LoopConditioner(d)
+            self.delta_gate = AdaptiveDeltaGate(d, max_k=max_k, eps=eps)
+            # Zero-init input re-injection blend weight for cycles i >= 2 so pass 2 starts smoothly
+            self.inj_scale = nn.Parameter(torch.tensor(0.5))
+
+        @property
+        def effective_layers(self) -> int:
+            return self._eff_layers
+
+        def physical_params(self) -> int:
+            extra = (
+                sum(p.numel() for p in self.loop_cond.parameters())
+                + sum(p.numel() for p in self.coda_cond.parameters())
+                + sum(p.numel() for p in self.delta_gate.parameters())
+                + 1
+            )
+            return G.n_params(self.lm) + extra
+
+        def flop_params(self, k: int | None = None) -> int:
+            kk = self.max_k if k is None else int(k)
+            layer_params = sum(p.numel() for p in self.lm.model.layers[0].parameters())
+            return self.physical_params() + (kk - 1) * self.loop * layer_params
+
+        def gate_means(self) -> list[float]:
+            return [round(self.delta_gate.last_mean_beta, 4)]
+
+        def _run_layer(self, layer, hidden_states, causal_mask, position_ids, position_embeddings):
+            out = layer(
+                hidden_states,
+                attention_mask=causal_mask,
+                position_ids=position_ids,
+                position_embeddings=position_embeddings,
+                use_cache=False,
+            )
+            return out[0] if isinstance(out, tuple) else out
+
+        def forward(self, input_ids: torch.Tensor, k: int | None = None):
+            kk = self.max_k if k is None else int(k)
+            if kk < 1 or kk > self.max_k:
+                raise ValueError(f"k={kk} outside [1, {self.max_k}]")
+            m = self.lm.model
+            bsz, seqlen = input_ids.shape
+            device = input_ids.device
+            x = m.embed_tokens(input_ids)
+            position_ids = torch.arange(seqlen, device=device).unsqueeze(0).expand(bsz, -1)
+            position_embeddings = m.rotary_emb(x, position_ids)
+            mask = torch.full((seqlen, seqlen), float("-inf"), device=device, dtype=x.dtype)
+            mask = torch.triu(mask, diagonal=1).unsqueeze(0).unsqueeze(0)
+
+            layers = m.layers
+            # Unconditioned input block (shared KV across all loop counts k)
+            for i in range(self.prelude):
+                x = self._run_layer(layers[i], x, mask, position_ids, position_embeddings)
+            h_in = x
+            kappa = kk / float(self.max_k)
+
+            # Cycle 1: zero-init conditioning => exact identity with unlooped base model at k=1 init
+            c1 = self.loop_cond(1.0 / kk, kappa, device, x.dtype)
+            r = h_in + c1
+            for i in range(self.prelude, self.prelude + self.loop):
+                r = self._run_layer(layers[i], r, mask, position_ids, position_embeddings)
+            s = r
+
+            # Cycles 2..k: input re-injection + conditioned recurrent core + adaptive-delta update
+            for step_i in range(2, kk + 1):
+                c_i = self.loop_cond(step_i / float(kk), kappa, device, x.dtype)
+                s_in = s + self.inj_scale.to(x.dtype) * h_in
+                r = s_in + c_i
+                for i in range(self.prelude, self.prelude + self.loop):
+                    r = self._run_layer(layers[i], r, mask, position_ids, position_embeddings)
+                s = self.delta_gate(s, s_in, r, c_i)
+
+            # Conditioned coda block (zero-init at step 0)
+            c_out = self.coda_cond(1.0, kappa, device, x.dtype)
+            x = s + c_out
+            for i in range(self.prelude + self.loop, len(layers)):
+                x = self._run_layer(layers[i], x, mask, position_ids, position_embeddings)
+
+            x = m.norm(x)
+            return self.lm.lm_head(x)
+
+    def depth_distill_loss(
+        student_logits: torch.Tensor,
+        teacher_logits: torch.Tensor,
+        *,
+        temp: float = 1.0,
+    ) -> torch.Tensor:
+        """Zero-VRAM self-teaching Depth Distillation: forward KL from deeper loop k' to shallower k."""
+        t = max(1e-4, float(temp))
+        log_p = torch.nn.functional.log_softmax(student_logits.float() / t, dim=-1)
+        q = torch.nn.functional.softmax(teacher_logits.detach().float() / t, dim=-1)
+        kl = torch.nn.functional.kl_div(log_p, q, reduction="batchmean") * (t * t)
+        n_tok = max(1, int(student_logits.shape[0] * student_logits.shape[1]))
+        return kl * (student_logits.shape[0] / n_tok)
+
+    return DampGate, LoopedLlama, LoopConditioner, AdaptiveDeltaGate, DoryLoopedLlama, depth_distill_loss
 
 
 def __getattr__(name: str):
-    if name in ("DampGate", "LoopedLlama"):
-        dg, ll = _build_torch_classes()
-        globals()["DampGate"] = dg
-        globals()["LoopedLlama"] = ll
+    names = ("DampGate", "LoopedLlama", "LoopConditioner", "AdaptiveDeltaGate", "DoryLoopedLlama", "depth_distill_loss")
+    if name in names:
+        objs = _build_torch_classes()
+        for k, v in zip(names, objs):
+            globals()[k] = v
         return globals()[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
@@ -205,6 +370,8 @@ def run_arm(
     import torch.nn.functional as F
 
     LoopedLlamaCls = __getattr__("LoopedLlama")
+    DoryLoopedCls = __getattr__("DoryLoopedLlama")
+    dd_loss_fn = __getattr__("depth_distill_loss")
     cuda = torch.cuda.is_available() and device != "cpu"
     dev = torch.device("cuda" if cuda else "cpu")
     use_bf16 = cuda and torch.cuda.get_device_capability(dev)[0] >= 8
@@ -234,6 +401,14 @@ def run_arm(
         flop_params = model.flop_params()
         phys_params = model.physical_params()
         eff_layers = model.effective_layers
+    elif arm == "loop-dory":
+        model = DoryLoopedCls(lm, prelude=prelude, loop=loop, max_k=cycles).to(dev)
+        # Mixed-depth average FLOPs per step (10% k=1 + 90% uniform 1..cycles)
+        avg_k = 0.10 * 1.0 + 0.90 * (0.5 * (1 + cycles))
+        layer_params = sum(p.numel() for p in model.lm.model.layers[0].parameters())
+        flop_params = int(round(model.physical_params() + (avg_k - 1.0) * loop * layer_params))
+        phys_params = model.physical_params()
+        eff_layers = model.effective_layers
     else:
         raise ValueError(f"Unknown arm: {arm}")
 
@@ -244,14 +419,14 @@ def run_arm(
 
     val = [b.to(dev) for b in val_batches]
 
-    def eval_val() -> float:
+    def eval_val(k_override: int | None = None) -> float:
         was = model.training
         model.eval()
         tot = torch.zeros((), device=dev)
         with torch.no_grad():
             for x in val:
                 with torch.amp.autocast(device_type=dev.type, dtype=amp_dtype, enabled=cuda):
-                    out = model(x[:, :-1])
+                    out = model(x[:, :-1], k=k_override) if isinstance(model, DoryLoopedCls) else model(x[:, :-1])
                     lg = out.logits if hasattr(out, "logits") else out
                 tot += F.cross_entropy(lg.float().reshape(-1, vocab), x[:, 1:].reshape(-1))
         model.train(was)
@@ -267,6 +442,7 @@ def run_arm(
     )
 
     loader = TL.TokenLoader(manifest, seq_len, bs, seed=seed + 500, holdout_last=1)
+    dory_rng = random.Random(seed + 1234)
     curve = [{"step": 0, "tokens": 0, "val_loss": round(val_before, 5)}]
     eval_points = {max(1, int(round(total_steps * f))) for f in (0.25, 0.5, 0.75, 1.0)}
     t0 = time.monotonic()
@@ -283,9 +459,19 @@ def run_arm(
         x = torch.from_numpy(loader.next_batch()).to(dev)
         opt.zero_grad(set_to_none=True)
         with torch.amp.autocast(device_type=dev.type, dtype=amp_dtype, enabled=cuda):
-            out = model(x[:, :-1])
-            lg = out.logits if hasattr(out, "logits") else out
-            loss = F.cross_entropy(lg.float().reshape(-1, vocab), x[:, 1:].reshape(-1))
+            if isinstance(model, DoryLoopedCls):
+                k_step = sample_dory_depth(dory_rng, max_k=cycles, one_loop_prob=0.10)
+                lg = model(x[:, :-1], k=k_step)
+                loss = F.cross_entropy(lg.float().reshape(-1, vocab), x[:, 1:].reshape(-1))
+                # Zero-VRAM self-teaching depth distillation: in second half of training, k=max_k teaches k < max_k
+                if k_step < cycles and step > total_steps // 2:
+                    with torch.no_grad():
+                        lg_t = model(x[:, :-1], k=cycles)
+                    loss = loss + 0.2 * dd_loss_fn(lg, lg_t)
+            else:
+                out = model(x[:, :-1])
+                lg = out.logits if hasattr(out, "logits") else out
+                loss = F.cross_entropy(lg.float().reshape(-1, vocab), x[:, 1:].reshape(-1))
 
         if scaler.is_enabled():
             scaler.scale(loss).backward()
@@ -301,7 +487,10 @@ def run_arm(
         if step in eval_points:
             vl = eval_val()
             rec: dict[str, Any] = {"step": step, "tokens": step * per_step, "val_loss": round(vl, 5)}
-            if isinstance(model, LoopedLlamaCls) and model.gated:
+            if isinstance(model, DoryLoopedCls):
+                rec["val_loss_k1"] = round(eval_val(k_override=1), 5)
+                rec["gate_beta"] = model.gate_means()
+            elif isinstance(model, LoopedLlamaCls) and model.gated:
                 rec["gate_beta"] = model.gate_means()
             curve.append(rec)
 
@@ -309,7 +498,7 @@ def run_arm(
         torch.cuda.synchronize(dev)
     elapsed = time.monotonic() - t0
     val_after = curve[-1]["val_loss"]
-    return {
+    out_res: dict[str, Any] = {
         "arm": arm,
         "seed": seed,
         "physical_params": phys_params,
@@ -321,12 +510,15 @@ def run_arm(
         "val_loss_before": round(val_before, 5),
         "val_loss_after": round(val_after, 5),
         "delta_from_init": round(val_after - val_before, 5),
-        "gate_beta": model.gate_means() if isinstance(model, LoopedLlamaCls) else [],
+        "gate_beta": model.gate_means() if isinstance(model, (LoopedLlamaCls, DoryLoopedCls)) else [],
         "seconds": round(elapsed, 2),
         "tokens_per_s": round(total_tokens / max(1e-6, elapsed)),
         "peak_gpu_mb": int(torch.cuda.max_memory_allocated(dev) / 2**20) if cuda else 0,
         "curve": curve,
     }
+    if isinstance(model, DoryLoopedCls):
+        out_res["val_loss_k1"] = curve[-1].get("val_loss_k1")
+    return out_res
 
 
 def format_report(results: list[dict[str, Any]]) -> str:
