@@ -98,6 +98,24 @@ class Mine(unittest.TestCase):
             mine_crops.write_shards([(a, "a", "s1")], out, shard_size=1)
             self.assertEqual(len(list(out.glob("*.pkl"))), 1)
 
+    def test_split_refuses_missing_or_empty_input(self):
+        import argparse
+        import tempfile
+        import mine_crops
+        a = np.zeros((32, 10), np.uint8)
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)
+            fit, dev = p / "fit", p / "dev"
+            mine_crops.write_shards([(a, "keep", "s1")], fit, shard_size=1)
+            for bad in (p / "missing", p / "empty"):
+                if bad.name == "empty":
+                    bad.mkdir()
+                ns = argparse.Namespace(src=str(bad), fit=str(fit), dev=str(dev),
+                                        dev_frac=0.05, calib="", calib_samples=10, seed=42, deny=[])
+                with self.assertRaises(SystemExit):
+                    mine_crops.cmd_split(ns)
+            self.assertEqual(len(list(fit.glob("*.pkl"))), 1)
+
     def test_interesting_flags(self):
         import mine_crops
         self.assertTrue(mine_crops._interesting("Save as...", 80, 16, {"punct"}))

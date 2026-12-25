@@ -86,10 +86,12 @@ def write_shards(rows, out: pathlib.Path, shard_size: int = 20000) -> int:
         buf.append(row)
         n += 1
         if len(buf) >= shard_size:
-            pickle.dump(buf, open(out / f"{shard:03d}.pkl", "wb"))
+            with open(out / f"{shard:03d}.pkl", "wb") as fh:
+                pickle.dump(buf, fh)
             buf, shard = [], shard + 1
     if buf:
-        pickle.dump(buf, open(out / f"{shard:03d}.pkl", "wb"))
+        with open(out / f"{shard:03d}.pkl", "wb") as fh:
+            pickle.dump(buf, fh)
     (out / "meta.json").write_text(json.dumps({"crops": n, "height": H}))
     return n
 
@@ -257,16 +259,26 @@ def cmd_merge(a) -> int:
 def cmd_split(a) -> int:
     """Deterministic screen-level train/dev split plus optional width-stratified calibration shard."""
     import random
+    src = pathlib.Path(a.src)
+    if not src.exists():
+        raise SystemExit(f"input crop directory does not exist: {a.src}")
     if _eval_only(a.src):
         raise SystemExit(f"refusing EVAL_ONLY crops {a.src}")
+    shards = sorted(glob.glob(a.src.rstrip("/") + "/*.pkl"))
+    if not shards:
+        raise SystemExit(f"input crop directory has no .pkl shards: {a.src}")
     deny_s, deny_c = load_deny(a.deny)
     fit, dev = [], []
-    for f in sorted(glob.glob(a.src.rstrip("/") + "/*.pkl")):
-        for arr, t, sh in pickle.load(open(f, "rb")):
+    for f in shards:
+        with open(f, "rb") as fh:
+            rows = pickle.load(fh)
+        for arr, t, sh in rows:
             if sh in deny_s or crop_hash(arr) in deny_c:
                 continue
             bucket = int(hashlib.sha1((f"dev2:{sh}").encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
             (dev if bucket < a.dev_frac else fit).append((arr, t, sh))
+    if not fit and not dev:
+        raise SystemExit(f"input crop directory yielded zero usable crops: {a.src}")
     n_fit = write_shards(fit, pathlib.Path(a.fit))
     n_dev = write_shards(dev, pathlib.Path(a.dev))
     n_cal = 0
@@ -283,7 +295,8 @@ def cmd_split(a) -> int:
         rng.shuffle(calib)
         cp = pathlib.Path(a.calib)
         cp.parent.mkdir(parents=True, exist_ok=True)
-        pickle.dump(calib, open(cp, "wb"))
+        with open(cp, "wb") as fh:
+            pickle.dump(calib, fh)
         n_cal = len(calib)
     print(json.dumps({"fit": n_fit, "fit_screens": len({sh for _, _, sh in fit}),
                       "dev": n_dev, "dev_screens": len({sh for _, _, sh in dev}), "calib": n_cal}))
