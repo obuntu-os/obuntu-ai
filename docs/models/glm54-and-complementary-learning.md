@@ -116,8 +116,10 @@ and continued for +10% equal training FLOPs (`tools/training/scratch/loop_experi
 | `loop-dory` (Dory 2.0) | 8,901,377 | 8 | 3,964,928 | 4.2543 | **4.1922** (`k=1: 4.1925`) | +0.0040 | `[0.258]` | 64,426 | 61.5 |
 
 **Verdict.** GLM-5.4's damp gate clearly beats ungated looping (`4.1902` vs `4.1971`, avoiding the initial shock
-`4.217` vs `4.334`), and Dory 2.0's `loop-dory` keeps `k=1` intact (`4.1925`). However, at 8.6M parameters and +10%
-equal FLOPs, **neither loop beat plain `dense-cont` (`4.1882`)** while costing 19–41% throughput. Do not invest
+`4.217` vs `4.334`), and Dory 2.0's `loop-dory` keeps `k=1` intact (`4.1925`). Note that `loop-dory`'s token budget
+only counted the sampled student pass and excluded its detached `k=max_k` self-distillation forward passes in the
+second half of training, so it used slightly more total compute than `dense-cont`. Even so, at 8.6M parameters and
++10% equal FLOPs, **neither loop beat plain `dense-cont` (`4.1882`)** while costing 19–41% throughput. Do not invest
 `llama.cpp` layer-reuse work for tiny sub-100M models; keep looping strictly for a `≥1B` flagship test (matching
 z.ai's `≥1B` validation threshold).
 
@@ -133,12 +135,13 @@ z.ai's `≥1B` validation threshold).
 | `paretoq-2bit` (no-zero grid) | 2.0 | 9.06 | 8.82 | 5.0874 | 7.4860 | +3.2993 | 112,636 | 43.6 |
 
 **Verdict.** Zero-shot ternary PTQ was unusable (`6.4714`), but 50.9 s of native `BitNet b1.58` QAT recovered **-2.09
-nats** to land within **+0.1946 nats** of `bf16`, cutting all 42 decoder linear layers **10×** (8.85 MB → 0.88 MB).
-Paired with the measured CPU AVX-VNNI `TQ2_0` throughput (`106.4 t/s` decode / `456.8 t/s` prefill at 4 threads on
-Qwen3-0.6B — 37% faster than `IQ4_XS`), **`BitNet b1.58` → `TQ2_0`** is the clear sub-4-bit path for Obuntu-Next.
-Conversely, the zero-free 4-level symmetric grid `{-1.5, -0.5, +0.5, +1.5}` (`paretoq-2bit`) diverged even with LSQ
-gradient scaling because it forces every near-zero weight onto `±0.5 s`; skip zero-free 2-bit grids in favour of
-ternary `BitNet b1.58`.
+nats** to land within **+0.1946 nats** of `bf16`, cutting the 42 decoder linear layers by **10× theoretical** at
+1.585 bits/weight (8.85 MB → 0.88 MB; in `llama.cpp`'s deployed `TQ2_0` format at `2.06 bpw`, roughly **7.8×** smaller
+than bf16). Paired with the measured CPU AVX-VNNI `TQ2_0` throughput (`106.4 t/s` decode / `456.8 t/s` prefill at 4
+threads on Qwen3-0.6B — 37% faster than `IQ4_XS`), **`BitNet b1.58` → `TQ2_0`** is the clear sub-4-bit path for
+Obuntu-Next. Conversely, the zero-free 4-level symmetric grid `{-1.5, -0.5, +0.5, +1.5}` (`paretoq-2bit`) diverged
+even with LSQ gradient scaling because it forces every near-zero weight onto `±0.5 s`; skip zero-free 2-bit grids in
+favour of ternary `BitNet b1.58`.
 
 ### O(1) KV-cache Hybrid Gated Linear Attention (`hybrid-2to1` vs `full-gqa`): **2.82× smaller KV at +0.042 nat cost**
 
@@ -150,10 +153,11 @@ Trained from scratch for 1,500 steps (12.29M tokens) on FineWeb-Edu 16k (`tools/
 | `full-gqa` | 8,621,312 | 6/0 | 6,144.0 | 1.00× | **4.8005** | — | 123,662 | 99.4 |
 | `hybrid-2to1` | 8,887,824 | 2/4 | **2,176.0** | **2.82×** | 4.8425 | +0.0419 | 82,030 | 149.8 |
 
-**Verdict.** `hybrid-2to1` cuts 4k KV-cache memory by **2.82×** (with O(1) state on the 4 linear layers) at a modest
-**+0.0419 nat** quality cost and 1.5× slower unfused PyTorch training. For short desktop contexts (≤4k) where `q8_0` KV
-is already small, plain GQA stays better and faster; hybrid linear attention (e.g. Gated DeltaNet / GDP with fused
-kernels) only pays off at long contexts (≥16k) or larger flagship models.
+**Verdict.** Analytically (calculated by `kv_cache_bytes` assuming 1-byte `q8_0` KV entries and 2-byte O(1) recurrent
+state; the PyTorch training script uses the parallel attention form), `hybrid-2to1` cuts 4k KV-cache memory by
+**2.82×** at a modest **+0.0419 nat** quality cost and 1.5× slower unfused PyTorch training. For short desktop
+contexts (≤4k) where `q8_0` KV is already small, plain GQA stays better and faster; hybrid linear attention (e.g.
+Gated DeltaNet / GDP with fused kernels) only pays off at long contexts (≥16k) or larger flagship models.
 
 ### Experiment 2 — LoRA adapter interpolation control (CPU)
 
