@@ -163,6 +163,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=pathlib.Path, default=pathlib.Path("/root/obuntu-models/s1v2-data"))
     ap.add_argument("--enc", default="/root/obuntu-models/scratch/enc/obuntu-enc.pt")
+    ap.add_argument("--init-s1", type=pathlib.Path, default=None,
+                    help="opt-in: full S1Scratch checkpoint (e.g. from distill_s1_scratch.py) to initialize encoder + heads")
     ap.add_argument("--tokenizer", type=pathlib.Path, default=pathlib.Path("/root/obuntu-models/scratch/tokenizer.json"))
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--epochs", type=int, default=12)
@@ -195,6 +197,10 @@ def main(argv=None) -> int:
     ap.add_argument("--rlvr-false-act-pen", type=float, default=3.0)
     ap.add_argument("--rlvr-wrong-act-pen", type=float, default=2.5)
     ap.add_argument("--rlvr-unsafe-pen", type=float, default=6.0)
+    ap.add_argument("--rlvr-non-act-weight", type=int, default=1,
+                    help="oversample base non-act rows during Stage-2 RLVR to keep public-set false_act low")
+    ap.add_argument("--dump-logits", type=pathlib.Path, default=None,
+                    help="optional: save trained model logits on unique train texts for born-again KD")
     ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args(argv)
     torch.manual_seed(a.seed)
@@ -230,7 +236,13 @@ def main(argv=None) -> int:
         intent_class_w = torch.ones(len(intents), device=device)
         intent_class_w[none_intent_id] = a.intent_none_weight
     tok = hf_tokenizer(a.tokenizer)
-    model, cfg = build(a.enc, len(intents), tok.vocab_size)
+    if a.init_s1 is not None:
+        st_full = torch.load(a.init_s1, map_location="cpu", weights_only=False)
+        cfg = st_full["config"]
+        model = S1Scratch(EncConfig(**cfg), len(intents))
+        model.load_state_dict(st_full["state"])
+    else:
+        model, cfg = build(a.enc, len(intents), tok.vocab_size)
     model.to(device)
     ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()} if a.ema > 0 else None
     t_index, t_heads = s1_rlvr.load_teacher_cache(a.teacher_logits) if a.teacher_logits else (None, None)
@@ -320,7 +332,10 @@ def main(argv=None) -> int:
             p.requires_grad_(False)
         safe_mask = s1_rlvr.build_safe_intent_mask(intents, acts, device)
         act_route_id = lab["route"]["act"]
-        rl_rows = ex["train"]
+        rl_rows = [
+            r for r in ex["train"]
+            for _ in range(1 if (r["route"] == "act" or r.get("origin")) else max(1, a.rlvr_non_act_weight))
+        ]
         rl_opt = torch.optim.AdamW(model.parameters(), lr=a.rlvr_lr, weight_decay=0.01)
         rl_steps = a.rlvr_epochs * ((len(rl_rows) + a.bs - 1) // a.bs)
         rl_sched = torch.optim.lr_scheduler.CosineAnnealingLR(rl_opt, T_max=max(1, rl_steps))
@@ -366,6 +381,10 @@ def main(argv=None) -> int:
                 best_rl_score = max(best_rl_score, rscore)
                 best_rl_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         model.load_state_dict(best_rl_state)
+    if a.dump_logits is not None:
+        uniq_texts = sorted({r["text"] for r in ex["train"]})
+        t_out = s1_rlvr.compute_teacher_logits([model], uniq_texts, tok, MAX_LEN, device)
+        s1_rlvr.save_teacher_cache(a.dump_logits, uniq_texts, t_out)
     test = T.evaluate(model, ex["test"], tok, lab, inv, acts, device)
     a.out.mkdir(parents=True, exist_ok=True)
     torch.save({"state": model.state_dict(), "config": cfg}, a.out / "model.pt")
