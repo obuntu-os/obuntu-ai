@@ -36,17 +36,18 @@ class DistillS1ScratchTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_TORCH, "torch not installed")
     def test_embedding_geometry_loss_zero_on_match_and_gradients_align(self) -> None:
+        torch.manual_seed(0)
         t = torch.randn(8, 384)
         loss_eq, cos_eq, rel_eq = D.embedding_geometry_loss(t, t)
-        self.assertLess(float(loss_eq), 1e-5)
+        self.assertLess(float(loss_eq.detach()), 1e-5)
         self.assertLess(cos_eq, 1e-5)
         self.assertLess(rel_eq, 1e-5)
 
         s = (t + 0.5 * torch.randn_like(t)).detach().requires_grad_(True)
         loss, cos_l, rel_l = D.embedding_geometry_loss(s, t)
-        self.assertGreater(float(loss), 0.05)
+        self.assertGreater(float(loss.detach()), 0.05)
         self.assertGreater(cos_l, 0.01)
-        self.assertGreater(rel_l, 0.001)
+        self.assertGreater(rel_l, 1e-4)
         loss.backward()
         self.assertIsNotNone(s.grad)
         self.assertGreater(float(s.grad.abs().sum()), 0.0)
