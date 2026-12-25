@@ -75,8 +75,28 @@ class Mine(unittest.TestCase):
             p = pathlib.Path(d)
             (p / ".EVAL_ONLY").write_text("1")
             self.assertTrue(mine_crops._eval_only(str(p / "x.json")))
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d)
+            (p / "EVAL_ONLY").write_text("1")
+            self.assertTrue(mine_crops._eval_only(str(p / "x.json")))
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit):
+                mine_crops.load_deny([str(pathlib.Path(d) / "missing")])
+            with self.assertRaises(SystemExit):
+                mine_crops.load_deny([d])
         a = np.zeros((32, 10), np.uint8)
         self.assertEqual(len(mine_crops.crop_hash(a)), 40)
+
+    def test_write_shards_replaces_stale_files(self):
+        import tempfile
+        import mine_crops
+        a = np.zeros((32, 10), np.uint8)
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            mine_crops.write_shards([(a, "a", "s1"), (a, "b", "s2")], out, shard_size=1)
+            self.assertEqual(len(list(out.glob("*.pkl"))), 2)
+            mine_crops.write_shards([(a, "a", "s1")], out, shard_size=1)
+            self.assertEqual(len(list(out.glob("*.pkl"))), 1)
 
     def test_interesting_flags(self):
         import mine_crops

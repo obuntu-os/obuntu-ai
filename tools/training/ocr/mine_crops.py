@@ -4,6 +4,7 @@
     mine_crops.py gnome --snapshots DIR --out DIR
     mine_crops.py boxes --boxes boxes.jsonl --split train --out DIR [--need wide,punct]
     mine_crops.py merge --base train-clean --extra DIR [DIR ...] --out DIR --deny val-clean
+    mine_crops.py split --in train-v2 --fit train-v2-fit --dev dev-v2 --calib calib-v2.pkl --dev-frac 0.025 --seed 42
     mine_crops.py hashes --crops DIR --out hashes.json     # decontamination fingerprints of a crop dir
 
 GNOME snapshots are stock Ubuntu screens with AT-SPI names. GroundCUA / OS-Atlas boxes use the same
@@ -30,7 +31,7 @@ WIDE_W = 192
 def _eval_only(path: str) -> bool:
     p = pathlib.Path(path).resolve()
     for parent in (p, *p.parents):
-        if (parent / ".EVAL_ONLY").exists():
+        if (parent / ".EVAL_ONLY").exists() or (parent / "EVAL_ONLY").exists():
             return True
         if parent == parent.parent:
             break
@@ -46,23 +47,38 @@ def load_deny(paths: list[str]) -> tuple[set[str], set[str]]:
     for d in paths:
         if not d:
             continue
+        dp = pathlib.Path(d)
+        if not dp.exists():
+            raise SystemExit(f"deny path does not exist: {d}")
         if _eval_only(d):
             raise SystemExit(f"refusing to read EVAL_ONLY path {d}")
-        hp = pathlib.Path(d) / "hashes.json"
+        hp = dp / "hashes.json"
         if hp.is_file():
             meta = json.loads(hp.read_text())
-            screens.update(meta.get("screens", []))
-            crops.update(meta.get("crops", []))
+            ms, mc = meta.get("screens", []), meta.get("crops", [])
+            if not ms and not mc:
+                raise SystemExit(f"deny hashes file is empty: {hp}")
+            screens.update(ms)
+            crops.update(mc)
             continue
-        for f in sorted(glob.glob(d.rstrip("/") + "/*.pkl")):
+        shards = sorted(glob.glob(d.rstrip("/") + "/*.pkl"))
+        if not shards:
+            raise SystemExit(f"deny directory has no hashes.json or .pkl shards: {d}")
+        added = 0
+        for f in shards:
             for a, _t, sh in pickle.load(open(f, "rb")):
                 screens.add(sh)
                 crops.add(crop_hash(a))
+                added += 1
+        if not added:
+            raise SystemExit(f"deny directory shards contained zero crops: {d}")
     return screens, crops
 
 
 def write_shards(rows, out: pathlib.Path, shard_size: int = 20000) -> int:
     out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*.pkl"):
+        old.unlink()
     n = 0
     shard = 0
     buf = []
@@ -238,6 +254,42 @@ def cmd_merge(a) -> int:
     return 0
 
 
+def cmd_split(a) -> int:
+    """Deterministic screen-level train/dev split plus optional width-stratified calibration shard."""
+    import random
+    if _eval_only(a.src):
+        raise SystemExit(f"refusing EVAL_ONLY crops {a.src}")
+    deny_s, deny_c = load_deny(a.deny)
+    fit, dev = [], []
+    for f in sorted(glob.glob(a.src.rstrip("/") + "/*.pkl")):
+        for arr, t, sh in pickle.load(open(f, "rb")):
+            if sh in deny_s or crop_hash(arr) in deny_c:
+                continue
+            bucket = int(hashlib.sha1((f"dev2:{sh}").encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+            (dev if bucket < a.dev_frac else fit).append((arr, t, sh))
+    n_fit = write_shards(fit, pathlib.Path(a.fit))
+    n_dev = write_shards(dev, pathlib.Path(a.dev))
+    n_cal = 0
+    if a.calib and fit:
+        rng = random.Random(a.seed)
+        short = [r for r in fit if r[0].shape[1] < 100]
+        mid = [r for r in fit if 100 <= r[0].shape[1] < 200]
+        wide = [r for r in fit if r[0].shape[1] >= 200]
+        per = [a.calib_samples // 3, a.calib_samples // 3, a.calib_samples - 2 * (a.calib_samples // 3)]
+        calib = []
+        for grp, want in zip((short, mid, wide), per):
+            if grp:
+                calib.extend(rng.sample(grp, min(want, len(grp))))
+        rng.shuffle(calib)
+        cp = pathlib.Path(a.calib)
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        pickle.dump(calib, open(cp, "wb"))
+        n_cal = len(calib)
+    print(json.dumps({"fit": n_fit, "fit_screens": len({sh for _, _, sh in fit}),
+                      "dev": n_dev, "dev_screens": len({sh for _, _, sh in dev}), "calib": n_cal}))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -262,8 +314,17 @@ def main(argv=None) -> int:
     m.add_argument("--extra", nargs="+", required=True)
     m.add_argument("--out", required=True)
     m.add_argument("--deny", nargs="*", default=[])
+    sp = sub.add_parser("split")
+    sp.add_argument("--in", dest="src", required=True)
+    sp.add_argument("--fit", required=True)
+    sp.add_argument("--dev", required=True)
+    sp.add_argument("--dev-frac", type=float, default=0.025)
+    sp.add_argument("--calib", default="")
+    sp.add_argument("--calib-samples", type=int, default=400)
+    sp.add_argument("--seed", type=int, default=42)
+    sp.add_argument("--deny", nargs="*", default=[])
     a = ap.parse_args(argv)
-    return {"hashes": cmd_hashes, "gnome": cmd_gnome, "boxes": cmd_boxes, "merge": cmd_merge}[a.cmd](a)
+    return {"hashes": cmd_hashes, "gnome": cmd_gnome, "boxes": cmd_boxes, "merge": cmd_merge, "split": cmd_split}[a.cmd](a)
 
 
 if __name__ == "__main__":

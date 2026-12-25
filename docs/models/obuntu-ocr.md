@@ -44,6 +44,7 @@ crops.py --boxes boxes-groundcua.jsonl boxes-osatlas.jsonl --split train|val --o
 mine_crops.py boxes --boxes boxes-groundcua.jsonl boxes-osatlas.jsonl --split train --need wide,punct,path,multi --deny val-clean --out boxes-raw
 filter_crops.py --in boxes-raw --out boxes-clean --model en_rec.onnx --dict en_dict.txt
 mine_crops.py merge --base train-clean --extra boxes-clean gnome-clean --deny val-clean --out train-v2
+mine_crops.py split --in train-v2 --fit train-v2-fit --dev dev-v2 --dev-frac 0.025 --calib calib-v2.pkl --calib-samples 400 --seed 42 --deny val-clean
 flock gpu.lock train.py train --real train-v2-fit --val dev-v2 --init run2/best.pt --out run --minutes 50 --bs 256 --lr 4e-4 --p-real 0.65 --ema 0.999 --p-hard 0.20
 train.py export --ckpt run/best.pt --out obuntu-ocr-rec-v2.fp32.onnx
 tools/training/optimize_onnx_cpu.py --src obuntu-ocr-rec-v2.fp32.onnx --dst obuntu-ocr-rec-v2.onnx --calib-pkl calib-v2.pkl --samples 400 --calib-width 256
