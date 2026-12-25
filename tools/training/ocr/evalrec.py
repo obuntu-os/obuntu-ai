@@ -89,7 +89,11 @@ class ObuntuRec:
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         import obuntu_paths as _paths
-        src = _paths.obuntu_lib_dir() / "computer/screen_ocr.py"
+        lib_dir = _paths.obuntu_lib_dir()
+        for p in (str(lib_dir), str(lib_dir / "computer")):
+            if p not in sys.path:
+                sys.path.insert(0, p)
+        src = lib_dir / "computer/screen_ocr.py"
         spec = importlib.util.spec_from_file_location("screen_ocr_rt", src)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -124,6 +128,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dict", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--dump", default="")
+    ap.add_argument("--items", default="", help="write per-crop hits for paired McNemar / bootstrap")
     a = ap.parse_args(argv)
     rows = load(a.crops, a.limit)
     eng = make(a.engine, a.model, a.dict)
@@ -134,6 +139,10 @@ def main(argv=None) -> int:
     res = {"engine": a.engine, "crops": len(rows), "ms_per_crop": round(ms, 2), **score(rows, preds)}
     if a.dump:
         json.dump(preds, open(a.dump, "w"))
+    if a.items:
+        items = [{"i": i, "key": rows[i][2], "hit": int(preds[i].lower() == rows[i][1].lower()),
+                  "ref": rows[i][1], "pred": preds[i]} for i in range(len(rows))]
+        json.dump({"engine": a.engine, "crops": len(rows), "items": items, **score(rows, preds)}, open(a.items, "w"))
     print(json.dumps(res))
     return 0
 
