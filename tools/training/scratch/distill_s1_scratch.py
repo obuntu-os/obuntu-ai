@@ -152,6 +152,29 @@ def teacher_forward_ensemble(
     return avg_logits, avg_emb  # type: ignore[return-value]
 
 
+def decontaminate_texts(
+    pool: Iterable[str],
+    heldout: list[pathlib.Path],
+    *,
+    jaccard_thresh: float = 0.72,
+) -> tuple[list[str], int]:
+    """Deduplicate and filter candidate texts against all EVAL_ONLY held-out directories."""
+    filt = gen_s1_synth.StrictDecontam(heldout, jaccard_thresh=jaccard_thresh)
+    seen: set[str] = set()
+    texts: list[str] = []
+    dropped = 0
+    for t in pool:
+        n = decontam.norm_text(t)
+        if not n or n in seen:
+            continue
+        if filt.hit(t) is not None:
+            dropped += 1
+            continue
+        seen.add(n)
+        texts.append(t)
+    return texts, dropped
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=pathlib.Path, default=pathlib.Path("/root/obuntu-models/s1v3-data"))
@@ -191,10 +214,11 @@ def main(argv: list[str] | None = None) -> int:
 
     ex, intents, _ = T.load_examples(a.data)
 
-    # Build or load decontaminated Stage-0 text pool
+    # Build or load Stage-0 text pool, always enforcing current held-out decontamination
     if a.corpus_cache and a.corpus_cache.exists():
-        texts = [json.loads(ln)["text"] for ln in a.corpus_cache.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        print(json.dumps({"stage0_corpus": "loaded_cache", "rows": len(texts)}), flush=True)
+        cached = [json.loads(ln)["text"] for ln in a.corpus_cache.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        texts, dropped = decontaminate_texts(cached, a.heldout, jaccard_thresh=a.jaccard)
+        print(json.dumps({"stage0_corpus": "loaded_cache", "rows": len(texts), "dropped": dropped}), flush=True)
     else:
         pool: list[str] = [r["text"] for r in ex["train"]]
         if a.intent_kinds:
@@ -205,26 +229,16 @@ def main(argv: list[str] | None = None) -> int:
         if a.fineweb:
             fw = load_fineweb_sentences(a.fineweb, max_sentences=a.max_fineweb, seed=a.seed)
             pool.extend(fw)
-        # Strict exact + Jaccard decontamination against EVERY heldout dir
-        filt = gen_s1_synth.StrictDecontam(a.heldout, jaccard_thresh=a.jaccard)
-        seen: set[str] = set()
-        texts = []
-        dropped = 0
-        for t in pool:
-            n = decontam.norm_text(t)
-            if not n or n in seen:
-                continue
-            if filt.hit(t) is not None:
-                dropped += 1
-                continue
-            seen.add(n)
-            texts.append(t)
+        texts, dropped = decontaminate_texts(pool, a.heldout, jaccard_thresh=a.jaccard)
         print(json.dumps({"stage0_corpus": "built", "rows": len(texts), "dropped": dropped}), flush=True)
-        if a.corpus_cache:
+        if a.corpus_cache and texts:
             a.corpus_cache.parent.mkdir(parents=True, exist_ok=True)
             with a.corpus_cache.open("w", encoding="utf-8") as fh:
                 for t in texts:
                     fh.write(json.dumps({"text": t}, ensure_ascii=False) + "\n")
+
+    if not texts:
+        raise SystemExit("Stage-0 distillation corpus is empty after decontamination; aborting")
 
     # Load frozen MiniLM v4 teacher ensemble
     from transformers import AutoTokenizer

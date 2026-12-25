@@ -4,24 +4,24 @@ from __future__ import annotations
 
 import pathlib
 import sys
+import tempfile
 import unittest
-
-try:
-    import torch
-    HAS_TORCH = True
-except ImportError:
-    torch = None  # type: ignore[assignment]
-    HAS_TORCH = False
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "tools" / "training" / "scratch"))
 
-if HAS_TORCH:
+try:
+    import torch
     import distill_s1_scratch as D  # noqa: E402
+    HAS_DEPS = True
+except ImportError:
+    torch = None  # type: ignore[assignment]
+    D = None  # type: ignore[assignment]
+    HAS_DEPS = False
 
 
 class DistillS1ScratchTests(unittest.TestCase):
-    @unittest.skipUnless(HAS_TORCH, "torch not installed")
+    @unittest.skipUnless(HAS_DEPS, "torch/transformers not installed")
     def test_extract_clean_sentences_filters_noise_and_dedups(self) -> None:
         docs = [
             "Short. This is a perfectly fine English sentence about desktop computers! "
@@ -34,7 +34,37 @@ class DistillS1ScratchTests(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertTrue(all("https://" not in s for s in out))
 
-    @unittest.skipUnless(HAS_TORCH, "torch not installed")
+    @unittest.skipUnless(HAS_DEPS, "torch/transformers not installed")
+    def test_decontaminate_texts_blocks_heldout_and_dedups(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            eval_dir = pathlib.Path(td) / "heldout"
+            eval_dir.mkdir()
+            (eval_dir / "EVAL_ONLY").write_text("eval\n")
+            (eval_dir / "test.jsonl").write_text(
+                '{"text": "please turn the wifi off right now"}\n'
+            )
+            kept, dropped = D.decontaminate_texts(
+                [
+                    "Please turn the wifi off right now!",
+                    "please turn the wifi off right now please",
+                    "switch desktop into dark mode",
+                    "Switch desktop into dark mode.",
+                ],
+                [eval_dir],
+                jaccard_thresh=0.72,
+            )
+            self.assertEqual(kept, ["switch desktop into dark mode"])
+            self.assertEqual(dropped, 2)
+
+            empty, dropped_all = D.decontaminate_texts(
+                ["please turn the wifi off right now"],
+                [eval_dir],
+                jaccard_thresh=0.72,
+            )
+            self.assertEqual(empty, [])
+            self.assertEqual(dropped_all, 1)
+
+    @unittest.skipUnless(HAS_DEPS, "torch/transformers not installed")
     def test_embedding_geometry_loss_zero_on_match_and_gradients_align(self) -> None:
         torch.manual_seed(0)
         t = torch.randn(8, 384)

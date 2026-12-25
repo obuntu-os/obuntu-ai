@@ -305,15 +305,19 @@ class StrictDecontam:
                             refs.append(ts)
                             for tok in ts:
                                 df[tok] += 1
+        if not (0.0 < jaccard_thresh <= 1.0):
+            raise ValueError(f"jaccard_thresh must be in (0, 1], got {jaccard_thresh}")
         self.df = df
         self.refs = refs
         # Prefix-filter index: for Jaccard >= t, |A & B| >= ceil(t * max(|A|, |B|)), so
         # sorting by global DF ascending and indexing the rarest (|B| - ceil(t*|B|) + 1) tokens
-        # guarantees exact recall with 50x fewer stopword candidate checks.
+        # guarantees exact recall with 50x fewer stopword candidate checks. Subtracting 1e-12
+        # before ceil avoids IEEE-754 rounding upward past exact boundary matches (e.g. 0.56*25).
         self.by_tok: dict[str, list[int]] = collections.defaultdict(list)
         for rid, ts in enumerate(refs):
             order = sorted(ts, key=lambda w: (df[w], w))
-            pref = len(order) - math.ceil(jaccard_thresh * len(order)) + 1
+            min_inter = max(1, math.ceil(jaccard_thresh * len(order) - 1e-12))
+            pref = len(order) - min_inter + 1
             for tok in order[: max(1, pref)]:
                 self.by_tok[tok].append(rid)
 
@@ -331,10 +335,10 @@ class StrictDecontam:
             return None
         df = self.df
         order = sorted(ts, key=lambda w: (df.get(w, 0), w))
-        pref = m - math.ceil(self.thresh * m) + 1
+        min_ref = max(1, math.ceil(self.thresh * m - 1e-12))
+        max_ref = math.floor(m / self.thresh + 1e-12)
+        pref = m - min_ref + 1
         seen_ids: set[int] = set()
-        min_ref = math.ceil(self.thresh * m)
-        max_ref = int(m / self.thresh)
         for tok in order[: max(1, pref)]:
             for rid in self.by_tok.get(tok, ()):
                 if rid in seen_ids:

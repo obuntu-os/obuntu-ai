@@ -98,6 +98,27 @@ class S1SynthAndRlvrTests(unittest.TestCase):
             self.assertIsNotNone(filt.hit("please turn the wifi off right now please"))
             self.assertIsNone(filt.hit("switch into dark mode"))
 
+    def test_strict_decontam_exact_float_boundary_matches_bruteforce(self) -> None:
+        # Regression test: 0.56 * 25 == 14.000000000000002 and 14 / 0.56 == 24.999999999999996
+        # in IEEE-754 float64; prefix and size bounds must still catch exact 14/25 == 0.56 hits.
+        toks25 = [f"tok{i:02d}" for i in range(25)]
+        toks14 = toks25[:14]
+        with tempfile.TemporaryDirectory() as td:
+            eval_dir = pathlib.Path(td) / "heldout"
+            eval_dir.mkdir()
+            (eval_dir / "EVAL_ONLY").write_text("eval\n")
+            (eval_dir / "test.jsonl").write_text(
+                f'{{"text": "{" ".join(toks14)}"}}\n'
+                f'{{"text": "{" ".join(toks25)}"}}\n'
+            )
+            filt = gen_s1_synth.StrictDecontam([eval_dir], jaccard_thresh=0.56)
+            # Query 25-token superset against 14-token ref (exact Jaccard 14/25 = 0.56)
+            self.assertIsNotNone(filt.hit(" ".join(toks14 + [f"extra{i:02d}" for i in range(11)])))
+            # Query 14-token subset against 25-token ref (exact Jaccard 14/25 = 0.56)
+            self.assertIsNotNone(filt.hit(" ".join(toks25[11:])))
+            # 13/25 = 0.52 < 0.56 must not hit
+            self.assertIsNone(filt.hit(" ".join(toks25[12:])))
+
 
 if __name__ == "__main__":
     unittest.main()
