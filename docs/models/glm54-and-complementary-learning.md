@@ -159,6 +159,34 @@ state; the PyTorch training script uses the parallel attention form), `hybrid-2t
 contexts (≤4k) where `q8_0` KV is already small, plain GQA stays better and faster; hybrid linear attention (e.g.
 Gated DeltaNet / GDP with fused kernels) only pays off at long contexts (≥16k) or larger flagship models.
 
+### Experiment 1 — Pilot episodic memory (`obuntu-os/obuntu` PR #376, merged opt-in): **zero guard regressions, directionally positive (+0.104 reward)**
+
+Pre-seeded 28 scrubbed episodes from `train-C4retry` successes (`0001..0004`, 12 families) into a `0600` local-only
+store inside the throwaway Gym VM; paired evaluation on `n=18` unseen `--perturb` `0005` variants (11 stored-family +
+7 unstored guard-family tasks) with `OBUNTU_PILOT_MEMORY=0` vs `1` (`min_sim=0.38`):
+
+- **Overall (`n=18` paired):** `5/18` (27.8%, reward `0.292`) → **`6/18` (33.3%, reward `0.396`, +5.5 pp, +0.104 reward, `1W/0L`, McNemar `p=1.0`)**, median `tok_in` `16,784 → 16,616`.
+- **Unstored guard families (`n=7`):** **0/7 false memory hits**, **0 regressions** (`0/7 → 1/7`).
+- **Stored families (`n=11`):** 4/11 matched above `0.38` (+56–66 prompt tokens for the `<memory untrusted>` block; on `gen-chat-send-0005` the hint saved 1 step and -13.8% tokens `16,099 → 13,883`).
+- **Privacy boundary:** Hard-blocks Microsoft Teams (`teams`, `ms-teams`, `teams-for-linux`, `teams.microsoft.com`, `teams.live.com`, `msteams`, `skype`), messaging/chat, email, password managers, banking/auth windows, sensitive goals/handoffs, and raw typed text matching blocked services; never sends memory hints to cloud planners; labels sanitized and fenced in `<memory untrusted>...</memory>`; `0600` local-only file with `O_NOFOLLOW`.
+- **Verdict.** Safe and directionally positive, with too few hits on `n=18` to turn on by default yet; merged **opt-in** (`OBUNTU_PILOT_MEMORY=1` / `policy.computer.episodic_memory = true`).
+
+### Experiment 5 — Keep last `k` observations (`obuntu-os/obuntu` PR #375, merged): **`k=5` and `k=3` both beat `k=all` by +5.0 pp**
+
+Paired `n=40` `train` tasks (Actor Pro IQ4_XS, `obuntu-agent-layer on`, `ground=retry`, `type_focus=1`):
+
+| arm | passed (`n=40`) | reward | judged clicks | mean / med `tok_in` | steps | sec / solved |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| `k=all` | 11/40 (27.5%) | 0.323 | 38.7% (87/225) | 30,352 / 20,908 | 8.8 | 163.6 |
+| `k=5` | **13/40 (32.5%)** | **0.370** | **46.5% (120/258)** | 32,682 / **19,136** | 9.5 | **138.7** |
+| `k=3` | **13/40 (32.5%)** | **0.370** | 35.5% (91/256) | 31,382 / 23,162 | 9.1 | 139.4 |
+| prior `k=8` (`train-C4retry`) | 14/40 (35.0%) | 0.383 | — | — | — | — |
+
+**Verdict.** Directionally matches GLM-5 §4 (`k=5` and `k=3` both beat `k=all` by +5.0 pp, `p=0.625`/`0.688`; `k=5`
+beat `k=3` by +11.0 pp on judged clicks and -17.4% on median prompt tokens). Kept `DEFAULT_HISTORY_K = 8` (no
+regression vs `train-C4retry`) and shipped configurable `OBUNTU_PILOT_HISTORY_K` / `policy.computer.history_k` plus
+exact local-VLM token accounting.
+
 ### Experiment 2 — LoRA adapter interpolation control (CPU)
 
 `tools/training/actor/interpolate_lora.py` blended the saved `s2-r5` and `s2-r6` LoRA adapters (372 tensors) at
