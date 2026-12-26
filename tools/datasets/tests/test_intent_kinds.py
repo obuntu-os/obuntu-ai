@@ -362,7 +362,7 @@ class IntentKindsTests(unittest.TestCase):
             self.skipTest("no Obuntu OS checkout")
         r = self.heldout[0]
         block = G.scene_block(r["scene"], "runtime")
-        obs = types.SimpleNamespace(a11y_text=block, active_window={}, has_image=False)
+        obs = types.SimpleNamespace(a11y_text=block, active_window={}, has_image=False, memory_hint="")
         self.assertEqual(G.user_prompt(r["text"], block, []), JP.build_user_prompt(r["text"], obs, [], 0))
         self.assertEqual(G.user_prompt(r["text"], block, ["focus_window spotify"]),
                          JP.build_user_prompt(r["text"], obs, ["focus_window spotify"], 1))
