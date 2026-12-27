@@ -63,6 +63,10 @@ def main(argv=None) -> int:
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--memory", default="8G")
     a = ap.parse_args(argv)
+    # llama-server runs as a systemd user unit, not in this directory: every path it gets must be absolute
+    a.model, a.engine = a.model.expanduser().resolve(), a.engine.expanduser().resolve()
+    if not a.model.is_file():
+        raise SystemExit(f"no such GGUF: {a.model}")
 
     import eval_s2 as E
     import intent_kinds_eval as I
