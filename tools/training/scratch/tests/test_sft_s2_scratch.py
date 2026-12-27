@@ -45,6 +45,11 @@ class SftRowsTests(unittest.TestCase):
         self.assertEqual(got, list(range(len(ex))))
         self.assertEqual(S.batches(ex, 3, seed=1), S.batches(ex, 3, seed=1))
 
+    def test_micro_rows_cover_the_batch_within_the_budget(self) -> None:
+        self.assertEqual(S.micro_rows(16, 1024, 4096), [slice(0, 4), slice(4, 8), slice(8, 12), slice(12, 16)])
+        self.assertEqual(S.micro_rows(3, 5000, 4096), [slice(0, 1), slice(1, 2), slice(2, 3)])
+        self.assertEqual(S.micro_rows(5, 10, 4096), [slice(0, 5)])
+
     def test_eval_only_marker_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             p = pathlib.Path(d) / "sets" / "train.jsonl"

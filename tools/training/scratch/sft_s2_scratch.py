@@ -74,6 +74,12 @@ def batches(examples: list[tuple[list[int], int]], bs: int, seed: int):
     return groups
 
 
+def micro_rows(n_rows: int, width: int, max_tokens: int) -> list[slice]:
+    """Split a padded [n_rows, width] batch into row slices of at most max_tokens tokens (at least one row each)."""
+    per = max(1, max_tokens // max(1, width))
+    return [slice(i, min(n_rows, i + per)) for i in range(0, n_rows, per)]
+
+
 def load_model(pre: pathlib.Path):
     """(model, engram_meta | None) from an s2_sharded_pretrain.py output dir."""
     import torch
@@ -149,7 +155,6 @@ def run(a) -> dict:
                 ids, n_prompt = examples[i]
                 x[j, :len(ids)] = torch.tensor(ids)
                 y[j, n_prompt:len(ids)] = torch.tensor(ids[n_prompt:])
-            x, y = x.to(dev), y.to(dev)
             lr = a.lr * min(1.0, (step + 1) / warm) * (
                 1.0 if step < warm else 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * (step - warm) / max(1, total - warm))))
             for g in opt.param_groups:
@@ -157,17 +162,24 @@ def run(a) -> dict:
             opt.zero_grad(set_to_none=True)
             if tab:
                 tab.zero_grad()
-            with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=bf16):
-                logits = model(input_ids=x[:, :-1]).logits
-            loss = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), y[:, 1:].reshape(-1),
-                                   ignore_index=-100)
-            loss.backward()
+            # micro-batches of at most --max-tokens, summed: the same gradient as the whole batch at once
+            n_tok = int((y[:, 1:] != -100).sum())
+            loss = 0.0
+            for rows in micro_rows(len(group), width, a.max_tokens):
+                xm, ym = x[rows].to(dev), y[rows].to(dev)
+                with torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=bf16):
+                    logits = model(input_ids=xm[:, :-1]).logits
+                part = F.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), ym[:, 1:].reshape(-1),
+                                       ignore_index=-100, reduction="sum") / max(1, n_tok)
+                part.backward()
+                loss += float(part.detach())
+                del logits, part
             torch.nn.utils.clip_grad_norm_(dense, 1.0)
             opt.step()
             if tab:
                 tab.step(lr * emeta["lr_mult"])
             step += 1
-            log_loss, log_n = log_loss + float(loss.detach()), log_n + 1
+            log_loss, log_n = log_loss + loss, log_n + 1
             if step % 50 == 0 or step == total:
                 print(json.dumps({"step": step, "of": total, "epoch": ep, "lr": round(lr, 7),
                                   "loss": round(log_loss / log_n, 4), "min": round((time.time() - t0) / 60, 1)}),
@@ -190,7 +202,7 @@ def run(a) -> dict:
     tok.save_pretrained(hf)
     meta = {"name": "obuntu-s2-scratch-sft", "from": str(a.pretrained), "train_rows": len(examples),
             "skipped_too_long": too_long, "epochs": a.epochs, "steps": step, "lr": a.lr, "bs": a.bs,
-            "seq_len": a.seq_len, "seed": a.seed, "engram": bool(emeta),
+            "seq_len": a.seq_len, "max_tokens": a.max_tokens, "seed": a.seed, "engram": bool(emeta),
             "minutes": round((time.time() - t0) / 60, 1)}
     (a.out / "sft_metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
     print("SFT DONE:", json.dumps(meta), flush=True)
@@ -206,6 +218,8 @@ def main(argv=None) -> int:
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--bs", type=int, default=32)
     ap.add_argument("--seq-len", type=int, default=1024)
+    ap.add_argument("--max-tokens", type=int, default=4096,
+                    help="tokens per micro-batch; a batch is split and its gradients summed (memory, not math)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--limit", type=int, default=0, help="first N planner rows only (smoke tests)")
     ap.add_argument("--device", default="cuda")
