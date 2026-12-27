@@ -2,15 +2,16 @@
 
 All Obuntu models are trained on openly licensed public datasets and synthetic Obuntu Gym trajectories, with every evaluation benchmark excluded from training. They use industry-standard formats: **GGUF** for LLMs/VLMs, **ONNX** for fast CPU routing/perception, **CTranslate2** for speech-to-text.
 
-## What you can download today (24 December 2026)
+## What you can download today (27 December 2026)
 
 | Model | How |
 |---|---|
 | Obuntu S1 v4 (command router, `all-MiniLM-L6-v2` + synthetic traps/paraphrases + ensemble KD + exact RLVR, fused `QAttention` int8, 23.1 MB) | `obuntu-model-fetch s1`, from the [`model-s1-v4`](https://github.com/obuntu-os/obuntu/releases/tag/model-s1-v4) release (`91.16%` 6-set macro, `44.2%` `intent-kinds` with `0` `open_app` misuse, `4.2×` fewer voice-trap misfires; see [obuntu-s1.md](obuntu-s1.md)) |
 | Obuntu Screen Vision v2 (Screen Det 0.2.0 + OCR v2 7-bit QDQ) | `obuntu-model-fetch vision`, from the [`model-vision-v2`](https://github.com/obuntu-os/obuntu/releases/tag/model-vision-v2) release |
 | Obuntu Verifier v2 (post-action step & goal verifier) | `obuntu-model-fetch verifier`, from the [`model-verifier-v2`](https://github.com/obuntu-os/obuntu/releases/tag/model-verifier-v2) release |
+| Obuntu Actor Pro 4B, GRPO v7 (2.6 GB with its vision projector) | [`obuntu-os/obuntu-actor-pro-4b-GGUF`](https://huggingface.co/obuntu-os/obuntu-actor-pro-4b-GGUF) on Hugging Face; `obuntu-model-fetch pilot` once [obuntu#380](https://github.com/obuntu-os/obuntu/pull/380) is released |
 
-**The other models below are not published yet**, and neither are the `obuntu-model-*` APT packages. The catalog describes the current builds and their measured results; the from-scratch S1 in it is a newer build than the one you can download, and is not a clear improvement on it (see [cpu-speed.md](cpu-speed.md)). The plan is open weights: release assets on GitHub (`obuntu-os/obuntu-ai`, each under 2.0 GiB) and signed packages on `obuntu.dev`. Model weights are never committed to git.
+**`obuntu-model-fetch` does not download the other models below yet.** Some are on [Hugging Face](https://huggingface.co/obuntu-os), possibly as a different build. The `obuntu-model-*` APT packages are not published. The catalog describes the current builds and their measured results; the from-scratch S1 in it is a newer build than the one you can download, and is not a clear improvement on it (see [cpu-speed.md](cpu-speed.md)). The plan is open weights: release assets on GitHub (each under 2.0 GiB), Hugging Face and signed packages on `obuntu.dev`. Model weights are never committed to git.
 
 ## Model catalog (current builds)
 
