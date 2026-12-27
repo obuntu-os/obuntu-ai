@@ -438,7 +438,7 @@ is still closing.
 
 The pretrain-only A/B above, run on Kaggle (one T4 per arm, same shards and seed, 300,023,808 tokens, 4,578 steps).
 The Engram arm used the shipping shape (`OBUNTU_S2_FFN_MULTIPLE=256`: FFN 1792, head_dim 64, memory at layers 1 and
-8, a 1x table of 113.6M values), so it spent 5.6% fewer training FLOPs than the plain arm. One seed.
+8, a 1x table of 113.6M values), so it spent 5.6% fewer training FLOPs than the plain arm. Seed 0; seed 1 below.
 
 | | Plain | Engram | Engram - plain |
 | --- | --- | --- | --- |
@@ -449,6 +449,10 @@ The Engram arm used the shipping shape (`OBUNTU_S2_FFN_MULTIPLE=256`: FFN 1792, 
 | llama.cpp Q4_K_M perplexity | 28.55 +- 0.22 | 27.03 +- 0.21 | -5.3% (-0.055 nats) |
 | Q4_K_M file | 71 MB | 131 MB | 1.84x |
 
+Seed 1 (`OBUNTU_S2_SEED=1`: other initial weights, table hash and data order; otherwise the same run, 2026-12-27):
+held-out loss 3.3830 plain against 3.3339 Engram, **-0.049 nats**. Over the two seeds the gap is -0.050 +- 0.001 nats,
+far larger than the 0.002 the plain arm moved between seeds.
+
 The llama.cpp rows come from the patched build on this laptop's CPU, scored on the same text: the first 300k tokens
 of the held-out shard, decoded (290 documents, 1.27M characters), context 512. `parity.py` on the trained Engram
 f16 GGUF: 6/6 prompts give the same greedy ids as PyTorch, the largest top-k probability gap is 3.9e-4. Speed at
@@ -456,10 +460,11 @@ this shape was measured on random weights above: generation equal to plain on th
 0.97 of plain on the CPU.
 
 So the proxy result carries to the S2-scratch size: about 5% lower perplexity for 5.6% less compute, and the gain
-survives Q4_K_M. What it does not show yet: a second seed, a longer run (2.8 tokens per parameter is short),
+survives Q4_K_M, on both seeds. What it does not show yet: a longer run (2.8 tokens per parameter is short),
 instruction tuning and the planner's own evaluation, which decide whether an Engram S2 can replace the shipped one
 (tools/bench/promotion_gate.py).
 
-What the recipe does not give yet: an Engram run ends in `hf-backbone/` + `engram.pt`, and the SFT stage does not
-read the memory. A patched llama.cpp can run the pretrained pair (`tools/llamacpp/engram/`, above). The SFT work is
-only worth doing if the A/B above is positive.
+Instruction tuning: `tools/training/scratch/sft_s2_scratch.py` fine-tunes either arm on the S2 mix (planner rows,
+no system prompt, loss on the answer, the Engram table with its sparse Adam), and `tools/bench/s2_gguf_gates.py`
+scores the Q4_K_M GGUF on the S2 gate sets (real 400, test 200, hand 25) through llama-server. The planner A/B of the
+two seed-0 pretrains is running.
