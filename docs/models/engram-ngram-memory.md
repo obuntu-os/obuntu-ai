@@ -418,6 +418,32 @@ each arm with `OBUNTU_S2_RESUME_DIR=<that arm's previous output>`; the Engram se
 carries to this size, and it should be extended (raise `OBUNTU_S2_TOTAL_TOKENS` while in the stable phase) if the gap
 is still closing.
 
+### Result at the S2-scratch shape (2026-12-26)
+
+The pretrain-only A/B above, run on Kaggle (one T4 per arm, same shards and seed, 300,023,808 tokens, 4,578 steps).
+The Engram arm used the shipping shape (`OBUNTU_S2_FFN_MULTIPLE=256`: FFN 1792, head_dim 64, memory at layers 1 and
+8, a 1x table of 113.6M values), so it spent 5.6% fewer training FLOPs than the plain arm. One seed.
+
+| | Plain | Engram | Engram - plain |
+| --- | --- | --- | --- |
+| FLOP-bearing parameters | 113.27M | 106.98M | -5.6% |
+| Training FLOPs | 2.039e17 | 1.926e17 | -5.6% |
+| PyTorch held-out loss (last shard) | 3.3808 | 3.3302 | **-0.051 nats** |
+| llama.cpp f16 perplexity | 28.40 +- 0.22 | 26.87 +- 0.20 | -5.4% (-0.055 nats) |
+| llama.cpp Q4_K_M perplexity | 28.55 +- 0.22 | 27.03 +- 0.21 | -5.3% (-0.055 nats) |
+| Q4_K_M file | 71 MB | 131 MB | 1.84x |
+
+The llama.cpp rows come from the patched build on this laptop's CPU, scored on the same text: the first 300k tokens
+of the held-out shard, decoded (290 documents, 1.27M characters), context 512. `parity.py` on the trained Engram
+f16 GGUF: 6/6 prompts give the same greedy ids as PyTorch, the largest top-k probability gap is 3.9e-4. Speed at
+this shape was measured on random weights above: generation equal to plain on the NVIDIA card and the Intel iGPU,
+0.97 of plain on the CPU.
+
+So the proxy result carries to the S2-scratch size: about 5% lower perplexity for 5.6% less compute, and the gain
+survives Q4_K_M. What it does not show yet: a second seed, a longer run (2.8 tokens per parameter is short),
+instruction tuning and the planner's own evaluation, which decide whether an Engram S2 can replace the shipped one
+(tools/bench/promotion_gate.py).
+
 What the recipe does not give yet: an Engram run ends in `hf-backbone/` + `engram.pt`, and the SFT stage does not
 read the memory. A patched llama.cpp can run the pretrained pair (`tools/llamacpp/engram/`, above). The SFT work is
 only worth doing if the A/B above is positive.
