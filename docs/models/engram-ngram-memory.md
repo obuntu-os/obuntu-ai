@@ -464,7 +464,34 @@ survives Q4_K_M, on both seeds. What it does not show yet: a longer run (2.8 tok
 instruction tuning and the planner's own evaluation, which decide whether an Engram S2 can replace the shipped one
 (tools/bench/promotion_gate.py).
 
-Instruction tuning: `tools/training/scratch/sft_s2_scratch.py` fine-tunes either arm on the S2 mix (planner rows,
-no system prompt, loss on the answer, the Engram table with its sparse Adam), and `tools/bench/s2_gguf_gates.py`
-scores the Q4_K_M GGUF on the S2 gate sets (real 400, test 200, hand 25) through llama-server. The planner A/B of the
-two seed-0 pretrains is running.
+### Planner A/B after instruction tuning (2026-12-27)
+
+Both seed-0 pretrains went through the same SFT (`tools/training/scratch/sft_s2_scratch.py`, on Kaggle, one T4 per arm):
+the S2 mix (`s2-mix7`, 11,388 planner rows; the 200 glaive/toolace rows dropped), no system prompt, loss on the
+answer, 3 epochs at batch 16, lr 2e-4 cosine. The Engram table used its sparse Adam at 5x. Each arm took 26 minutes.
+Both Q4_K_M GGUFs were then scored by `tools/bench/s2_gguf_gates.py` on the S2 gate sets, through the patched
+llama-server on the laptop CPU. The shipped S2 (Qwen3.5-2B LoRA, Q4_K_M) is the same scoring on the same items, with
+its system prompt. p is paired McNemar.
+
+| Set, metric | Plain (113M) | Engram (107M + table) | Engram - plain | Shipped S2 (2B) | Engram - shipped |
+| --- | --- | --- | --- | --- | --- |
+| real 400, valid | 94.75% | 96.50% | +1.75 (p 0.28) | 99.75% | -3.25 (p 0.001) |
+| real 400, kind_seq | 79.00% | 81.75% | +2.75 (p 0.23) | 86.50% | -4.75 (p 0.02) |
+| real 400, sens_seq | 83.50% | 86.00% | +2.50 (p 0.25) | 91.25% | -5.25 (p 0.001) |
+| real 400, ask_ok | 93.75% | 96.00% | +2.25 (p 0.19) | 98.75% | -2.75 (p 0.02) |
+| test 200, kind_seq | 96.50% | 95.00% | -1.50 (p 0.55) | 90.00% | +5.00 (p 0.06) |
+| test 200, ask_ok | 100% | 100% | 0 | 99.50% | +0.50 |
+| hand 25, hand_pass | 88% | 88% | 0 | 100% | -12 (p 0.25) |
+| Q4_K_M file | 71 MB | 131 MB | | 1,091 MB | 0.12x |
+
+On the 400 real goals, which people wrote, Engram is ahead of plain on every metric: +1.75 to +2.75 points, 19 to
+40 wins against 12 to 29 losses. The direction matches the pretraining gap, but no single metric is significant at
+n = 400 (p 0.19 to 0.31). On the generated test split both arms are near the ceiling, and Engram is 1.5 points behind
+(4 wins, 7 losses). Neither scratch model replaces the shipped S2. On real goals Engram is 2.75 to 5.25 points
+behind it (significant), and on the hand set it passes 22 of 25 against 25 of 25. The scratch planners are ahead of
+the shipped model on the template test split, which is the training distribution. For a file 8x smaller and
+trained from nothing in about 11 GPU-hours, 81.75% exact step sequences on real goals is close to the 2B model's 86.5%.
+
+What would close the gap is the pretraining budget: 2.8 tokens per parameter against the 20 the roadmap plans
+(docs/models/s2-scratch-shards.md). A planner A/B that can reach significance needs either a larger real set or a
+second SFT seed of each arm. Under tools/bench/promotion_gate.py neither arm is a candidate today.
