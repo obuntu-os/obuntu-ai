@@ -134,7 +134,7 @@ def run(a) -> dict:
         dense = list(model.parameters())
     fused = {"fused": True} if dev.type == "cuda" else {}
     opt = torch.optim.AdamW(dense, lr=a.lr, weight_decay=0.0, betas=(0.9, 0.95), **fused)
-    bf16 = dev.type == "cuda" and torch.cuda.is_bf16_supported()
+    bf16 = dev.type == "cuda" and torch.cuda.get_device_capability(dev)[0] >= 8   # T4 (7.5): bf16 is emulated, slow
     steps_per_epoch = math.ceil(len(examples) / a.bs)
     total = steps_per_epoch * a.epochs
     warm = max(20, int(0.05 * total))
