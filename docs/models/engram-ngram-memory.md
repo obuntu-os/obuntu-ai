@@ -264,7 +264,23 @@ On the GPU (Vulkan build of the same patched tree, `-ngl 99`, every layer offloa
 Engram f16 52.51 (52.50), dense Q4_K_M 59.09 (59.12), Engram Q4_K_M with the q4_0 table 52.87 (52.89). The
 Q4_K_M differences are backend rounding, well inside the 0.45 standard error. One earlier run on the NVIDIA card
 crashed with SIGSEGV in the driver's SPIR-V code while `llama-perplexity` was exiting, after it had printed its
-result; the rerun of the same steps exited cleanly. CUDA is not tested yet (no CUDA toolkit on the test laptop).
+result; the rerun of the same steps exited cleanly.
+
+CUDA (Kaggle T4, compute 7.5, the same b13018 patch built with `-DGGML_CUDA=ON`, every layer on CUDA0; 2026-12-27):
+
+| GGUF | Ids identical | Max prob gap |
+| --- | --- | --- |
+| 60-step probe, f32 | 6/6 | 2e-6 |
+| Stress copy, f32 | 6/6 | 2e-6 |
+| Stress copy, f16 | 6/6 | 2.3e-5 |
+| Plain-Llama GGUF (regression) | 6/6 | 2e-6 |
+| Plain-Llama GGUF against the stress Engram (sensitivity) | 1/6 | 0.030 |
+
+On the same card, the trained pair below: perplexity dense f16 58.64, Engram f16 52.51, dense Q4_K_M 59.09, Engram
+Q4_K_M 52.87 (the table stored as Q4_0), the same as the CPU and Vulkan builds. `llama-bench` Q4_K_M, 5 runs: pp256
+68.0k tok/s dense against 70.2k Engram, tg128 1401 against 1415 (standard deviations about 7k and 80), so the memory
+costs nothing measurable on CUDA. The CUDA build needs one extra CMake hint on Kaggle, where FindCUDAToolkit does not
+find the driver library: `-DCUDA_cuda_driver_LIBRARY=/usr/local/nvidia/lib64/libcuda.so`.
 
 Python is needed only where the model is made: training, and the one-time conversion of `hf-backbone/` + `engram.pt`
 to a GGUF (PyTorch checkpoint in, llama.cpp's own Python converter for the backbone). Building, quantising and
