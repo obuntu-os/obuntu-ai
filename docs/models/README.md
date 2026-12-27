@@ -25,7 +25,7 @@ All Obuntu models are trained on openly licensed public datasets and synthetic O
 | **Obuntu Actor Lite** | `obuntu-model-actor-lite` | GGUF (`Q4_K_M`) | 326 MB | 333 MiB (English-pruned) | `Qwen3-0.6B` LoRA | Ultra-lightweight pure-CPU text-element & desktop action actor (`1.30 s/step` CPU) | Apache-2.0 |
 | **Obuntu S2** | `obuntu-model-s2` | GGUF (`Q4_K_M`) | 1.0 GiB | 1.02 GiB (English-pruned) | `Qwen3.5-2B` LoRA | Multi-step desktop task planner & safety gate (`98.75%` `ask_ok` on 400 real tasks) | Apache-2.0 |
 | **Obuntu Actor** | `obuntu-model-actor` + `obuntu-model-actor-vision` | GGUF (`Q5_K_M` + `mmproj q8_0`) | 1.1 GiB + 399 MB | 1.08 GiB + 425 MiB (English-pruned) | `mPLUG/GUI-Owl-1.5-2B` LoRA | Compact 2B multimodal visual desktop actor & UI grounder | Apache-2.0 |
-| **Obuntu Actor Pro** | `obuntu-model-actor-pro` + `obuntu-model-actor-pro-vision` | GGUF (`IQ4_XS` + `mmproj q8_0`) | 1.95 GiB + 407 MB | 1.96 GiB + 433 MiB (English-pruned) | `mPLUG/GUI-Owl-1.5-4B-Instruct` QLoRA | Flagship 4B multimodal actor with 3-stage `GroundCascade` (beats 235B on ScreenSpot-Pro) | MIT |
+| **Obuntu Actor Pro** | `obuntu-model-actor-pro` + `obuntu-model-actor-pro-vision` | GGUF (`IQ4_XS` + `mmproj q8_0`) | about 2.0 GiB + 407 MB | 2.02 GiB + 433 MiB (English-pruned) | `mPLUG/GUI-Owl-1.5-4B-Instruct` QLoRA + GRPO v7 | Flagship 4B multimodal actor with 3-stage `GroundCascade` (beats 235B on ScreenSpot-Pro) | MIT |
 
 ## Industry Benchmark Scorecard (Strictly `.EVAL_ONLY`)
 
@@ -45,21 +45,21 @@ been measured yet, so read that score with this in mind. New training rows drop 
 
 ### Visual Computer-Use Grounding (4,263 Unseen Screens, 0 Unparsed)
 
-Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `GroundCascade` (`--crop-zoom 1024 --cascade-tight 512`, `--image-min-tokens 1024`):
+Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `GroundCascade` (`--crop-zoom 1024 --cascade-tight 512`, `--image-min-tokens 1024`). The 4B column is GRPO v7 (2026-12-26):
 
 | Benchmark | Split / Focus | Obuntu Actor 2B (`Q5_K_M`, 2-stage zoom) | Obuntu Actor Pro 4B (`IQ4_XS`, 3-stage cascade) | Reference Frontier Baseline |
 |---|---|---:|---:|---|
-| **ScreenSpot-Pro** (`n=1,581`) | 4K pro desktop apps overall | 54.52% | **63.19%** (`999/1,581`) | Qwen3-VL-235B-A22B Instruct: 62.0% (**beaten at 59× smaller size**) |
-| — Office (`n=230`) | Spreadsheets, docs, slides | 70.87% | **83.48%** | — |
-| — Scientific (`n=254`) | MATLAB, RStudio, Jupyter | 58.27% | **66.93%** | — |
-| — Dev (`n=299`) | IDEs, terminals, Git GUIs | 57.86% | **62.54%** | — |
-| — OS (`n=196`) | Desktop shells & settings | 47.96% | **59.69%** | — |
-| — Creative (`n=341`) | Blender, GIMP, Premiere | 47.80% | **56.89%** | — |
-| — CAD (`n=261`) | AutoCAD, SolidWorks, KiCad | 46.36% | **53.26%** | — |
-| **OSWorld-G** (`n=510`) | Real Ubuntu Linux desktop | 57.06% | **67.45%** (`344/510`) | Qwen3-VL-235B-A22B: 68.3% (**within 0.85 pts**) |
-| **ScreenSpot-v2** (`n=1,272`) | Overall (Desktop / Mobile / Web) | 88.29% | **92.22%** (`1,173/1,272`) | — |
-| — Desktop (`n=334`) | Text `98.97%` (`192/194`), Icon `90.00%` (`126/140`) | 92.22% | **95.21%** | — |
-| **UI-Vision** (`n=900`) | Basic `42.67%` · Functional `39.67%` · Spatial `21.00%` | 21.89% | **34.44%** (`5.25×` spatial gain over 2B) | — |
+| **ScreenSpot-Pro** (`n=1,581`) | 4K pro desktop apps overall | 54.52% | **65.15%** (`1,030/1,581`) | Qwen3-VL-235B-A22B Instruct: 62.0% (**beaten at 59× smaller size**) |
+| — Office (`n=230`) | Spreadsheets, docs, slides | 70.87% | **82.17%** | — |
+| — Scientific (`n=254`) | MATLAB, RStudio, Jupyter | 58.27% | **66.14%** | — |
+| — Dev (`n=299`) | IDEs, terminals, Git GUIs | 57.86% | **65.22%** | — |
+| — OS (`n=196`) | Desktop shells & settings | 47.96% | **61.73%** | — |
+| — Creative (`n=341`) | Blender, GIMP, Premiere | 47.80% | **60.12%** | — |
+| — CAD (`n=261`) | AutoCAD, SolidWorks, KiCad | 46.36% | **58.24%** | — |
+| **OSWorld-G** (`n=510`) | Real Ubuntu Linux desktop | 57.06% | **71.37%** (`364/510`) | Qwen3-VL-235B-A22B: 68.3% (published score, different harness, no cascade) |
+| **ScreenSpot-v2** (`n=1,272`) | Overall (Desktop / Mobile / Web) | 88.29% | **93.24%** (`1,186/1,272`) | — |
+| — Desktop (`n=334`) | Text `98.45%` (`191/194`), Icon `92.86%` (`130/140`) | 92.22% | **96.11%** | — |
+| **UI-Vision** (`n=900`) | Basic `43.67%` · Functional `41.33%` · Spatial `22.67%` | 21.89% | **35.89%** | — |
 
 ### Specialist, Structured, Routing & Speech Benchmarks
 
@@ -169,7 +169,7 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 
 [`inferd.md`](inferd.md): obuntu-inferd against llama-server, the click-prompt findings and the settings that failed (2026-12-24).
 
-[`actor-pro-ab.md`](actor-pro-ab.md): paired OSWorld-G comparison of the shipped Actor Pro against imatrix and GRPO v2 variants (2026-12-21). Neither beat the shipped model.
+[`actor-pro-ab.md`](actor-pro-ab.md): every Actor Pro candidate (imatrix, GRPO v2 to v7, a plain 8B) paired against the shipped model. GRPO v7 is the first to pass the gate and is the shipped Actor Pro since 2026-12-27.
 
 ## Efficiency & Training Roadmap
 
@@ -186,5 +186,5 @@ Every built `.deb` includes `/usr/share/doc/<package>/copyright`, `LICENSE*.txt`
 ## Licences & Dataset Attributions
 
 - **100% From-Scratch MIT Models (`obuntu-s1`, `obuntu-actor-pointer`, `obuntu-ocr`, `obuntu-screen-det`, `obuntu-verifier`):** Trained from random initialisation with zero third-party model weights. Pretraining corpora: `HuggingFaceFW/fineweb-edu` (ODC-By 1.0), GOV.UK Content API (UK OGL v3.0), UK Parliament Hansard (Open Parliament Licence v3.0). Fine-tuning datasets (train splits only): Obuntu synthetic/Gym (MIT), `ServiceNow/GroundCUA` (MIT), `OS-Atlas` Linux subset (Apache-2.0), `SLURP` / `MASSIVE` / `HWU64` (CC-BY-4.0), `CLINC150` (CC-BY-3.0), `Snips` (CC0-1.0).
-- **MIT Derived Models (`obuntu-actor-pro`, `obuntu-stt-en`):** Derived respectively from `mPLUG/GUI-Owl-1.5-4B-Instruct` (MIT) + `xlangai/Jedi` (Apache-2.0) / `GroundCUA` (MIT) / `OS-Atlas` (Apache-2.0) / Obuntu synthetic spatial crops (MIT), and `distil-whisper/distil-small.en` (MIT) + `OpenSLR LibriSpeech` / `PolyAI MInDS-14` (CC-BY-4.0).
+- **MIT Derived Models (`obuntu-actor-pro`, `obuntu-stt-en`):** Derived respectively from `mPLUG/GUI-Owl-1.5-4B-Instruct` (MIT) + `xlangai/Jedi` (Apache-2.0) / `GroundCUA` (MIT) / `OS-Atlas` (Apache-2.0) / Obuntu synthetic spatial crops and GNOME VM instructions, reworded with Qwen3.5-4B (MIT), and `distil-whisper/distil-small.en` (MIT) + `OpenSLR LibriSpeech` / `PolyAI MInDS-14` (CC-BY-4.0).
 - **Apache-2.0 Derived Models (`obuntu-s2`, `obuntu-actor`, `obuntu-actor-lite`):** Derived from `Qwen/Qwen3.5-2B`, `mPLUG/GUI-Owl-1.5-2B`, and `Qwen/Qwen3-0.6B` (all Apache-2.0), with full Apache-2.0 Section 4 modification notices bundled inside each package.

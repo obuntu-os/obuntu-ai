@@ -155,3 +155,42 @@ shipped were scored back-to-back in the same session (`v1-shipped-IQ4_XS-s6` vs 
   3. Starting from v1 instead of v4 left behind v4's +3.51 pts (`groundcua-dev`) and +4.33 pts (`UI-Vision`).
   4. Unfiltered rows wasted 92.2% of GPU rollout time; pre-filtering with `filter_rows.py` (`0 < pass@6 < 1`) removes
      both easy unanimous prompts and noisy zero-hit prompts before GRPO.
+
+## GRPO v7: hard GNOME VM instructions (2026-12-26) — promoted
+
+From the GRPO v4 adapter. `rewrite_rows.py` turned AT-SPI controls from the GNOME VM into 3,331 functional, intent, icon
+and spatial instructions with a local Qwen3.5-4B. `filter_rows.py` sampled v4 six times per row: 1,911 always right,
+1,003 always wrong, 417 kept. `mix_rows.py` added filtered GroundCUA rows: 578 rows (416 GNOME VM, 162 GroundCUA, 180 of
+them cascade crops). G=6, 4 informative prompts per update, cosine LR, EMA 0.985, 240 minutes: 1,200 steps, 78 updates.
+
+All five suites were scored in one session (Balanced mode, GPU limit 55-75 W) with the same mmproj and the same cascade.
+`v7` is IQ4_XS **without** an imatrix.
+
+| Suite | Shipped (GRPO v1) | GRPO v7 | wins / losses | McNemar p |
+|---|---:|---:|---:|---:|
+| OSWorld-G (510, target) | 68.04% | **71.37%** (+3.33) | 28 / 11 | **0.0095** |
+| groundcua-dev (741, six held-out apps) | 63.43% | **65.86%** (+2.43) | 39 / 21 | **0.027** |
+| UI-Vision (900) | 32.56% | **35.89%** (+3.33) | 59 / 29 | **0.0018** |
+| ScreenSpot-v2 (1,272) | 91.43% | **93.24%** (+1.81) | 32 / 9 | **0.0004** |
+| ScreenSpot-Pro (1,581, final check only) | 63.50% | **65.15%** (+1.64) | 93 / 67 | **0.048** |
+
+v7 with an imatrix scored 70.98% on OSWorld-G (32 / 17, p = 0.044) and 65.59% on groundcua-dev (p = 0.068). The two
+quants are level with each other (p = 0.86 on both suites).
+
+- **Promoted:** `promotion_gate.py` passed, and ScreenSpot-Pro confirmed it afterwards.
+- **Selection effect:** the no-imatrix file was picked from two on OSWorld-G. Doubling its p-value for that gives 0.019,
+  still significant.
+- **ScreenSpot-Pro is only just significant** (p = 0.048).
+- **UI-Vision's spatial split did not move** (22.33% to 22.67%), although 250 of the training rows were spatial. The gain
+  came from basic (40.0% to 43.7%) and functional (35.3% to 41.3%).
+- **Not isolated:** v7 differs from v4 in its data, EMA and LR schedule, and the two were never scored in the same
+  session. v4's own gains on groundcua-dev (+3.51) and UI-Vision (+4.33) were as large, so most of the gain there probably
+  comes from v4.
+- **OSWorld-G here is the 510-item set without the 54 refusals.** v7 has not been run with `--strict-official` (564
+  items, full UI-Vision).
+- **Size:** 2.17 GB against 2.10 GB, because the token embedding is Q6_K instead of Q4_K. The mmproj tensors are unchanged.
+- **Live check:** groundcua-dev through the installed engine (obuntu-inferd behind `pilot-model serve`, Balanced, 60 W)
+  scored 65.99% against 65.86% on llama-server (1 / 0), and +2.56 against shipped (40 / 21, p = 0.020). This covers
+  pointing only. Multi-step Pilot tasks were not rerun with v7.
+- **Release:** [`obuntu-os/obuntu-actor-pro-4b-GGUF`](https://huggingface.co/obuntu-os/obuntu-actor-pro-4b-GGUF) (GRPO v1
+  is the tag `grpo-v1`). There is no GitHub Release copy: the file is over GitHub's 2 GiB limit.
