@@ -80,7 +80,8 @@ struct Options {
 struct Call {
     std::string text;
     int img_w = 0, img_h = 0, image_tokens = 0, text_tokens = 0, steps = 0;
-    bool cached = false;
+    bool cached = false;         // the picture was still in KV
+    bool encode_cached = false;  // it was not, but its encoding was still there
     double confidence = 0;  // PointGrammar::confidence; 0 with free decoding
     double prep_ms = 0, encode_ms = 0, image_ms = 0, text_ms = 0, decode_ms = 0;
     std::vector<float> digit_p;  // probability of each chosen digit among the legal characters
@@ -94,6 +95,7 @@ public:
     explicit Engine(const Options & o) : o_(o) {}
 
     ~Engine() {
+        forget_picture();
         if (mtmd_) mtmd_free(mtmd_);
         if (ctx_) llama_free(ctx_);
         if (model_) llama_model_free(model_);
@@ -323,12 +325,19 @@ private:
         s.ready = false;
         s.text.clear();
 
-        Owned<mtmd_bitmap> bmp(mtmd_bitmap_init(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), img.data.data()));
-        Owned<mtmd_input_chunks> chunks(mtmd_input_chunks_init());
-        const char * marker = mtmd_default_marker();
-        mtmd_input_text in{marker, std::strlen(marker), false, true};
-        const mtmd_bitmap * bmps[1] = {bmp.get()};
-        if (mtmd_tokenize(mtmd_, chunks.get(), &in, bmps, 1) != 0) return fail("image preprocessing failed");
+        // The last picture's encoding is kept: a second question about it with other text in front (which the KV
+        // cache cannot serve) skips the vision encode.
+        const bool encoded = seen_.batch && seen_.img == img;
+        if (!encoded) {
+            forget_picture();
+            Owned<mtmd_bitmap> bmp(mtmd_bitmap_init(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), img.data.data()));
+            seen_.chunks.reset(mtmd_input_chunks_init());
+            const char * marker = mtmd_default_marker();
+            mtmd_input_text in{marker, std::strlen(marker), false, true};
+            const mtmd_bitmap * bmps[1] = {bmp.get()};
+            if (mtmd_tokenize(mtmd_, seen_.chunks.get(), &in, bmps, 1) != 0) return fail("image preprocessing failed");
+        }
+        const auto & chunks = seen_.chunks;
 
         Tokens head = pre;
         const mtmd_input_chunk * image = nullptr;
@@ -356,8 +365,14 @@ private:
         c.prep_ms = ms_since(t);
 
         t = Clock::now();
-        Owned<mtmd_batch> batch(mtmd_batch_init(mtmd_));
-        if (mtmd_batch_add_chunk(batch.get(), image) != 0 || mtmd_batch_encode(batch.get()) != 0) return fail("vision encode failed");
+        if (!encoded) {
+            Owned<mtmd_batch> fresh(mtmd_batch_init(mtmd_));
+            if (mtmd_batch_add_chunk(fresh.get(), image) != 0 || mtmd_batch_encode(fresh.get()) != 0) return fail("vision encode failed");
+            seen_.batch = std::move(fresh);
+            seen_.img = img;
+        }
+        const auto & batch = seen_.batch;
+        c.encode_cached = encoded;
 #ifndef INFERD_HAS_BATCH_CHUNK
         float * embd = mtmd_batch_get_output_embd(batch.get(), image);
 #endif
@@ -519,6 +534,16 @@ private:
     std::vector<Slot> slots_;
     std::array<llama_token, 256> char_tok_{};
     int slot_ctx_ = 0;
+    struct Seen {
+        RgbImage img;
+        Owned<mtmd_input_chunks> chunks;
+        Owned<mtmd_batch> batch;
+    } seen_;
+    void forget_picture() {  // the batch points into the chunks: it goes first
+        seen_.batch.reset();
+        seen_.chunks.reset();
+        seen_.img = {};
+    }
     uint64_t clock_ = 0;
 };
 
@@ -559,7 +584,7 @@ struct Request {
 json call_json(const Call & c, const char * stage) {
     auto r = [](double v) { return std::round(v * 100) / 100; };
     return {{"stage", stage}, {"img", {c.img_w, c.img_h}}, {"image_tokens", c.image_tokens}, {"text_tokens", c.text_tokens},
-            {"cached", c.cached}, {"steps", c.steps}, {"prep_ms", r(c.prep_ms)}, {"encode_ms", r(c.encode_ms)},
+            {"cached", c.cached}, {"encode_cached", c.encode_cached}, {"steps", c.steps}, {"prep_ms", r(c.prep_ms)}, {"encode_ms", r(c.encode_ms)},
             {"image_ms", r(c.image_ms)}, {"text_ms", r(c.text_ms)}, {"decode_ms", r(c.decode_ms)}, {"confidence", c.confidence}, {"digit_p", c.digit_p}, {"text", c.text}};
 }
 

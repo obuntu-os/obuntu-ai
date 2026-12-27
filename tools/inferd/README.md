@@ -21,7 +21,8 @@ With `--port N` it also answers the part of llama-server's API that Obuntu uses,
 Decoding is always greedy. Anything it cannot do (tools, `response_format`, stop strings, several pictures) gets HTTP 400,
 so a client can retry without it. Browsers (requests with an `Origin` header) are refused.
 
-A chat keeps its system prompt in KV when only the screen changes. `--guess N` (off by default) also checks up to N tokens
+A chat keeps its system prompt in KV when only the screen changes. The last picture's encoding is kept too,
+so another question about the same screen with different text in front skips the vision encode (`encode_cached` in `timings`). `--guess N` (off by default) also checks up to N tokens
 of wording repeated from earlier answers (`{"action":"click","x":`) per step. The model's own choice always decides, but on
 CPU the changed batch shape moved close digit choices on 3 of 4 screens; without it the answers matched llama-server on
 4 of 4 with log-probabilities within 0.0004 (2B actor, CPU).
