@@ -33,6 +33,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import actor_data as AD  # noqa: E402
 import eval_grounding as EG  # noqa: E402
+from computer.providers.jsonplan import extract_json  # noqa: E402  (path set by actor_data)
 
 BASE = "/root/obuntu-models/base/GUI-Owl-1.5-2B"
 CAPTURE = "/root/obuntu-models/data/grounding/cap-20261215-223635/records.jsonl"
@@ -89,13 +90,12 @@ class ServerModel:
 
 
 def parse_json(text: str) -> dict | None:
-    m = re.search(r"\{.*?\}", text, re.S)
-    if not m:
-        return None
-    try:
-        return json.loads(m.group(0))
-    except ValueError:
-        return None
+    """Pilot's own JSON extraction, so the score matches what production accepts.
+
+    A non-greedy brace regex stops at a brace inside a string and rejects valid replies such as
+    {"action":"click","x":409,"y":276,"say":"Clicking Slack (Flathub}"}.
+    """
+    return extract_json(text)
 
 
 def point_from(text: str, w: int, h: int) -> tuple[float, float] | None:
@@ -190,7 +190,8 @@ def summarize(rows: list[dict], by: str) -> dict:
             "unparsed": sum(not x["parsed"] for x in rows),
             "by": {k: [round(sum(v) / len(v), 3), len(v)] for k, v in sorted(d.items(), key=lambda kv: -len(kv[1]))},
             # per-item records for tools/bench/compare_runs.py and promotion_gate.py
-            "items": [{"i": i, "key": str(x.get("id") or x.get("task") or x[by]), "hit": int(x["ok"])}
+            "items": [{"i": i, "key": str(x.get("id") or x.get("task") or x[by]), "hit": int(x["ok"]),
+                       "parsed": int(x["parsed"]), "reply": x["reply"]}
                       for i, x in enumerate(rows)],
             "sample_wrong": [x["reply"] for x in rows if not x["ok"]][:6]}
 

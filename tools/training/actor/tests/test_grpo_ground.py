@@ -31,6 +31,18 @@ class GrpoGroundTests(unittest.TestCase):
         self.assertFalse(hit_bad)
         self.assertEqual(r_bad, -0.5)
 
+    def test_compute_grounding_reward_gaussian_tight_center_pull(self) -> None:
+        tiny = (0.49, 0.49, 0.51, 0.51)
+        r_center, hit_c = GG.compute_grounding_reward("(500, 500)", tiny, reward_mode="gaussian")
+        r_edge, hit_e = GG.compute_grounding_reward("(509, 509)", tiny, reward_mode="gaussian")
+        r_miss, hit_m = GG.compute_grounding_reward("(540, 500)", tiny, reward_mode="gaussian")
+        self.assertTrue(hit_c)
+        self.assertTrue(hit_e)
+        self.assertFalse(hit_m)
+        self.assertGreater(r_center, r_edge)
+        self.assertGreater(r_edge, r_miss)
+        self.assertGreater(r_miss, 0.2)
+
     def test_group_advantages_normalized_and_constant_zero(self) -> None:
         self.assertEqual(GG.group_advantages([1.0, 1.0, 1.0, 1.0]), [0.0, 0.0, 0.0, 0.0])
         adv = GG.group_advantages([1.5, 0.3, 0.3, -0.5])

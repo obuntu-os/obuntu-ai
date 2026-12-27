@@ -69,6 +69,32 @@ class InterpolateLoraTests(unittest.TestCase):
             self.assertTrue((out / "alpha_0.5" / "adapter_config.json").is_file())
             self.assertTrue((out / "alpha_0.5" / "blend_meta.json").is_file())
 
+    @unittest.skipUnless(HAS_TORCH, "torch not installed")
+    def test_delta_blend_is_exact_across_ranks(self) -> None:
+        import torch
+
+        torch.manual_seed(0)
+        ka, kb = "m.lora_A.weight", "m.lora_B.weight"
+        b = {ka: torch.randn(2, 5), kb: torch.randn(7, 2)}
+        n = {ka: torch.randn(3, 5), kb: torch.randn(7, 3)}
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for name, sd, cfg in (("base", b, {"r": 2, "lora_alpha": 4}), ("new", n, {"r": 3, "lora_alpha": 3})):
+                (root / name).mkdir()
+                (root / name / "adapter_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+                IL.save_adapter_weights(sd, root / name, fmt="bin")
+            IL.main(["--base-adapter", str(root / "base"), "--new-adapter", str(root / "new"),
+                     "--out", str(root / "out"), "--alphas", "0.25", "--space", "delta"])
+            w, _ = IL.load_adapter_weights(root / "out")
+            cfg = json.loads((root / "out" / "adapter_config.json").read_text())
+        self.assertEqual((cfg["r"], cfg["lora_alpha"]), (5, 5))
+        want = 0.75 * 2.0 * b[kb] @ b[ka] + 0.25 * 1.0 * n[kb] @ n[ka]
+        self.assertTrue(torch.allclose(w[kb] @ w[ka], want, atol=1e-6))
+
+    def test_delta_blend_refuses_non_plain_lora(self) -> None:
+        with self.assertRaises(ValueError):
+            IL.plain_scale({"r": 8, "lora_alpha": 16, "use_dora": True})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,6 +62,9 @@ Evaluated via `tools/training/actor/bench_industry.py` using Obuntu's 3-stage `G
 | — Desktop (`n=334`) | Text `98.45%` (`191/194`), Icon `92.86%` (`130/140`) | 92.22% | **96.11%** | — |
 | **UI-Vision** (`n=900`) | Basic `43.67%` · Functional `41.33%` · Spatial `22.67%` | 21.89% | **35.89%** | — |
 
+Distilling Actor Pro 4B into the 2B actor gains 2.5 to 10 points on four of these suites, but no candidate has passed the
+Pilot guards yet, so the shipped 2B is unchanged: [actor-2b-distillation.md](actor-2b-distillation.md).
+
 ### Specialist, Structured, Routing & Speech Benchmarks
 
 | Model | Strictly Held-Out Evaluation Suite | Verified Result | Latency / Footprint |

@@ -10,6 +10,14 @@ Runs on CPU in seconds. Lets us test whether blending alpha in {0.25, 0.5, 0.75}
 new skill's gain while eliminating marginal regressions on guard suites before spending GPU hours
 on an anchored retrain.
 
+Averaging A and B directly is only meaningful when the new adapter was trained from the base adapter
+(`--init-adapter`) with the same rank. For adapters trained independently, or with different ranks, use
+`--space delta`: it blends the weight updates themselves,
+
+    dW = (1 - alpha) * s_base * B_base @ A_base + alpha * s_new * B_new @ A_new
+
+exactly, as one LoRA of rank r_base + r_new.
+
 Usage:
     python3 tools/training/actor/interpolate_lora.py \
         --base-adapter ~/obuntu-models/actor-lite-shipped/lora \
@@ -105,6 +113,53 @@ def blend_state_dicts(
     return blended, diag
 
 
+def blend_deltas(base_sd: dict[str, Any], new_sd: dict[str, Any], alpha: float,
+                 base_scale: float, new_scale: float) -> dict[str, Any]:
+    """Exact blend of two LoRA weight updates by rank concatenation (result has scaling 1).
+
+    `*_scale` is each adapter's own lora_alpha / r. Ranks may differ; the target modules may not.
+    """
+    import torch
+    if not (0.0 <= alpha <= 1.0):
+        raise ValueError(f"alpha must be in [0, 1], got {alpha}")
+    if set(base_sd) != set(new_sd):
+        raise ValueError(f"Adapter key mismatch: {sorted(set(base_sd) ^ set(new_sd))[:5]}")
+    out: dict[str, Any] = {}
+    for k in sorted(base_sd):
+        fb, fn = base_sd[k].float(), new_sd[k].float()
+        if ".lora_A." in k:
+            out[k] = torch.cat([fb, fn], dim=0).contiguous()
+        elif ".lora_B." in k:
+            out[k] = torch.cat([(1.0 - alpha) * base_scale * fb, alpha * new_scale * fn], dim=1).contiguous()
+        else:
+            raise ValueError(f"not a plain LoRA tensor: {k}")
+    return out
+
+
+def plain_scale(cfg: dict[str, Any]) -> float:
+    """lora_alpha / r, refusing variants whose update is not simply scale * B @ A."""
+    odd = [k for k in ("use_dora", "use_rslora", "rank_pattern", "alpha_pattern", "modules_to_save") if cfg.get(k)]
+    if odd or cfg.get("bias", "none") != "none":
+        raise ValueError(f"delta blending needs plain LoRA adapters, found {odd or 'bias'}")
+    return cfg["lora_alpha"] / cfg["r"]
+
+
+def blend_adapter_deltas(base_dir: pathlib.Path, new_dir: pathlib.Path, out_dir: pathlib.Path,
+                         alpha: float) -> dict[str, Any]:
+    cb, cn = (json.loads((d / "adapter_config.json").read_text()) for d in (base_dir, new_dir))
+    base_sd, fmt = load_adapter_weights(base_dir)
+    new_sd, _ = load_adapter_weights(new_dir)
+    blended = blend_deltas(base_sd, new_sd, alpha, plain_scale(cb), plain_scale(cn))
+    copy_adapter_metadata(base_dir, out_dir)
+    rank = cb["r"] + cn["r"]
+    (out_dir / "adapter_config.json").write_text(json.dumps({**cb, "r": rank, "lora_alpha": rank}, indent=2) + "\n")
+    save_adapter_weights(blended, out_dir, fmt=fmt)
+    meta = {"base_adapter": str(base_dir), "new_adapter": str(new_dir), "format": fmt, "space": "delta",
+            "alpha": alpha, "rank": rank, "tensors": len(blended)}
+    (out_dir / "blend_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return meta
+
+
 def copy_adapter_metadata(src_dir: pathlib.Path, dst_dir: pathlib.Path) -> None:
     """Copy adapter_config.json and tokenizer files without copying raw weights."""
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -141,13 +196,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--new-adapter", type=pathlib.Path, required=True, help="Candidate LoRA adapter directory")
     ap.add_argument("--out", type=pathlib.Path, required=True, help="Output directory")
     ap.add_argument("--alphas", default="0.25,0.5,0.75", help="Comma-separated blend weights on --new-adapter")
+    ap.add_argument("--space", choices=["factors", "delta"], default="factors",
+                    help="factors = average A and B (new adapter continued from base); delta = exact weight-update blend")
     a = ap.parse_args(argv)
 
     alphas = [float(x.strip()) for x in a.alphas.split(",") if x.strip()]
     results = []
     for alpha in alphas:
         sub = a.out if len(alphas) == 1 else a.out / f"alpha_{alpha:g}"
-        res = blend_adapters(a.base_adapter, a.new_adapter, sub, alpha)
+        res = (blend_adapter_deltas if a.space == "delta" else blend_adapters)(a.base_adapter, a.new_adapter, sub, alpha)
         results.append(res)
         print(json.dumps(res), flush=True)
     return 0
