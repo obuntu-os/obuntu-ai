@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Train the Obuntu verifier heads (goal_done, step_worked) on TRAIN labels only; export one JSON file.
 
-    vtrain.py --labels ~/obuntu-models/verifier/labels-train.jsonl --out ~/obuntu-models/verifier/verifier-v1.json
+    vtrain.py --labels ~/obuntu-models/verifier/labels-train.jsonl --out ~/obuntu-models/verifier/verifier-v2.json
 
-Model: logistic regression or a one-hidden-layer MLP (16 units) on `verifier_model.featurize` features, picked per head
-by family-grouped 5-fold cross-validation on train. Calibration (Platt) and the decision threshold come from the
-out-of-fold predictions (every row scored by a model that never saw its family), so no held-out data is touched.
-Threshold = smallest p whose out-of-fold precision for "yes" meets the head's target (goal_done 0.99, step_worked 0.95).
+Model: L2-regularised logistic regression on `verifier_model.featurize` features (exact convex L-BFGS solver),
+with regularization strength and optional inverse-family-size weighting chosen per head by Leave-One-Family-Out
+(LOFO) cross-validation with strictly fold-local feature standardisation (no mean/std leakage across folds).
+Platt calibration and decision thresholds come solely from the out-of-fold predictions on train; no held-out
+data is touched. Output uses schema `obuntu-verifier-model/1` (drop-in compatible with `verifier_model.py`).
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import pathlib
@@ -28,6 +30,7 @@ from computer import verifier_model as M  # noqa: E402
 
 TARGET = {"goal_done": 0.99, "step_worked": 0.95}
 MIN_SUPPORT = {"goal_done": 20, "step_worked": 20}
+L2_GRID = (0.01, 0.03, 0.1, 0.3, 1.0)
 
 
 def feats_of(r):
@@ -43,42 +46,55 @@ def names_for(head, all_names):
     return base
 
 
-def fit(X, y, hidden, seed, epochs=300, wd=1e-2):
-    torch.manual_seed(seed)
-    d = X.shape[1]
-    net = torch.nn.Linear(d, 1) if not hidden else torch.nn.Sequential(torch.nn.Linear(d, hidden), torch.nn.ReLU(), torch.nn.Linear(hidden, 1))
-    opt = torch.optim.AdamW(net.parameters(), lr=0.02, weight_decay=wd)
-    Xt, yt = torch.tensor(X, dtype=torch.float32), torch.tensor(y, dtype=torch.float32)
-    w = torch.where(yt > 0.5, 0.5 / max(1e-9, float(yt.mean())), 0.5 / max(1e-9, 1 - float(yt.mean())))
-    for _ in range(epochs):
+def sample_weights(y: np.ndarray, fams: np.ndarray, family_balanced: bool) -> np.ndarray:
+    pos_rate = max(1e-9, float(y.mean()))
+    neg_rate = max(1e-9, float(1.0 - y.mean()))
+    w = np.where(y > 0.5, 0.5 / pos_rate, 0.5 / neg_rate)
+    if family_balanced:
+        counts = Counter(fams)
+        w = w * np.array([1.0 / counts[f] for f in fams], dtype=np.float64)
+    return w
+
+
+def fit_linear(X: np.ndarray, y: np.ndarray, w: np.ndarray, l2: float) -> tuple[np.ndarray, float]:
+    """Exact convex L2-regularised weighted logistic regression solved in float64 with L-BFGS."""
+    Xt = torch.tensor(X, dtype=torch.float64)
+    yt = torch.tensor(y, dtype=torch.float64)
+    wt = torch.tensor(w, dtype=torch.float64)
+    wt = wt / wt.sum().clamp(min=1e-12)
+    W = torch.zeros(X.shape[1], dtype=torch.float64, requires_grad=True)
+    b = torch.zeros(1, dtype=torch.float64, requires_grad=True)
+    opt = torch.optim.LBFGS([W, b], lr=1.0, max_iter=150, line_search_fn="strong_wolfe")
+
+    def clo():
         opt.zero_grad()
-        loss = (torch.nn.functional.binary_cross_entropy_with_logits(net(Xt).squeeze(1), yt, reduction="none") * w).mean()
+        loss = (torch.nn.functional.binary_cross_entropy_with_logits(Xt @ W + b, yt, reduction="none") * wt).sum()
+        loss = loss + 0.5 * l2 * (W * W).sum()
         loss.backward()
-        opt.step()
-    return net
+        return loss
+
+    opt.step(clo)
+    return W.detach().numpy(), float(b.detach().item())
 
 
-def logits(net, X):
-    with torch.no_grad():
-        return net(torch.tensor(X, dtype=torch.float32)).squeeze(1).numpy()
-
-
-def platt(z, y):
-    a = torch.tensor(1.0, requires_grad=True)
-    b = torch.tensor(0.0, requires_grad=True)
+def platt(z: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    a = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+    b = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
     opt = torch.optim.LBFGS([a, b], lr=0.5, max_iter=200)
-    zt, yt = torch.tensor(z, dtype=torch.float32), torch.tensor(y, dtype=torch.float32)
+    zt = torch.tensor(z, dtype=torch.float64)
+    yt = torch.tensor(y, dtype=torch.float64)
 
     def clo():
         opt.zero_grad()
         l = torch.nn.functional.binary_cross_entropy_with_logits(a * zt + b, yt)
         l.backward()
         return l
+
     opt.step(clo)
-    return float(a.detach()), float(b.detach())
+    return float(a.detach().item()), float(b.detach().item())
 
 
-def ece(p, y, bins=10):
+def ece(p: np.ndarray, y: np.ndarray, bins: int = 10) -> float:
     e, n = 0.0, len(p)
     for i in range(bins):
         m = (p >= i / bins) & (p < (i + 1) / bins + (1e-9 if i == bins - 1 else 0))
@@ -87,13 +103,105 @@ def ece(p, y, bins=10):
     return float(e)
 
 
-def fold_of(fam):
-    return int(hashlib.sha1(("f" + fam).encode()).hexdigest(), 16) % 5
+def auc(p: np.ndarray, y: np.ndarray) -> float | None:
+    pos, neg = p[y > 0.5], p[y <= 0.5]
+    if not len(pos) or not len(neg):
+        return None
+    return float(((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean()))
 
 
-def export_net(net):
-    layers = [m for m in net.modules() if isinstance(m, torch.nn.Linear)] if not isinstance(net, torch.nn.Linear) else [net]
-    return [{"w": l.weight.detach().numpy().T.round(6).tolist(), "b": l.bias.detach().numpy().round(6).tolist()} for l in layers]
+def cv_splits(fams: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Leave-One-Family-Out when <=30 families, else deterministic 5-fold grouped by family."""
+    uniq = sorted(set(fams))
+    if len(uniq) <= 30:
+        return [(fams != u, fams == u) for u in uniq]
+    folds = np.array([int(hashlib.sha1(("f" + str(f)).encode()).hexdigest(), 16) % 5 for f in fams])
+    return [(folds != k, folds == k) for k in range(5)]
+
+
+def train_head(rs: list[dict], all_names: list[str], head: str) -> tuple[dict, dict]:
+    names = names_for(head, all_names)
+    X = np.array([[feats_of(r).get(n, 0.0) for n in names] for r in rs], dtype=np.float64)
+    y = np.array([r["label"] for r in rs], dtype=np.float64)
+    fams = np.array([r["family"] for r in rs])
+    splits = cv_splits(fams)
+
+    best = None
+    grid_report: dict[str, float] = {}
+    for fb in (False, True):
+        for l2 in L2_GRID:
+            oof = np.zeros(len(y), dtype=np.float64)
+            for tr, te in splits:
+                if not te.any() or y[tr].min() == y[tr].max():
+                    continue
+                mu, sd = X[tr].mean(0), X[tr].std(0) + 1e-6
+                w = sample_weights(y[tr], fams[tr], fb)
+                W, b = fit_linear((X[tr] - mu) / sd, y[tr], w, l2)
+                oof[te] = ((X[te] - mu) / sd) @ W + b
+            pa, pb = platt(oof, y)
+            ll = float(torch.nn.functional.binary_cross_entropy_with_logits(
+                torch.tensor(pa * oof + pb, dtype=torch.float64),
+                torch.tensor(y, dtype=torch.float64),
+            ))
+            grid_report[f"lofo_cal_ll_fb{int(fb)}_l2_{l2}"] = round(ll, 4)
+            if best is None or ll < best[0]:
+                best = (ll, fb, l2, oof, pa, pb)
+
+    cal_ll, fb, l2, oof, pa, pb = best
+    p = 1.0 / (1.0 + np.exp(-np.clip(pa * oof + pb, -30.0, 30.0)))
+    thr = None
+    for t in np.arange(0.5, 1.0, 0.005):
+        sel = p >= t
+        if sel.sum() >= MIN_SUPPORT[head] and y[sel].mean() >= TARGET[head]:
+            thr = float(round(t, 3))
+            break
+    if thr is None:
+        thr = 0.99
+    thr_no = None
+    for t in np.arange(0.5, 0.0, -0.005):      # "no": largest p whose out-of-fold precision of "no" meets the target
+        sel = p <= t
+        if sel.sum() >= MIN_SUPPORT[head] and (1.0 - y[sel]).mean() >= TARGET[head]:
+            thr_no = float(round(t, 3))
+            break
+
+    mean, std = X.mean(0), X.std(0) + 1e-6
+    w_all = sample_weights(y, fams, fb)
+    W, b = fit_linear((X - mean) / std, y, w_all, l2)
+    layers = [{"w": [[round(float(v), 6)] for v in W], "b": [round(float(b), 6)]}]
+
+    sel = p >= thr
+    sel_no = (p <= thr_no) if thr_no is not None else np.zeros(len(y), dtype=bool)
+    meta = {
+        "model": "linear_lbfgs",
+        "cv": f"lofo_{len(splits)}" if len(set(fams)) <= 30 else "group5",
+        "family_balanced": fb,
+        "l2": l2,
+        "oof_cal_logloss": round(cal_ll, 4),
+        "oof_auc": round(auc(oof, y), 4) if auc(oof, y) is not None else None,
+        "rows": len(y),
+        "positives": int(y.sum()),
+        "families": len(set(fams)),
+        "platt": [round(pa, 4), round(pb, 4)],
+        "threshold": thr,
+        "threshold_no": thr_no,
+        "oof_ece": round(ece(p, y), 4),
+        "oof_yes_at_threshold": int(sel.sum()),
+        "oof_precision_yes": round(float(y[sel].mean()), 4) if sel.any() else None,
+        "oof_recall_yes": round(float(sel[y > 0.5].mean()), 4),
+        "oof_no_at_threshold": int(sel_no.sum()),
+        "oof_precision_no": round(float((1.0 - y[sel_no]).mean()), 4) if sel_no.any() else None,
+    }
+    head_dict = {
+        "features": names,
+        "mean": mean.round(6).tolist(),
+        "std": std.round(6).tolist(),
+        "layers": layers,
+        "platt": [round(pa, 6), round(pb, 6)],
+        "threshold": thr,
+        **({"threshold_no": thr_no} if thr_no is not None else {}),
+        "meta": meta,
+    }
+    return head_dict, {**meta, "grid": grid_report}
 
 
 def main():
@@ -103,72 +211,15 @@ def main():
     ap.add_argument("--report", default="")
     a = ap.parse_args()
     rows = [json.loads(l) for l in open(a.labels)]
-    assert not any(r.get("EVAL_ONLY") for r in rows)
+    assert not any(r.get("EVAL_ONLY") for r in rows), "refusing to train on EVAL_ONLY rows"
     all_names = sorted(feats_of(rows[0]))
-    out = {"schema": M.MODEL_SCHEMA, "version": "v1", "heads": {}}
+    out = {"schema": M.MODEL_SCHEMA, "version": "v2", "heads": {}}
     report = {}
     for head in ("goal_done", "step_worked"):
         rs = [r for r in rows if r["head"] == head]
-        names = names_for(head, all_names)
-        X = np.array([[feats_of(r).get(n, 0.0) for n in names] for r in rs], dtype=np.float64)
-        y = np.array([r["label"] for r in rs], dtype=np.float64)
-        fam = [r["family"] for r in rs]
-        folds = np.array([fold_of(f) for f in fam])
-        mean, std = X.mean(0), X.std(0) + 1e-6
-        Xn = (X - mean) / std
-        best = None
-        for hidden in (0, 16):
-            oof = np.zeros(len(y))
-            for k in range(5):
-                tr, te = folds != k, folds == k
-                if not te.any() or y[tr].min() == y[tr].max():
-                    continue
-                zs = [logits(fit(Xn[tr], y[tr], hidden, s), Xn[te]) for s in range(3)]
-                oof[te] = np.mean(zs, 0)
-            ll = float(torch.nn.functional.binary_cross_entropy_with_logits(torch.tensor(oof), torch.tensor(y)))
-            report.setdefault(head, {})[f"oof_logloss_{'mlp16' if hidden else 'linear'}"] = round(ll, 4)
-            if best is None or ll < best[0]:
-                best = (ll, hidden, oof)
-        _, hidden, oof = best
-        pa, pb = platt(oof, y)
-        p = 1 / (1 + np.exp(-(pa * oof + pb)))
-        thr = None
-        for t in np.arange(0.5, 1.0, 0.005):
-            sel = p >= t
-            if sel.sum() >= MIN_SUPPORT[head] and y[sel].mean() >= TARGET[head]:
-                thr = float(round(t, 3))
-                break
-        if thr is None:
-            thr = 0.99
-        thr_no = None
-        for t in np.arange(0.5, 0.0, -0.005):      # "no": largest p whose out-of-fold precision of "no" meets the target
-            sel = p <= t
-            if sel.sum() >= MIN_SUPPORT[head] and (1 - y[sel]).mean() >= TARGET[head]:
-                thr_no = float(round(t, 3))
-                break
-        sel = p >= thr
-        report[head].update({"model": "mlp16" if hidden else "linear", "rows": len(y), "positives": int(y.sum()), "families": len(set(fam)),
-                             "platt": [round(pa, 4), round(pb, 4)], "threshold": thr, "threshold_no": thr_no,
-                             "oof_ece": round(ece(p, y), 4), "oof_yes_at_threshold": int(sel.sum()),
-                             "oof_precision_yes": round(float(y[sel].mean()), 4) if sel.any() else None,
-                             "oof_recall_yes": round(float(sel[y > 0.5].mean()), 4)})
-        nets = [fit(Xn, y, hidden, s) for s in range(3)]    # final model on all train rows; 3 seeds averaged into one net
-        if hidden:
-            net = torch.nn.Sequential(torch.nn.Linear(Xn.shape[1], hidden), torch.nn.ReLU(), torch.nn.Linear(hidden, 1))
-            with torch.no_grad():
-                for i in (0, 2):
-                    net[i].weight.copy_(torch.stack([n[i].weight for n in nets]).mean(0))
-                    net[i].bias.copy_(torch.stack([n[i].bias for n in nets]).mean(0))
-        else:
-            net = torch.nn.Linear(Xn.shape[1], 1)
-            with torch.no_grad():
-                net.weight.copy_(torch.stack([n.weight for n in nets]).mean(0))
-                net.bias.copy_(torch.stack([n.bias for n in nets]).mean(0))
-        out["heads"][head] = {"features": names, "mean": mean.round(6).tolist(), "std": std.round(6).tolist(), "layers": export_net(net),
-                              "platt": [pa, pb], "threshold": thr, **({"threshold_no": thr_no} if thr_no is not None else {}),
-                              "meta": report[head]}
+        out["heads"][head], report[head] = train_head(rs, all_names, head)
     pathlib.Path(a.out).write_text(json.dumps(out))
-    print(json.dumps(report, indent=1))
+    print(json.dumps({k: {mk: mv for mk, mv in v.items() if mk != "grid"} for k, v in report.items()}, indent=1))
     if a.report:
         pathlib.Path(a.report).write_text(json.dumps(report, indent=1))
 

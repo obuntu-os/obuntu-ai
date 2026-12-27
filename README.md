@@ -7,7 +7,7 @@ This repository contains **code and documentation only** — never training data
 ## Layout
 
 - `tools/training/` — training, evaluation, CPU QDQ INT8 ONNX optimisation, and export scripts (S1 decision router, Planner S2, Computer-Use Actors, Actor Pointer, OCR, step verifier, screen detector, STT).
-- `tools/router/` — unified specialist router and hardware-aware kernel profile engine (`obuntu_router.py`).
+- `tools/router/` — local Lite-first specialist mode (`obuntu_router.py`, `specialist_mode.py`, `talk.py`). No cloud route. See [docs/models/specialist-mode.md](docs/models/specialist-mode.md).
 - `tools/datasets/` — decontamination, public-dataset mappers, schema definitions, and Obuntu synthetic gap-fillers.
 - `tools/gym/` — offline headless practice Gym for computer-use verification and trajectory recording (disposable VMs only, never the user's real desktop or personal apps).
 - `tools/bench/` — latency, roofline, and cascade calibration benchmarks, and the intent-kinds eval (setting vs app vs in-app action: [docs/models/intent-kinds.md](docs/models/intent-kinds.md)) and `prompt_opt.py`, the automated prompt search for Actor-lite ([docs/models/prompt-optimisation.md](docs/models/prompt-optimisation.md)).

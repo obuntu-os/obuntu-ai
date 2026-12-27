@@ -28,6 +28,8 @@ import torch  # noqa: E402
 from onnxruntime.quantization import QuantType, quantize_dynamic  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import fuse_int8_attention  # noqa: E402
 from model import EncConfig  # noqa: E402
 from train_s1_scratch import S1Scratch  # noqa: E402
 
@@ -47,6 +49,7 @@ def main(argv=None) -> int:
     ap.add_argument("--model", type=pathlib.Path, required=True)
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--actions", type=pathlib.Path, default=pathlib.Path("/root/obuntu-models/s1v2-data/actions/actions.jsonl"))
+    ap.add_argument("--no-fuse", action="store_true", help="skip QAttention fusion")
     a = ap.parse_args(argv)
     labels = json.loads((a.model / "labels.json").read_text())
     st = torch.load(a.model / "model.pt", map_location="cpu")
@@ -76,6 +79,8 @@ def main(argv=None) -> int:
         )
     ]
     quantize_dynamic(str(fp32), str(int8), weight_type=QuantType.QInt8, nodes_to_exclude=head_nodes or None)
+    if not a.no_fuse:
+        fuse_int8_attention.main([str(int8), str(int8)])
     mi = onnx.load(str(int8))
     if mi.ir_version != 8:
         mi.ir_version = 8

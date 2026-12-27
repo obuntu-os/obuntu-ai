@@ -31,9 +31,9 @@ ENV = ("export DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority DBUS_SESSION_
 ELECTRON = "--no-first-run --no-default-browser-check --force-renderer-accessibility --password-store=basic"
 # app label -> shell command run in the guest session. Writer/Calc/Impress open the made-up files from setup.
 APPS: dict[str, str] = {
-    "writer": "soffice --writer ~/Documents/report.odt",
-    "calc": "soffice --calc ~/Documents/budget.ods",
-    "impress": "soffice --impress ~/Documents/slides.odp",
+    "writer": "soffice --norestore --writer ~/Documents/report.odt",
+    "calc": "soffice --norestore --calc ~/Documents/budget.ods",
+    "impress": "soffice --norestore --impress ~/Documents/slides.odp",
     "chrome": f"google-chrome {ELECTRON} file://$HOME/site/index.html",
     "vscode": f"code {ELECTRON} --disable-workspace-trust ~/project ~/project/app.py",
     "thunderbird": "thunderbird",

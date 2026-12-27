@@ -197,3 +197,22 @@ The from-scratch S1 was not released in its place. On the same rows it routes sl
   the 84 held-out screens, i.e. nothing. Accuracy 84/84 both ways.
 - Nothing in the installed OS calls `actor_pointer.py` today, and `tokenizers` is not in Ubuntu's Python there, so it
   is not a hot path.
+
+## Ultra-low-bit LLM CPU AVX-VNNI throughput (`llama.cpp`)
+
+Measured on `Qwen3-0.6B` (751.6M params, `llama.cpp-engram` `c053e54`, `llama-bench -ngl 0 -p 128 -n 64 -r 3`,
+i7-13850HX AVX2 + AVX-VNNI, 2026-12-24; throughput-only, PTQ ternary requires QAT for accuracy):
+
+| Quant | Size | 4t `pp128` (t/s) | 4t `tg64` (t/s) | 8t `pp128` (t/s) | 8t `tg64` (t/s) |
+|---|---:|---:|---:|---:|---:|
+| `Q8_0` | 762 MiB | 130.9 ± 21.5 | 32.2 ± 12.8 | 210.5 ± 18.3 | 55.0 ± 2.0 |
+| `Q4_K_M` | 456 MiB | 131.7 ± 17.6 | 38.0 ± 5.7 | 469.8 ± 116.6 | 69.5 ± 5.5 |
+| `IQ4_XS` (4.25 bpw) | 424 MiB | 318.2 ± 67.3 | **77.4 ± 1.5** | 413.3 ± 12.4 | 64.9 ± 1.4 |
+| `IQ3_XS` (3.3 bpw) | 356 MiB | 387.0 ± 16.9 | 40.7 ± 3.9 | 424.7 ± 14.7 | 46.4 ± 2.2 |
+| `IQ2_XXS` (2.06 bpw) | 262 MiB | 368.4 ± 28.4 | 62.5 ± 7.8 | 462.9 ± 32.9 | 66.5 ± 1.4 |
+| **`TQ2_0` (2.06 bpw ternary)** | **314 MiB** | **456.8 ± 2.7** | **106.4 ± 5.4** | **664.9 ± 72.5** | **86.7 ± 2.0** |
+| `TQ1_0` (1.69 bpw ternary) | 294 MiB | 206.6 ± 3.3 | 90.4 ± 1.6 | 286.8 ± 17.7 | 76.1 ± 3.6 |
+
+- **Target `TQ2_0` (not `TQ1_0`) for ternary / BitNet b1.58 QAT on CPU:** `2.2×` faster prefill and `+18%` faster decode
+  than `TQ1_0` for only `+20 MiB`.
+- **Avoid `IQ3_XS` on CPU:** decode drops to `40.7 / 46.4 t/s` — slower than `IQ4_XS`, `Q4_K_M`, and `Q8_0` at 8 threads.
