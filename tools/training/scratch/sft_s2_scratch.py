@@ -80,7 +80,7 @@ def micro_rows(n_rows: int, width: int, max_tokens: int) -> list[slice]:
     return [slice(i, min(n_rows, i + per)) for i in range(0, n_rows, per)]
 
 
-def load_model(pre: pathlib.Path):
+def load_model(pre: pathlib.Path, host_table: bool = False):
     """(model, engram_meta | None) from an s2_sharded_pretrain.py output dir."""
     import torch
     from transformers import LlamaForCausalLM
@@ -88,7 +88,7 @@ def load_model(pre: pathlib.Path):
         import engram as E
         lm = LlamaForCausalLM.from_pretrained(pre / "hf-backbone", dtype=torch.float32)
         ck = torch.load(pre / "engram.pt", map_location="cpu", weights_only=False)
-        model = E.EngramLlama(lm, E.EngramConfig.from_dict(ck["config"]))
+        model = E.EngramLlama(lm, E.EngramConfig.from_dict(ck["config"]), host_table=host_table)
         missing, unexpected = model.load_state_dict(ck["state_dict"], strict=False)
         bad = [k for k in missing if not k.startswith("lm.")]
         if bad or unexpected:
@@ -129,7 +129,7 @@ def run(a) -> dict:
     print(json.dumps({"rows": len(rows), "planner_rows": len(kept), "too_long": too_long, "train": len(examples),
                       "tokens": sum(len(i) for i, _ in examples)}), flush=True)
 
-    model, emeta = load_model(a.pretrained)
+    model, emeta = load_model(a.pretrained, a.host_table)
     model.to(dev).train()
     tab = None
     if emeta:
@@ -202,7 +202,7 @@ def run(a) -> dict:
     tok.save_pretrained(hf)
     meta = {"name": "obuntu-s2-scratch-sft", "from": str(a.pretrained), "train_rows": len(examples),
             "skipped_too_long": too_long, "epochs": a.epochs, "steps": step, "lr": a.lr, "bs": a.bs,
-            "seq_len": a.seq_len, "max_tokens": a.max_tokens, "seed": a.seed, "engram": bool(emeta),
+            "seq_len": a.seq_len, "max_tokens": a.max_tokens, "seed": a.seed, "engram": bool(emeta), "host_table": a.host_table,
             "minutes": round((time.time() - t0) / 60, 1)}
     (a.out / "sft_metrics.json").write_text(json.dumps(meta, indent=2) + "\n")
     print("SFT DONE:", json.dumps(meta), flush=True)
@@ -220,6 +220,9 @@ def main(argv=None) -> int:
     ap.add_argument("--seq-len", type=int, default=1024)
     ap.add_argument("--max-tokens", type=int, default=4096,
                     help="tokens per micro-batch; a batch is split and its gradients summed (memory, not math)")
+    ap.add_argument("--host-table", action="store_true",
+                    help="keep the Engram table and its Adam moments in host RAM (engram.HostTable, the same lazy Adam):"
+                         " about 1.4 GB less GPU memory at the S2-scratch shape")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--limit", type=int, default=0, help="first N planner rows only (smoke tests)")
     ap.add_argument("--device", default="cuda")

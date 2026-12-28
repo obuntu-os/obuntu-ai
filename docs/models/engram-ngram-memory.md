@@ -492,6 +492,28 @@ behind it (significant), and on the hand set it passes 22 of 25 against 25 of 25
 the shipped model on the template test split, which is the training distribution. For a file 8x smaller and
 trained from nothing in about 11 GPU-hours, 81.75% exact step sequences on real goals is close to the 2B model's 86.5%.
 
+Second seed (2026-12-28). The seed-1 pretrains went through the same SFT on this laptop's GPU instead (Kaggle quota):
+micro-batches of 1,024 tokens, and the Engram table with its Adam moments in host RAM (`--host-table`,
+engram.HostTable, the same lazy Adam), so the job fit beside a resident 3.5 GB llama-server.
+
+| Real 400 | Plain s1 | Engram s1 | Pooled plain (800) | Pooled Engram (800) | Pooled Engram - plain |
+| --- | --- | --- | --- | --- | --- |
+| valid | 95.00% | 96.00% | 94.88% | 96.25% | +1.38 (36/25, p 0.20) |
+| kind_seq | 81.75% | 84.50% | 80.38% | 83.13% | **+2.75 (74/52, p 0.061)** |
+| sens_seq | 84.25% | 86.75% | 83.88% | 86.38% | **+2.50 (63/43, p 0.065)** |
+| ask_ok | 94.75% | 95.50% | 94.25% | 95.75% | +1.50 (41/29, p 0.19) |
+| sensitive | 91.25% | 93.00% | 91.25% | 93.00% | +1.75 (41/27, p 0.11) |
+
+Generated test split, kind_seq: 94.0% plain against 97.5% Engram on seed 1, +1.0 pooled (p 0.56). Hand set: 21/25
+against 19/25 on seed 1, 43/50 against 41/50 pooled (2 wins, 4 losses, p 0.69).
+
+On real goals Engram is ahead of plain on all five metrics on both seeds. Each seed alone is noise: plain moved
+2.75 points between seeds. Pooled, the step-sequence gains are at p 0.06, near significance and the same size as
+the pretraining gap predicts. Seed-1 Engram reaches 84.50% kind_seq on real goals against the shipped S2's 86.50%,
+and that difference is not significant (p 0.30). It is still significantly behind on validity (-3.75, p < 0.001),
+sensitive steps (-4.0, p < 0.001), sens_seq (-4.5, p 0.003) and ask_ok (-3.25, p 0.01), and it passes 19/25 hand
+goals against 25/25 (p 0.03). So it is not a candidate.
+
 What would close the gap is the pretraining budget: 2.8 tokens per parameter against the 20 the roadmap plans
 (docs/models/s2-scratch-shards.md). A planner A/B that can reach significance needs either a larger real set or a
 second SFT seed of each arm. Under tools/bench/promotion_gate.py neither arm is a candidate today.
