@@ -318,11 +318,40 @@ class DualPilotTests(unittest.TestCase):
         # First call has open_new=False on a non-terminal screen -> auto-upgrades to open_new=True (ctrl+alt+t)
         _, a1 = agent.predict("Resize terminal", {"screenshot": _png_bytes((20, 20, 20)), "accessibility_tree": SAMPLE_XML})
         self.assertIn("pyautogui.hotkey('ctrl', 'alt', 't')", a1[0])
+        # Second call immediately follows run_in_terminal -> reuses focused terminal (no duplicate ctrl+alt+t)
         _, a2 = agent.predict("Resize terminal", {"screenshot": _png_bytes((30, 30, 30)), "accessibility_tree": SAMPLE_XML})
         self.assertIn("base64 -d | bash", a2[0])
+        self.assertNotIn("pyautogui.hotkey('ctrl', 'alt', 't')", a2[0])
         # Third call repeats the exact same cmd -> dedup guard re-prompts and switches to done
         _, a3 = agent.predict("Resize terminal", {"screenshot": _png_bytes((40, 40, 40)), "accessibility_tree": SAMPLE_XML})
         self.assertEqual(a3, ["DONE"])
+
+    def test_terminal_top_bar_prevents_duplicate_open_new(self):
+        top_bar_term_xml = """<desktop>
+          <frame name="gnome-shell" screencoord="(0, 0)" size="(1920, 1080)" showing="true">
+            <label name="Terminal" screencoord="(80, 4)" size="(70, 22)" showing="true"/>
+          </frame>
+        </desktop>"""
+
+        def fake_http(url, payload, timeout=120.0):
+            return {"choices": [{"message": {"content": json.dumps({
+                "action": "run_in_terminal",
+                "open_new": True,
+                "cmd": "ls -la",
+                "say": "List files",
+            })}}]}
+
+        agent = dp.ObuntuDualPilotAgent(
+            planner_url="http://vlm/v1",
+            planner_vision=True,
+            grounder_url="http://vlm/v1",
+            ground_mode="off",
+            use_ocr_fallback=False,
+            http_fn=fake_http,
+        )
+        _, a1 = agent.predict("List files", {"screenshot": _png_bytes(), "accessibility_tree": top_bar_term_xml})
+        self.assertIn("base64 -d | bash", a1[0])
+        self.assertNotIn("pyautogui.hotkey('ctrl', 'alt', 't')", a1[0])
 
     def test_planner_vision_sends_image_and_handles_missing_screenshot(self):
         seen_payloads = []

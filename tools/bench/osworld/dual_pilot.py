@@ -590,11 +590,23 @@ def _terminal_pyautogui(cmd: str, open_new: bool = False) -> str | None:
     return "\n".join(lines)
 
 
-def _terminal_looks_focused(all_els: list[UIElement], visual_summary: str) -> bool:
+def _terminal_looks_focused(
+    all_els: list[UIElement],
+    visual_summary: str,
+    last_action: str | None = None,
+) -> bool:
+    if last_action == "run_in_terminal":
+        return True
     if re.search(r"\b(gnome[- ]?terminal|terminal\b.*\b(focused|active|open|showing)|user@|exit=\d+)", visual_summary or "", re.I):
         return True
     for e in all_els:
-        if e.focused and re.search(r"terminal|bash|user@", e.name or "", re.I):
+        name = e.name or ""
+        # Ubuntu GNOME top bar displays the active focused app name (y < 45, e.g. "Terminal")
+        if e.rect.y < 45 and name.strip().lower() in ("terminal", "gnome-terminal", "foot"):
+            return True
+        if e.focused and re.search(r"terminal|bash|user@", name, re.I):
+            return True
+        if re.search(r"user@[\w.-]+:", name):
             return True
     return False
 
@@ -1054,8 +1066,13 @@ class ObuntuDualPilotAgent:
                     norm_cmd = " ".join(str(act.get("cmd") or "").split())
                     if norm_cmd:
                         self.recent_cmds[norm_cmd] = self.recent_cmds.get(norm_cmd, 0) + 1
-                    # Never type terminal commands into a non-terminal window when open_new is omitted/false
-                    if not act.get("open_new") and not _terminal_looks_focused(all_els, visual_summary):
+                    prev_act = self.last_action_info.get("action") if self.last_action_info else None
+                    term_focused = _terminal_looks_focused(all_els, visual_summary, last_action=prev_act)
+                    # Reuse the already-focused terminal so we never stack overlapping terminals over prior stdout;
+                    # auto-open one only when no terminal is focused yet.
+                    if term_focused and act.get("open_new"):
+                        act = dict(act, open_new=False)
+                    elif not term_focused and not act.get("open_new"):
                         act = dict(act, open_new=True)
 
             # 8. Fuzzy repeat guard (28 px Euclidean radius + 2-cycle detection)
