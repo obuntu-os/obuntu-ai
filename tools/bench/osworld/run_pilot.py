@@ -30,6 +30,8 @@ def split_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap.add_argument("--pilot-model", default="obuntu-actor-vl")
     ap.add_argument("--pilot-planner-url", default="", help="Optional local Planner LLM OpenAI URL for Dual-Model mode")
     ap.add_argument("--pilot-planner-model", default="qwen3.5-4b")
+    ap.add_argument("--pilot-planner-vision", action="store_true", help="Send screenshot directly to a multimodal Planner VLM")
+    ap.add_argument("--pilot-planner-max-edge", type=int, default=1280, help="Max screenshot edge px sent to multimodal Planner")
     ap.add_argument("--pilot-crop-zoom", type=int, default=1024)
     ap.add_argument("--pilot-cascade-tight", type=int, default=512)
     ap.add_argument("--pilot-ground", default="retry", choices=("off", "a11y", "snap", "retry"))
@@ -135,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
             a = ObuntuDualPilotAgent(
                 planner_url=pa.pilot_planner_url,
                 planner_model=pa.pilot_planner_model,
+                planner_vision=pa.pilot_planner_vision,
+                planner_max_edge=pa.pilot_planner_max_edge,
                 grounder_url=pa.pilot_url,
                 grounder_model=pa.pilot_model,
                 ground_mode=pa.pilot_ground,
@@ -161,7 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.argv = [sys.argv[0], *rest]
     args = osworld_run.config()
     if pa.pilot_planner_url:
-        args.model = f"obuntu-dual-{pa.pilot_planner_model}-{pa.pilot_model}-ground-{pa.pilot_ground}"
+        vis = "-vl" if pa.pilot_planner_vision else ""
+        args.model = f"obuntu-dual-{pa.pilot_planner_model}{vis}-{pa.pilot_model}-ground-{pa.pilot_ground}"
     else:
         args.model = f"obuntu-pilot-{pa.pilot_model}-ground-{pa.pilot_ground}"   # names the result folder
     out = pathlib.Path(args.result_dir, args.action_space, args.observation_type, args.model)
