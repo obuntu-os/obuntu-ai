@@ -154,6 +154,28 @@ class GenCortexTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gc.load_eval_instructions([empty_dir])
 
+    def test_discovery_first_and_offline_episodes(self):
+        rng = random.Random(99)
+        seen = {"find": False, "dconf": False, "vlcrc": False, "fill_down": False}
+        for _ in range(300):
+            for row in gc._gen_os_terminal_episode(rng, "train"):
+                _, obj = _extract_think_and_json(row["messages"][2]["content"])
+                cmd = obj.get("cmd", "")
+                if cmd.startswith("find ~ "):
+                    seen["find"] = True
+                if "dconf dump /org/gnome/terminal/" in cmd:
+                    seen["dconf"] = True
+                if "vlcrc" in cmd:
+                    seen["vlcrc"] = True
+                    parts = shlex.split(cmd)
+                    ast.parse(parts[2])
+            for row in gc._gen_office_episode(rng, "train"):
+                _, obj = _extract_think_and_json(row["messages"][2]["content"])
+                if obj["action"] == "sequence" and any(s.get("keys") == "ctrl+d" for s in obj.get("steps", [])):
+                    seen["fill_down"] = True
+        for k, v in seen.items():
+            self.assertTrue(v, f"Missing expected discovery/offline episode: {k}")
+
 
 if __name__ == "__main__":
     unittest.main()
