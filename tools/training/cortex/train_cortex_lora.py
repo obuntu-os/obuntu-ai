@@ -82,6 +82,32 @@ def step_lr(step: int, total_steps: int, warmup: int, peak_lr: float) -> float:
     return peak_lr * 0.1 + 0.9 * peak_lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
 
+def assistant_only_ce_loss(model, ids, mask, lbl):
+    """Exact causal LM cross-entropy running `lm_head` only on non-masked label tokens.
+
+    Mathematically identical to full-sequence `cross_entropy(ignore_index=-100)` while
+    cutting peak logits VRAM ~10-20x on assistant-masked datasets where ~90% of tokens are prompt.
+    Falls back to `model(..., labels=lbl).loss` for models without `(model, lm_head)` attributes.
+    """
+    import torch.nn.functional as F
+
+    base_causal = model.get_base_model() if hasattr(model, "get_base_model") else model
+    backbone = getattr(base_causal, "model", None)
+    lm_head = getattr(base_causal, "lm_head", None)
+    if backbone is None or lm_head is None:
+        return model(input_ids=ids, attention_mask=mask, labels=lbl).loss
+
+    out = backbone(input_ids=ids, attention_mask=mask, use_cache=False)
+    hidden = out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
+    shift_h = hidden[:, :-1, :]
+    shift_y = lbl[:, 1:]
+    keep = shift_y != -100
+    if not bool(keep.any()):
+        return shift_h.sum() * 0.0
+    logits = lm_head(shift_h[keep]).float()
+    return F.cross_entropy(logits, shift_y[keep])
+
+
 def train_epochs(
     model,
     opt,
@@ -132,7 +158,7 @@ def train_epochs(
                 lbl = torch.tensor(lbl_l, dtype=torch.long, device=device)
                 scale_w = len(mb) / float(group_n)
                 with torch.amp.autocast("cuda", dtype=dtype, enabled=use_amp):
-                    raw_loss = model(input_ids=ids, attention_mask=mask, labels=lbl).loss
+                    raw_loss = assistant_only_ce_loss(model, ids, mask, lbl)
                     loss = raw_loss * scale_w
                 if scaler is not None and scaler.is_enabled():
                     scaler.scale(loss).backward()
@@ -178,11 +204,12 @@ def eval_loss(model, tok, dev_rows: list[dict[str, Any]], max_len: int, device, 
             if enc is None:
                 continue
             ids = torch.tensor([enc["input_ids"]], dtype=torch.long, device=device)
+            mask = torch.ones_like(ids)
             lbl = torch.tensor([enc["labels"]], dtype=torch.long, device=device)
             with torch.amp.autocast("cuda", dtype=dtype, enabled=use_amp):
-                out = model(input_ids=ids, labels=lbl)
-            n_t = int((lbl != -100).sum().item())
-            tot_loss += float(out.loss.item()) * n_t
+                loss = assistant_only_ce_loss(model, ids, mask, lbl)
+            n_t = int((lbl[:, 1:] != -100).sum().item())
+            tot_loss += float(loss.item()) * n_t
             tot_tok += n_t
     model.train()
     return tot_loss / max(1, tot_tok)
@@ -305,7 +332,17 @@ def main(argv: list[str] | None = None) -> int:
     encoded = [e for r in train_rows if (e := encode_chat(tok, r["messages"], args.max_len)) is not None]
     print(f"Encoded {len(encoded)}/{len(train_rows)} train examples (max_len={args.max_len})", flush=True)
 
-    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.01)
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if args.qlora:
+        try:
+            import bitsandbytes as bnb
+
+            opt = bnb.optim.PagedAdamW8bit(trainable, lr=args.lr, weight_decay=0.01)
+            print("Using bitsandbytes PagedAdamW8bit optimizer", flush=True)
+        except Exception:
+            opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.01)
+    else:
+        opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and dtype == torch.float16))
 
     base_val = eval_loss(model, tok, dev_rows, args.max_len, device, dtype)
