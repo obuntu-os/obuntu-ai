@@ -120,6 +120,9 @@ def keep_vm_local(provider_cls=None, network: str = "") -> None:
 
     def init(self, *a, **kw):
         orig_init(self, *a, **kw)
+        api = getattr(self.client, "api", None)
+        if api is not None:
+            api.timeout = max(300, int(getattr(api, "timeout", 60) or 60))
         run = self.client.containers.run
 
         def local_run(image, *ra, **rk):

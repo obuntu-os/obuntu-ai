@@ -540,6 +540,24 @@ class NativeOwlAndTimeoutsTests(unittest.TestCase):
         self.assertEqual(calls[2][2]["timeout"], 25.0)
         self.assertIs(fake_mod.requests.exceptions.ReadTimeout, TimeoutError)
 
+    def test_keep_vm_local_raises_docker_client_timeout(self):
+        import types
+        import run_pilot as rp
+
+        class FakeProvider:
+            def __init__(self):
+                self.client = types.SimpleNamespace(
+                    api=types.SimpleNamespace(timeout=60),
+                    containers=types.SimpleNamespace(run=lambda *a, **k: (a, k)),
+                )
+
+            def _get_available_port(self, start):
+                return start
+
+        rp.keep_vm_local(FakeProvider)
+        prov = FakeProvider()
+        self.assertEqual(prov.client.api.timeout, 300)
+
 
 if __name__ == "__main__":
     unittest.main()
