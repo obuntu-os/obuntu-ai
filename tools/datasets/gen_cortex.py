@@ -21,6 +21,7 @@ import json
 import pathlib
 import random
 import re
+import shlex
 from typing import Any
 
 # Kept byte-compatible with tools/bench/osworld/dual_pilot.py PLANNER_SYSTEM
@@ -105,17 +106,54 @@ VSCODE_SETTINGS = [
     ("insert final newline on save", "files.insertFinalNewline", True),
 ]
 CHROME_EXTS = ["Dark Reader", "JSON Formatter", "uBlock Lite", "React DevTools", "Markdown Viewer"]
-SHORTCUT_ACTIONS = [
-    ("save the current document", "ctrl+s", "Save document"),
-    ("open Find and Replace", "ctrl+h", "Open Find and Replace"),
-    ("select all text and copy it", "ctrl+a", "Select all"),
-    ("undo the previous edit", "ctrl+z", "Undo last edit"),
-    ("open a new browser tab", "ctrl+t", "Open new tab"),
-    ("focus the browser address bar", "ctrl+l", "Focus address bar"),
-    ("close the active tab", "ctrl+w", "Close current tab"),
-    ("zoom in on the page", "ctrl+plus", "Zoom in"),
-    ("open the file save-as dialog", "ctrl+shift+s", "Open Save As"),
-]
+APP_SHORTCUTS: dict[str, list[tuple[str, str | list[dict[str, Any]], str]]] = {
+    "Firefox": [
+        ("open a new browser tab", "ctrl+t", "Open new tab"),
+        ("focus the browser address bar", "ctrl+l", "Focus address bar"),
+        ("close the active tab", "ctrl+w", "Close current tab"),
+        ("zoom in on the page", "ctrl+plus", "Zoom in"),
+        ("reload the current page", "ctrl+r", "Reload page"),
+    ],
+    "LibreOffice Writer": [
+        ("save the current document", "ctrl+s", "Save document"),
+        ("open Find and Replace", "ctrl+h", "Open Find and Replace"),
+        ("select all text and copy it", [{"action": "key", "keys": "ctrl+a"}, {"action": "key", "keys": "ctrl+c"}], "Select all text and copy it"),
+        ("undo the previous edit", "ctrl+z", "Undo last edit"),
+        ("open the file save-as dialog", "ctrl+shift+s", "Open Save As"),
+    ],
+    "Text Editor": [
+        ("save the current document", "ctrl+s", "Save document"),
+        ("open Find and Replace", "ctrl+h", "Open Find and Replace"),
+        ("select all text and copy it", [{"action": "key", "keys": "ctrl+a"}, {"action": "key", "keys": "ctrl+c"}], "Select all text and copy it"),
+        ("undo the previous edit", "ctrl+z", "Undo last edit"),
+        ("open the file save-as dialog", "ctrl+shift+s", "Open Save As"),
+    ],
+    "VS Code": [
+        ("save the current file", "ctrl+s", "Save file"),
+        ("open Find and Replace", "ctrl+h", "Open Find and Replace"),
+        ("select all text and copy it", [{"action": "key", "keys": "ctrl+a"}, {"action": "key", "keys": "ctrl+c"}], "Select all text and copy it"),
+        ("undo the previous edit", "ctrl+z", "Undo last edit"),
+        ("open Quick Open file search", "ctrl+p", "Open Quick Open"),
+        ("open the Command Palette", "ctrl+shift+p", "Open Command Palette"),
+    ],
+    "VLC Media Player": [
+        ("toggle playback pause", "space", "Toggle play/pause"),
+        ("mute or unmute audio", "m", "Toggle mute"),
+        ("toggle fullscreen playback", "f", "Toggle fullscreen"),
+        ("open VLC Preferences", "ctrl+p", "Open VLC Preferences"),
+    ],
+    "GIMP": [
+        ("save the current XCF image", "ctrl+s", "Save GIMP project"),
+        ("open the Export As dialog", "ctrl+shift+e", "Open Export As"),
+        ("undo the previous edit", "ctrl+z", "Undo last edit"),
+        ("open the file save-as dialog", "ctrl+shift+s", "Open Save As"),
+    ],
+}
+
+
+def _py_cmd(code: str) -> str:
+    """Wrap a valid Python one-liner in a shell-safe `python3 -c ...` command."""
+    return f"python3 -c {shlex.quote(code)}"
 
 
 def _fmt_user_prompt(
@@ -271,7 +309,7 @@ def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, A
         out.append(_make_sample("os_terminal", goal, u2, f"gsettings get printed {val} with EXIT=0, confirming the setting persisted.", a2))
 
     elif kind == "csv_filter":
-        fn = rng.choice(FILES_CSV)
+        fn = f"{proj}_{rng.choice(FILES_CSV)}"
         col = rng.choice(["status", "region", "department", "tier"])
         keep = rng.choice(["approved", "active", "north", "core"])
         out_fn = fn.replace(".csv", f"_{keep}.csv")
@@ -280,13 +318,14 @@ def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, A
             goal, 1, None, None, None,
             "Ubuntu desktop showing Files window in the background.", [], _desktop_base_zones(rng),
         )
-        py = (
-            f"python3 -c \"import csv,os; p=os.path.expanduser('~/{d}/{fn}'); "
-            f"q=os.path.expanduser('~/{d}/{out_fn}'); "
-            f"r=list(csv.DictReader(open(p,newline=''))); "
-            f"keep=[x for x in r if x.get('{col}','').strip().lower()=='{keep}']; "
-            f"w=csv.DictWriter(open(q,'w',newline=''),fieldnames=r[0].keys()); w.writeheader(); w.writerows(keep); "
-            f"print('KEPT',len(keep),'OF',len(r))\""
+        src_p = f"~/{d}/{fn}"
+        dst_p = f"~/{d}/{out_fn}"
+        py = _py_cmd(
+            f"import csv, os; p = os.path.expanduser({src_p!r}); q = os.path.expanduser({dst_p!r}); "
+            f"r = list(csv.DictReader(open(p, newline=''))); "
+            f"keep = [x for x in r if x.get({col!r}, '').strip().lower() == {keep!r}]; "
+            f"w = csv.DictWriter(open(q, 'w', newline=''), fieldnames=r[0].keys()); "
+            f"w.writeheader(); w.writerows(keep); print('KEPT', len(keep), 'OF', len(r))"
         )
         sg1 = [f"[ACTIVE] Filter {fn} by {col}=={keep} into {out_fn}", "[TODO] Confirm row count and EXIT=0"]
         a1 = {
@@ -295,39 +334,45 @@ def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, A
             "open_new": True,
             "say": f"Filter {fn} with Python csv module",
             "subgoals": sg1,
-            "facts": {"input": f"~/{d}/{fn}", "output": f"~/{d}/{out_fn}"},
+            "facts": {"input": src_p, "output": dst_p},
         }
         out.append(_make_sample("os_terminal", goal, u1, "CSV filtering is exact and fast with Python's csv module in terminal, preserving headers cleanly.", a1))
 
         u2 = _fmt_user_prompt(
-            goal, 2, sg1, {"input": f"~/{d}/{fn}", "output": f"~/{d}/{out_fn}"}, None,
+            goal, 2, sg1, {"input": src_p, "output": dst_p}, None,
             "GNOME Terminal shows `KEPT 14 OF 52` and `EXIT=0`.",
             ["Step 1: run_in_terminal", "Verify: screen changed (19.0% pixels)."],
             {"MAIN AREA": ["o1 text 'KEPT 14 OF 52' @ (260,240)", "o2 text 'EXIT=0' @ (260,280)"]},
         )
         a2 = {
             "action": "done",
-            "say": f"Saved 14 matching rows to ~/{d}/{out_fn} (EXIT=0).",
+            "say": f"Saved 14 matching rows to {dst_p} (EXIT=0).",
             "subgoals": [f"[DONE] Filter {fn} by {col}=={keep} into {out_fn}", "[DONE] Confirm row count and EXIT=0"],
         }
         out.append(_make_sample("os_terminal", goal, u2, "Python printed KEPT 14 OF 52 with EXIT=0, verifying the filtered CSV was written.", a2))
 
     elif kind == "json_edit":
         key = rng.choice(["port", "log_level", "max_workers", "theme", "timeout_sec"])
-        val_map = {"port": "9090", "log_level": "\"info\"", "max_workers": "4", "theme": "\"slate\"", "timeout_sec": "45"}
+        val_map: dict[str, Any] = {
+            "port": rng.choice([8080, 9090, 9443]),
+            "log_level": rng.choice(["info", "debug", "warn"]),
+            "max_workers": rng.choice([2, 4, 8]),
+            "theme": rng.choice(["slate", "nord", "carbon"]),
+            "timeout_sec": rng.choice([30, 45, 60]),
+        }
         val = val_map[key]
         cfg = f"~/{d}/{proj}/config.json"
-        goal = f"Update {cfg} so that `{key}` is set to {val}, keeping all other keys intact."
+        goal = f"Update {cfg} so that `{key}` is set to {json.dumps(val)}, keeping all other keys intact."
         u1 = _fmt_user_prompt(goal, 1, None, None, None, "Desktop visible.", [], _desktop_base_zones(rng))
-        cmd = (
-            f"python3 -c \"import json,os; p=os.path.expanduser('{cfg}'); "
-            f"d=json.load(open(p)); d['{key}']={val}; "
-            f"json.dump(d,open(p,'w'),indent=2); print(d['{key}'])\""
+        cmd = _py_cmd(
+            f"import json, os; p = os.path.expanduser({cfg!r}); "
+            f"d = json.load(open(p)); d[{key!r}] = {val!r}; "
+            f"json.dump(d, open(p, 'w'), indent=2); print(d[{key!r}])"
         )
         sg1 = [f"[ACTIVE] Update {key} in {cfg}", "[TODO] Verify updated JSON"]
         a1 = {
             "action": "run_in_terminal", "cmd": cmd, "open_new": True,
-            "say": f"Set {key}={val} in {cfg}", "subgoals": sg1, "facts": {"config": cfg},
+            "say": f"Set {key}={json.dumps(val)} in {cfg}", "subgoals": sg1, "facts": {"config": cfg},
         }
         out.append(_make_sample("os_terminal", goal, u1, "Editing JSON with Python preserves valid syntax and all other keys.", a1))
 
@@ -357,7 +402,7 @@ def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, A
         out.append(_make_sample("os_terminal", goal, u1, "Permissions and symlinks belong directly in terminal with chmod and ln -sf.", a1))
 
     else:  # ffmpeg_convert
-        src = rng.choice(FILES_MEDIA)
+        src = f"{proj}_{rng.choice(FILES_MEDIA)}"
         dst = src.rsplit(".", 1)[0] + ".mp3"
         goal = f"Extract the audio track from ~/Videos/{src} and save it as ~/Music/{dst}."
         u1 = _fmt_user_prompt(goal, 1, None, None, None, "Desktop visible.", [], _desktop_base_zones(rng))
@@ -376,15 +421,15 @@ def _gen_office_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
     """Generate LibreOffice Calc/Writer/Impress + PDF workflows (both terminal-safe reload and GUI)."""
     out: list[dict[str, Any]] = []
     kind = rng.choice(["calc_openpyxl_close_first", "calc_gui_formula", "writer_pdf_export", "impress_pptx_python"])
-    fn_xlsx = rng.choice(FILES_XLSX)
-    fn_doc = rng.choice(FILES_DOC)
+    proj = rng.choice(PROJECTS)
+    fn_xlsx = f"{proj}_{rng.choice(FILES_XLSX)}"
+    fn_doc = f"{proj}_{rng.choice(FILES_DOC)}"
     d = rng.choice(["Desktop", "Documents", "Reports"])
-    if split == "dev":
-        fn_xlsx = "dev_" + fn_xlsx
 
     if kind == "calc_openpyxl_close_first":
         col_name = rng.choice(["Total", "Net", "Margin", "Delta"])
-        goal = f"In ~/{d}/{fn_xlsx} (currently open in LibreOffice Calc), add a '{col_name}' column in column E summing B:D for every data row and save the workbook."
+        wb_path = f"~/{d}/{fn_xlsx}"
+        goal = f"In {wb_path} (currently open in LibreOffice Calc), add a '{col_name}' column in column E summing B:D for every data row and save the workbook."
         # Step 1: Close LibreOffice first so GUI doesn't clobber our file edit!
         u1 = _fmt_user_prompt(
             goal, 1, None, None, None,
@@ -396,8 +441,8 @@ def _gen_office_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
             },
         )
         sg1 = [
-            f"[ACTIVE] Close LibreOffice Calc cleanly so file edits are not overwritten",
-            f"[TODO] Add '{col_name}' SUM(B:D) formulas to ~/{d}/{fn_xlsx} via openpyxl",
+            "[ACTIVE] Close LibreOffice Calc cleanly so file edits are not overwritten",
+            f"[TODO] Add '{col_name}' SUM(B:D) formulas to {wb_path} via openpyxl",
             "[TODO] Verify saved workbook",
         ]
         a1 = {
@@ -405,27 +450,27 @@ def _gen_office_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
             "keys": "ctrl+q",
             "say": "Close LibreOffice Calc before editing the file on disk",
             "subgoals": sg1,
-            "facts": {"workbook": f"~/{d}/{fn_xlsx}", "new_col": col_name},
+            "facts": {"workbook": wb_path, "new_col": col_name},
         }
         out.append(_make_sample("office", goal, u1, f"{fn_xlsx} is currently open in LibreOffice Calc. Closing it cleanly first prevents the GUI from overwriting our openpyxl changes.", a1))
 
         # Step 2: Run openpyxl script in terminal
         u2 = _fmt_user_prompt(
-            goal, 2, sg1, {"workbook": f"~/{d}/{fn_xlsx}", "new_col": col_name}, None,
+            goal, 2, sg1, {"workbook": wb_path, "new_col": col_name}, None,
             "LibreOffice Calc closed; Ubuntu desktop is visible.",
             ["Step 1: key ctrl+q", "Verify: screen changed (82.3% pixels)."],
             _desktop_base_zones(rng),
         )
         sg2 = [
             "[DONE] Close LibreOffice Calc cleanly so file edits are not overwritten",
-            f"[ACTIVE] Add '{col_name}' SUM(B:D) formulas to ~/{d}/{fn_xlsx} via openpyxl",
+            f"[ACTIVE] Add '{col_name}' SUM(B:D) formulas to {wb_path} via openpyxl",
             "[TODO] Verify saved workbook",
         ]
-        cmd = (
-            f"python3 -c \"import openpyxl,os; p=os.path.expanduser('~/{d}/{fn_xlsx}'); "
-            f"wb=openpyxl.load_workbook(p); ws=wb.active; ws['E1']='{col_name}'; "
-            f"[ws.__setitem__(f'E{{r}}', f'=SUM(B{{r}}:D{{r}})') for r in range(2, ws.max_row+1)]; "
-            f"wb.save(p); print('ROWS', ws.max_row, 'E1', ws['E1'].value, 'E2', ws['E2'].value)\""
+        cmd = _py_cmd(
+            f"import openpyxl, os; p = os.path.expanduser({wb_path!r}); "
+            f"wb = openpyxl.load_workbook(p); ws = wb.active; ws['E1'] = {col_name!r}; "
+            f"[ws.__setitem__(f'E{{r}}', f'=SUM(B{{r}}:D{{r}})') for r in range(2, ws.max_row + 1)]; "
+            f"wb.save(p); print('ROWS', ws.max_row, 'E1', ws['E1'].value, 'E2', ws['E2'].value)"
         )
         a2 = {
             "action": "run_in_terminal",
@@ -476,12 +521,13 @@ def _gen_office_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
 
     else:  # impress_pptx_python
         title = rng.choice(["Q4 Roadmap", "Architecture Overview", "Release Summary", "Security Audit"])
-        goal = f"Change the title on slide 1 of ~/{d}/pitch_deck.pptx to '{title}' and save it."
+        pptx_path = f"~/{d}/{proj}_pitch_deck.pptx"
+        goal = f"Change the title on slide 1 of {pptx_path} to '{title}' and save it."
         u1 = _fmt_user_prompt(goal, 1, None, None, None, "Desktop visible.", [], _desktop_base_zones(rng))
-        cmd = (
-            f"python3 -c \"from pptx import Presentation; import os; p=os.path.expanduser('~/{d}/pitch_deck.pptx'); "
-            f"prs=Presentation(p); prs.slides[0].shapes.title.text='{title}'; prs.save(p); "
-            f"print('TITLE:', prs.slides[0].shapes.title.text)\""
+        cmd = _py_cmd(
+            f"from pptx import Presentation; import os; p = os.path.expanduser({pptx_path!r}); "
+            f"prs = Presentation(p); prs.slides[0].shapes.title.text = {title!r}; prs.save(p); "
+            f"print('TITLE:', prs.slides[0].shapes.title.text)"
         )
         a1 = {
             "action": "run_in_terminal", "cmd": cmd, "open_new": True,
@@ -551,30 +597,63 @@ def _gen_browser_episode(rng: random.Random, split: str) -> list[dict[str, Any]]
         priority = rng.choice(["Low", "Medium", "High", "Urgent"])
         goal = f"Create a new item titled '{title}' assigned to '{assignee}' (priority {priority}) on {site_name} and click Save."
         y_off = rng.randint(-20, 40)
+        step1 = rng.randint(1, 4)
         u1 = _fmt_user_prompt(
-            goal, rng.randint(1, 4), None, {"site": site_name, "priority": priority}, None,
-            f"{site_name} New Item dialog is open with empty Title and Assignee fields and a Save button.",
+            goal, step1, None, {"site": site_name, "priority": priority}, None,
+            f"{site_name} New Item dialog is open with empty Title, Assignee, and Priority fields and a Save button.",
             [f"Step 1: clicked New Item on {site_name}"],
             {
                 "MAIN AREA": [
-                    f"e1 entry 'Title' @ (640,{320 + y_off})",
-                    f"e2 entry 'Assignee' @ (640,{400 + y_off})",
-                    f"e3 button 'Save' @ (820,{520 + y_off})",
-                    f"e4 button 'Cancel' @ (720,{520 + y_off})",
+                    f"e1 entry 'Title' @ (640,{300 + y_off})",
+                    f"e2 entry 'Assignee' @ (640,{370 + y_off})",
+                    f"e3 combobox 'Priority' @ (640,{440 + y_off})",
+                    f"e4 button 'Save' @ (820,{520 + y_off})",
+                    f"e5 button 'Cancel' @ (720,{520 + y_off})",
                 ],
             },
         )
+        sg1 = [
+            f"[ACTIVE] Fill Title, Assignee, and Priority ({priority})",
+            "[TODO] Click Save",
+            "[TODO] Verify item appears in list",
+        ]
         a1 = {
             "action": "sequence",
             "steps": [
                 {"action": "type", "element_id": "e1", "text": title, "clear": True, "submit": False},
                 {"action": "type", "element_id": "e2", "text": assignee, "clear": True, "submit": False},
-                {"action": "click", "element_id": "e3"},
+                {"action": "type", "element_id": "e3", "text": priority, "clear": True, "submit": True},
             ],
-            "say": f"Fill Title='{title}', Assignee='{assignee}', and click Save",
-            "subgoals": ["[ACTIVE] Fill form fields and submit", "[TODO] Verify item appears in list"],
+            "say": f"Fill Title='{title}', Assignee='{assignee}', and Priority='{priority}'",
+            "subgoals": sg1,
         }
-        out.append(_make_sample("browser", goal, u1, "All three form controls (e1, e2, e3) have exact AT-SPI2 IDs, so batch them in one sequence.", a1))
+        out.append(_make_sample("browser", goal, u1, "Fill all three requested fields (Title e1, Assignee e2, Priority e3) in one 3-step sequence, then click Save next turn.", a1))
+
+        u2 = _fmt_user_prompt(
+            goal, step1 + 1, sg1, {"site": site_name, "priority": priority}, None,
+            f"{site_name} New Item dialog shows Title='{title}', Assignee='{assignee}', Priority='{priority}', ready to Save.",
+            [f"Step {step1}: filled Title, Assignee, and Priority", "Verify: screen changed (11.3% pixels)."],
+            {
+                "MAIN AREA": [
+                    f"e1 entry 'Title' @ (640,{300 + y_off})",
+                    f"e2 entry 'Assignee' @ (640,{370 + y_off})",
+                    f"e3 combobox 'Priority' @ (640,{440 + y_off})",
+                    f"e4 button 'Save' @ (820,{520 + y_off})",
+                    f"e5 button 'Cancel' @ (720,{520 + y_off})",
+                ],
+            },
+        )
+        a2 = {
+            "action": "click",
+            "element_id": "e4",
+            "say": "Click Save to submit the new item",
+            "subgoals": [
+                f"[DONE] Fill Title, Assignee, and Priority ({priority})",
+                "[ACTIVE] Click Save",
+                "[TODO] Verify item appears in list",
+            ],
+        }
+        out.append(_make_sample("browser", goal, u2, "Title, Assignee, and Priority are all populated; click Save (e4) to create the item.", a2))
 
     elif kind == "scroll_to_button":
         btn = rng.choice(["Export JSON", "Download CSV", "Reset Defaults", "Delete Cache", "Save Preferences", "Show API Key", "Import Settings", "Confirm Order"])
@@ -649,11 +728,11 @@ def _gen_dev_creative_episode(rng: random.Random, split: str) -> list[dict[str, 
             [],
             {"TOP BAR": ["e1 button 'File' @ (40,36)", "e2 button 'Edit' @ (82,36)"], "LEFT SIDEBAR": ["e3 button 'Explorer' @ (24,110)", "e4 button 'Manage' @ (24,1020)"]},
         )
-        cmd = (
-            f"python3 -c \"import json,os; p=os.path.expanduser('~/.config/Code/User/settings.json'); "
-            f"os.makedirs(os.path.dirname(p),exist_ok=True); "
-            f"d=json.load(open(p)) if os.path.exists(p) else {{}}; d[{json.dumps(key)}]={json.dumps(val)}; "
-            f"json.dump(d,open(p,'w'),indent=4); print(p, d[{json.dumps(key)}])\""
+        cmd = _py_cmd(
+            "import json, os; p = os.path.expanduser('~/.config/Code/User/settings.json'); "
+            "os.makedirs(os.path.dirname(p), exist_ok=True); "
+            "d = json.load(open(p)) if os.path.exists(p) else {}; "
+            f"d[{key!r}] = {val!r}; json.dump(d, open(p, 'w'), indent=4); print(p, d[{key!r}])"
         )
         a1 = {
             "action": "run_in_terminal",
@@ -669,17 +748,19 @@ def _gen_dev_creative_episode(rng: random.Random, split: str) -> list[dict[str, 
         img = f"{proj}_{rng.randint(1, 50)}_{rng.choice(FILES_IMG)}"
         w, h = rng.choice([(800, 600), (1024, 768), (640, 480), (1280, 720), (512, 512)])
         out_img = img.rsplit(".", 1)[0] + f"_{w}x{h}.png"
-        goal = f"Resize ~/Pictures/{img} to {w}x{h} pixels and save it as ~/Pictures/{out_img}."
+        src_img = f"~/Pictures/{img}"
+        dst_img = f"~/Pictures/{out_img}"
+        goal = f"Resize {src_img} to {w}x{h} pixels and save it as {dst_img}."
         u1 = _fmt_user_prompt(goal, 1, None, None, None, "Desktop visible.", [], _desktop_base_zones(rng))
-        cmd = (
-            f"python3 -c \"from PIL import Image; import os; "
-            f"im=Image.open(os.path.expanduser('~/Pictures/{img}')).resize(({w},{h}), Image.Resampling.LANCZOS); "
-            f"out=os.path.expanduser('~/Pictures/{out_img}'); im.save(out); print(im.size, out)\""
+        cmd = _py_cmd(
+            f"from PIL import Image; import os; "
+            f"im = Image.open(os.path.expanduser({src_img!r})).resize(({w}, {h}), Image.Resampling.LANCZOS); "
+            f"out = os.path.expanduser({dst_img!r}); im.save(out); print(im.size, out)"
         )
         a1 = {
             "action": "run_in_terminal", "cmd": cmd, "open_new": True,
             "say": f"Resize {img} to {w}x{h} and save as {out_img}",
-            "subgoals": [f"[ACTIVE] Resize ~/Pictures/{img} -> {out_img}", "[TODO] Confirm saved dimensions"],
+            "subgoals": [f"[ACTIVE] Resize {src_img} -> {out_img}", "[TODO] Confirm saved dimensions"],
         }
         out.append(_make_sample("dev_creative", goal, u1, "Exact pixel resizing with PIL LANCZOS in terminal avoids GIMP export dialog pitfalls.", a1))
 
@@ -702,8 +783,8 @@ def _gen_dev_creative_episode(rng: random.Random, split: str) -> list[dict[str, 
         out.append(_make_sample("dev_creative", goal, u1, f"Desktop icons on Ubuntu GNOME require double_click, never single click. Double-click o1 ({fn}).", a1))
 
     elif kind == "vlc_hotkey":
-        desc, keys, say = rng.choice(SHORTCUT_ACTIONS)
-        app_name = rng.choice(["LibreOffice Writer", "VS Code", "Firefox", "Text Editor", "VLC Media Player", "GIMP"])
+        app_name = rng.choice(list(APP_SHORTCUTS.keys()))
+        desc, keys_or_steps, say = rng.choice(APP_SHORTCUTS[app_name])
         goal = f"In {app_name} ({proj}), use the keyboard shortcut to {desc}."
         u1 = _fmt_user_prompt(
             goal, rng.randint(1, 5), None, {"active_app": app_name}, None,
@@ -711,11 +792,21 @@ def _gen_dev_creative_episode(rng: random.Random, split: str) -> list[dict[str, 
             [],
             {"TOP BAR": ["e1 button 'File' @ (35,40)", "e2 button 'Edit' @ (80,40)"], "MAIN AREA": [f"e3 document '{app_name}' @ (960,540)"]},
         )
-        a1 = {
-            "action": "key", "keys": keys, "say": say,
-            "subgoals": [f"[ACTIVE] Press {keys} to {desc}", "[TODO] Verify effect"],
-        }
-        out.append(_make_sample("dev_creative", goal, u1, f"Pressing {keys} executes '{desc}' directly without hunting through menus.", a1))
+        if isinstance(keys_or_steps, list):
+            a1 = {
+                "action": "sequence",
+                "steps": keys_or_steps,
+                "say": say,
+                "subgoals": [f"[ACTIVE] Run shortcut sequence to {desc}", "[TODO] Verify effect"],
+            }
+            think = f"Executing '{desc}' in {app_name} needs two keystrokes in order, so batch them in one sequence."
+        else:
+            a1 = {
+                "action": "key", "keys": keys_or_steps, "say": say,
+                "subgoals": [f"[ACTIVE] Press {keys_or_steps} to {desc}", "[TODO] Verify effect"],
+            }
+            think = f"Pressing {keys_or_steps} in {app_name} executes '{desc}' directly without hunting through menus."
+        out.append(_make_sample("dev_creative", goal, u1, think, a1))
 
     else:  # thunderbird_compose
         to_addr = rng.choice(EMAILS)
@@ -882,13 +973,36 @@ def _ngrams(s: str, n: int = 8) -> set[str]:
     return {" ".join(toks[i : i + n]) for i in range(len(toks) - n + 1)}
 
 
+def _extract_goal_texts(obj: Any) -> list[str]:
+    """Extract all string instructions/goals from a dict or list (including list-valued `goal` fields)."""
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for field in ("instruction", "goal", "goals"):
+            val = obj.get(field)
+            if isinstance(val, str) and val.strip():
+                out.append(val)
+            elif isinstance(val, list):
+                for item in val:
+                    if isinstance(item, str) and item.strip():
+                        out.append(item)
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_extract_goal_texts(item))
+    return out
+
+
 def load_eval_instructions(paths: list[pathlib.Path]) -> tuple[set[str], set[str]]:
     exact: set[str] = set()
     grams: set[str] = set()
     for p in paths:
         if not p.exists():
-            continue
-        files = list(p.rglob("*.json")) if p.is_dir() else [p]
+            raise ValueError(f"Evaluation decontamination source does not exist: {p}")
+        files = (
+            [f for f in sorted(p.rglob("*")) if f.is_file() and f.suffix in (".json", ".jsonl")]
+            if p.is_dir()
+            else [p]
+        )
+        loaded_from_source = 0
         for f in files:
             try:
                 raw = f.read_text(encoding="utf-8", errors="ignore")
@@ -896,20 +1010,19 @@ def load_eval_instructions(paths: list[pathlib.Path]) -> tuple[set[str], set[str
                     for ln in raw.splitlines():
                         if not ln.strip():
                             continue
-                        obj = json.loads(ln)
-                        txt = obj.get("instruction") or obj.get("goal") or ""
-                        if txt:
+                        for txt in _extract_goal_texts(json.loads(ln)):
                             exact.add(_normalize_text(txt))
                             grams |= _ngrams(txt)
+                            loaded_from_source += 1
                 else:
-                    obj = json.loads(raw)
-                    if isinstance(obj, dict):
-                        txt = obj.get("instruction") or obj.get("goal") or ""
-                        if isinstance(txt, str) and txt:
-                            exact.add(_normalize_text(txt))
-                            grams |= _ngrams(txt)
+                    for txt in _extract_goal_texts(json.loads(raw)):
+                        exact.add(_normalize_text(txt))
+                        grams |= _ngrams(txt)
+                        loaded_from_source += 1
             except Exception:
                 continue
+        if loaded_from_source == 0:
+            raise ValueError(f"Evaluation decontamination source yielded zero usable goals/instructions: {p}")
     return exact, grams
 
 
@@ -938,35 +1051,51 @@ def generate_dataset(
     ]
     fns, weights = zip(*generators)
 
-    def build_split(target_n: int, split: str, split_seed: int) -> tuple[list[dict[str, Any]], int]:
+    def build_split(
+        target_n: int,
+        split: str,
+        split_seed: int,
+        forbidden_goals: set[str],
+    ) -> tuple[list[dict[str, Any]], set[str], int]:
         rng = random.Random(split_seed)
         rows: list[dict[str, Any]] = []
+        used_goals: set[str] = set()
         seen_hashes: set[str] = set()
         dropped_contam = 0
         attempts = 0
-        while len(rows) < target_n and attempts < target_n * 8:
+        while len(rows) < target_n and attempts < max(target_n * 12, 500):
             attempts += 1
             fn = rng.choices(fns, weights=weights, k=1)[0]
             ep = fn(rng, split)
+            if not ep:
+                continue
+            ep_goals = {_normalize_text(r["goal"]) for r in ep}
+            if ep_goals & forbidden_goals:
+                continue
+            if any(is_contaminated(r["goal"], eval_exact, eval_grams) for r in ep):
+                dropped_contam += len(ep)
+                continue
+            added_any = False
             for row in ep:
-                if is_contaminated(row["goal"], eval_exact, eval_grams):
-                    dropped_contam += 1
-                    continue
                 h = hashlib.sha256((row["messages"][1]["content"] + row["messages"][2]["content"]).encode()).hexdigest()[:16]
                 if h in seen_hashes:
                     continue
                 seen_hashes.add(h)
                 rows.append(row)
+                used_goals.add(_normalize_text(row["goal"]))
+                added_any = True
                 if len(rows) >= target_n:
                     break
-        return rows, dropped_contam
+            if added_any:
+                used_goals |= ep_goals
+        return rows, used_goals, dropped_contam
 
-    train_rows, drop_tr = build_split(n_train, "train", seed)
-    dev_rows, drop_dv = build_split(n_dev, "dev", seed + 10007)
+    # Build dev first and reserve every dev task goal exclusively for dev before generating train,
+    # guaranteeing zero task-level overlap even when background desktop icons vary.
+    dev_rows, dev_goals, drop_dv = build_split(n_dev, "dev", seed + 10007, forbidden_goals=set())
+    train_rows, train_goals, drop_tr = build_split(n_train, "train", seed, forbidden_goals=dev_goals)
 
-    # Guarantee zero overlap between train and dev prompts
-    dev_prompts = {r["messages"][1]["content"] for r in dev_rows}
-    train_rows = [r for r in train_rows if r["messages"][1]["content"] not in dev_prompts]
+    assert dev_goals.isdisjoint(train_goals), "Task goal leaked across train/dev splits"
 
     cats: dict[str, int] = {}
     for r in train_rows:
@@ -976,6 +1105,8 @@ def generate_dataset(
         "dev_rows": len(dev_rows),
         "dropped_eval_overlap": drop_tr + drop_dv,
         "eval_exact_loaded": len(eval_exact),
+        "unique_train_goals": len(train_goals),
+        "unique_dev_goals": len(dev_goals),
         "by_category": cats,
     }
     return train_rows, dev_rows, stats

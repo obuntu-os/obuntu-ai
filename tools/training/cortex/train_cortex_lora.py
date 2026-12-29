@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import pathlib
 import random
 import re
@@ -43,12 +42,136 @@ def encode_chat(tok, messages: list[dict[str, str]], max_len: int) -> dict[str, 
     return {"input_ids": input_ids, "labels": labels}
 
 
+def iter_step_groups(
+    examples: list[dict[str, list[int]]],
+    grad_accum: int,
+    seed: int,
+) -> list[list[dict[str, list[int]]]]:
+    """Length-bucket examples into step groups of size `grad_accum` (preserving any trailing partial group)."""
+    if not examples:
+        return []
+    grad_accum = max(1, int(grad_accum))
+    order = sorted(range(len(examples)), key=lambda i: len(examples[i]["input_ids"]))
+    groups = [[examples[i] for i in order[j : j + grad_accum]] for j in range(0, len(order), grad_accum)]
+    random.Random(seed).shuffle(groups)
+    return groups
+
+
+def pad_micro_batch(
+    batch: list[dict[str, list[int]]],
+    pad_id: int,
+) -> tuple[list[list[int]], list[list[int]], list[list[int]]]:
+    """Pad a micro-batch to its local max sequence length and return (input_ids, attention_mask, labels)."""
+    max_t = max(len(ex["input_ids"]) for ex in batch)
+    ids_out: list[list[int]] = []
+    mask_out: list[list[int]] = []
+    lbl_out: list[list[int]] = []
+    for ex in batch:
+        n = len(ex["input_ids"])
+        pad_n = max_t - n
+        ids_out.append(ex["input_ids"] + [pad_id] * pad_n)
+        mask_out.append([1] * n + [0] * pad_n)
+        lbl_out.append(ex["labels"] + [-100] * pad_n)
+    return ids_out, mask_out, lbl_out
+
+
+def step_lr(step: int, total_steps: int, warmup: int, peak_lr: float) -> float:
+    if step <= warmup:
+        return peak_lr * step / max(1, warmup)
+    prog = (step - warmup) / max(1, total_steps - warmup)
+    return peak_lr * 0.1 + 0.9 * peak_lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+
+
+def train_epochs(
+    model,
+    opt,
+    encoded: list[dict[str, list[int]]],
+    *,
+    epochs: int,
+    grad_accum: int,
+    micro_bs: int,
+    pad_id: int,
+    lr: float,
+    seed: int,
+    device,
+    dtype,
+    scaler=None,
+    budget_min: float = 0.0,
+    save_fn=None,
+    save_every_steps: int = 50,
+) -> tuple[int, float, bool]:
+    """Run LoRA training over `epochs`, applying every optimizer step including the final partial group."""
+    import torch
+
+    if not encoded:
+        return 0, 0.0, False
+    steps_per_ep = math.ceil(len(encoded) / max(1, grad_accum))
+    total_steps = max(1, steps_per_ep * epochs)
+    warmup = max(1, min(total_steps, max(10, int(0.06 * total_steps))))
+    micro_bs = max(1, int(micro_bs))
+    t0 = time.time()
+    step = 0
+    paused = False
+    use_amp = device.type == "cuda" and dtype in (torch.float16, torch.bfloat16)
+
+    model.train()
+    for ep in range(epochs):
+        groups = iter_step_groups(encoded, grad_accum, seed + ep)
+        for group in groups:
+            if budget_min > 0 and (time.time() - t0) >= budget_min * 60.0:
+                paused = True
+                break
+            opt.zero_grad(set_to_none=True)
+            group_n = len(group)
+            group_loss = 0.0
+            for i in range(0, group_n, micro_bs):
+                mb = group[i : i + micro_bs]
+                ids_l, mask_l, lbl_l = pad_micro_batch(mb, pad_id)
+                ids = torch.tensor(ids_l, dtype=torch.long, device=device)
+                mask = torch.tensor(mask_l, dtype=torch.long, device=device)
+                lbl = torch.tensor(lbl_l, dtype=torch.long, device=device)
+                scale_w = len(mb) / float(group_n)
+                with torch.amp.autocast("cuda", dtype=dtype, enabled=use_amp):
+                    raw_loss = model(input_ids=ids, attention_mask=mask, labels=lbl).loss
+                    loss = raw_loss * scale_w
+                if scaler is not None and scaler.is_enabled():
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
+                group_loss += float(raw_loss.detach().item()) * scale_w
+            step += 1
+            lr_now = step_lr(step, total_steps, warmup, lr)
+            for pg in opt.param_groups:
+                pg["lr"] = lr_now
+            if scaler is not None and scaler.is_enabled():
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+            opt.zero_grad(set_to_none=True)
+            if step % 25 == 0 or step == total_steps:
+                print(
+                    f"[ep {ep+1}/{epochs} step {step}/{total_steps}] "
+                    f"train_loss={group_loss:.4f} lr={lr_now:.2e} elapsed={time.time()-t0:.1f}s",
+                    flush=True,
+                )
+            if save_fn is not None and save_every_steps > 0 and step % save_every_steps == 0:
+                save_fn(step)
+        if paused:
+            break
+    return step, time.time() - t0, paused
+
+
 def eval_loss(model, tok, dev_rows: list[dict[str, Any]], max_len: int, device, dtype) -> float:
     import torch
 
     model.eval()
     tot_loss = 0.0
     tot_tok = 0
+    use_amp = device.type == "cuda" and dtype in (torch.float16, torch.bfloat16)
     with torch.no_grad():
         for row in dev_rows[:200]:
             enc = encode_chat(tok, row["messages"], max_len)
@@ -56,7 +179,7 @@ def eval_loss(model, tok, dev_rows: list[dict[str, Any]], max_len: int, device, 
                 continue
             ids = torch.tensor([enc["input_ids"]], dtype=torch.long, device=device)
             lbl = torch.tensor([enc["labels"]], dtype=torch.long, device=device)
-            with torch.amp.autocast("cuda", dtype=dtype, enabled=(device.type == "cuda")):
+            with torch.amp.autocast("cuda", dtype=dtype, enabled=use_amp):
                 out = model(input_ids=ids, labels=lbl)
             n_t = int((lbl != -100).sum().item())
             tot_loss += float(out.loss.item()) * n_t
@@ -116,10 +239,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-train", type=int, default=6000)
     ap.add_argument("--max-len", type=int, default=1536)
     ap.add_argument("--grad-accum", type=int, default=16)
+    ap.add_argument("--micro-bs", type=int, default=4, help="Examples per forward micro-batch")
     ap.add_argument("--lr", type=float, default=1.5e-4)
     ap.add_argument("--lora-r", type=int, default=32)
     ap.add_argument("--lora-alpha", type=int, default=64)
     ap.add_argument("--qlora", action="store_true", help="Load 4-bit NF4 base (needed on 8 GB GPUs)")
+    ap.add_argument("--save-every-steps", type=int, default=50, help="Periodic adapter checkpoint interval (0=off)")
+    ap.add_argument("--budget-min", type=float, default=0.0, help="Stop cleanly and save after N minutes (0=unlimited)")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args(argv)
 
@@ -130,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    # Real hardware bf16 only (Ampere+ / sm_80+); T4 (sm_75) emulates bf16 very slowly.
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
     dtype = torch.bfloat16 if use_bf16 else (torch.float16 if device.type == "cuda" else torch.float32)
 
     data_dir = pathlib.Path(args.data)
@@ -147,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    load_kw: dict[str, Any] = {"torch_dtype": dtype}
+    load_kw: dict[str, Any] = {"dtype": dtype}
     if args.qlora:
         load_kw["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
@@ -178,62 +305,39 @@ def main(argv: list[str] | None = None) -> int:
     encoded = [e for r in train_rows if (e := encode_chat(tok, r["messages"], args.max_len)) is not None]
     print(f"Encoded {len(encoded)}/{len(train_rows)} train examples (max_len={args.max_len})", flush=True)
 
-    total_steps = max(1, (len(encoded) * args.epochs) // args.grad_accum)
-    warmup = max(10, int(0.06 * total_steps))
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and dtype == torch.float16))
 
     base_val = eval_loss(model, tok, dev_rows, args.max_len, device, dtype)
     print(f"[step 0] base dev_loss={base_val:.4f}", flush=True)
 
-    t0 = time.time()
-    step = 0
-    accum = 0
-    running = 0.0
-    opt.zero_grad(set_to_none=True)
-    for ep in range(args.epochs):
-        random.shuffle(encoded)
-        for ex in encoded:
-            ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=device)
-            lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=device)
-            with torch.amp.autocast("cuda", dtype=dtype, enabled=(device.type == "cuda")):
-                loss = model(input_ids=ids, labels=lbl).loss / args.grad_accum
-            if scaler.is_enabled():
-                scaler.scale(loss).backward()
-            else:
-                loss.backward()
-            running += float(loss.item()) * args.grad_accum
-            accum += 1
-            if accum >= args.grad_accum:
-                step += 1
-                if step <= warmup:
-                    lr_now = args.lr * step / warmup
-                else:
-                    prog = (step - warmup) / max(1, total_steps - warmup)
-                    lr_now = args.lr * 0.1 + 0.9 * args.lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
-                for pg in opt.param_groups:
-                    pg["lr"] = lr_now
-                if scaler.is_enabled():
-                    scaler.unscale_(opt)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    scaler.step(opt)
-                    scaler.update()
-                else:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    opt.step()
-                opt.zero_grad(set_to_none=True)
-                if step % 25 == 0 or step == total_steps:
-                    print(
-                        f"[ep {ep+1}/{args.epochs} step {step}/{total_steps}] "
-                        f"train_loss={running/accum:.4f} lr={lr_now:.2e} elapsed={time.time()-t0:.1f}s",
-                        flush=True,
-                    )
-                running = 0.0
-                accum = 0
+    adapter_dir = out_dir / "adapter"
+
+    def save_periodic(step_i: int) -> None:
+        model.save_pretrained(adapter_dir)
+        tok.save_pretrained(adapter_dir)
+        print(f"[ckpt] saved adapter at step {step_i}", flush=True)
+
+    step, elapsed, paused = train_epochs(
+        model,
+        opt,
+        encoded,
+        epochs=args.epochs,
+        grad_accum=args.grad_accum,
+        micro_bs=args.micro_bs,
+        pad_id=int(tok.pad_token_id),
+        lr=args.lr,
+        seed=args.seed,
+        device=device,
+        dtype=dtype,
+        scaler=scaler,
+        budget_min=args.budget_min,
+        save_fn=save_periodic if args.save_every_steps > 0 else None,
+        save_every_steps=args.save_every_steps,
+    )
 
     final_val = eval_loss(model, tok, dev_rows, args.max_len, device, dtype)
     gen_eval = eval_json_validity(model, tok, dev_rows, device, n_check=32)
-    adapter_dir = out_dir / "adapter"
     model.save_pretrained(adapter_dir)
     tok.save_pretrained(adapter_dir)
     metrics = {
@@ -241,10 +345,11 @@ def main(argv: list[str] | None = None) -> int:
         "train_examples": len(encoded),
         "epochs": args.epochs,
         "steps": step,
+        "paused_by_budget": paused,
         "base_dev_loss": round(base_val, 4),
         "final_dev_loss": round(final_val, 4),
         "gen_eval": gen_eval,
-        "elapsed_sec": round(time.time() - t0, 1),
+        "elapsed_sec": round(elapsed, 1),
     }
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(metrics, indent=2), flush=True)
