@@ -389,6 +389,157 @@ class DualPilotTests(unittest.TestCase):
         finally:
             dp._ocr_fallback_elements = orig_ocr
 
+    def test_stuck_with_infeasible_reason_emits_fail(self):
+        def fake_http(url, payload, timeout=120.0):
+            return {"choices": [{"message": {"content": json.dumps({
+                "action": "click",
+                "element_id": "e1",
+                "say": "Clicking Convert, though GIMP does not support CMYK mode natively",
+            })}}]}
+
+        agent = dp.ObuntuDualPilotAgent(
+            planner_url="http://vlm/v1",
+            planner_vision=True,
+            grounder_url="http://vlm/v1",
+            ground_mode="off",
+            use_ocr_fallback=False,
+            http_fn=fake_http,
+        )
+        shot = _png_bytes()
+        last_act = None
+        for _ in range(6):
+            _, last_act = agent.predict("Convert image to CMYK in GIMP", {"screenshot": shot, "accessibility_tree": SAMPLE_XML})
+            if last_act in (["DONE"], ["FAIL"]):
+                break
+        self.assertEqual(last_act, ["FAIL"])
+
+
+class NativeOwlAndTimeoutsTests(unittest.TestCase):
+    def test_native_owl_parse_actions_and_fail_terminate(self):
+        import native_owl_agent as owl
+
+        # Single-quoted text + relative coords + triple_click + terminate(failure)
+        _, c_click = owl.parse_owl_response(
+            'Action: Click menu\n<tool_call>\n{"name":"computer_use","arguments":{"action":"left_click","coordinate":[500,250]}}\n</tool_call>',
+            1920,
+            1080,
+        )
+        self.assertEqual(c_click, ["import pyautogui\npyautogui.click(960, 270)"])
+
+        _, c_type = owl.parse_owl_response(
+            'Action: Type text\n<tool_call>\n{"name":"computer_use","arguments":{"action":"type","text":"It\'s ok","enter":1}}\n</tool_call>',
+            1920,
+            1080,
+        )
+        self.assertEqual(len(c_type), 1)
+        self.assertIn('pyautogui.write("It\'s ok"', c_type[0])
+        self.assertIn("pyautogui.press('enter')", c_type[0])
+
+        _, c_key = owl.parse_owl_response(
+            '<tool_call>{"name":"computer_use","arguments":{"action":"key","keys":["Control_L","Return"]}}</tool_call>',
+            1920,
+            1080,
+        )
+        self.assertEqual(c_key, ['import pyautogui\npyautogui.hotkey("ctrl", "enter")'])
+
+        _, c_fail = owl.parse_owl_response(
+            'Action: Infeasible\n<tool_call>{"name":"computer_use","arguments":{"action":"terminate","status":"failure"}}</tool_call>',
+            1920,
+            1080,
+        )
+        self.assertEqual(c_fail, ["FAIL"])
+
+        _, c_ok = owl.parse_owl_response(
+            'Action: Finished\n<tool_call>{"name":"computer_use","arguments":{"action":"terminate","status":"success"}}</tool_call>',
+            1920,
+            1080,
+        )
+        self.assertEqual(c_ok, ["DONE"])
+
+    def test_native_owl_agent_openai_tool_calls_and_history(self):
+        import native_owl_agent as owl
+
+        seen = []
+        replies = [
+            {
+                "choices": [{
+                    "message": {
+                        "content": "Action: Double click icon",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "computer_use",
+                                "arguments": '{"action":"double_click","coordinate":[100,200]}',
+                            }
+                        }],
+                    }
+                }]
+            },
+            {
+                "choices": [{
+                    "message": {
+                        "content": 'Action: Done\n<tool_call>\n{"name":"computer_use","arguments":{"action":"terminate","status":"success"}}\n</tool_call>'
+                    }
+                }]
+            },
+        ]
+
+        def fake_http(url, payload, timeout=180.0):
+            seen.append(payload)
+            return replies[len(seen) - 1]
+
+        agent = owl.ObuntuNativeOwlAgent(
+            base_url="http://local/v1",
+            model="gui-owl-1.5-8b",
+            history_n=2,
+            http_fn=fake_http,
+        )
+        # Missing screenshot -> WAIT without calling model
+        _, a0 = agent.predict("Open app", {"screenshot": None})
+        self.assertEqual(a0, ["WAIT"])
+        self.assertEqual(len(seen), 0)
+
+        _, a1 = agent.predict("Open app", {"screenshot": _png_bytes()})
+        self.assertEqual(a1, ["import pyautogui\npyautogui.doubleClick(192, 216)"])
+
+        _, a2 = agent.predict("Open app", {"screenshot": _png_bytes((50, 50, 50))})
+        self.assertEqual(a2, ["DONE"])
+        # Second call includes prior screenshot + assistant turn + current screenshot
+        self.assertEqual(len(seen[1]["messages"]), 4)
+        self.assertIn("<tool_call>", seen[1]["messages"][2]["content"][0]["text"])
+
+    def test_patch_controller_timeouts_adds_default_and_preserves_explicit(self):
+        import types
+        import run_pilot as rp
+
+        calls = []
+
+        class FakeRequests:
+            class exceptions:
+                ReadTimeout = TimeoutError
+
+            @staticmethod
+            def get(url, **kw):
+                calls.append(("get", url, kw))
+                return "ok"
+
+            @staticmethod
+            def post(url, **kw):
+                calls.append(("post", url, kw))
+                return "ok"
+
+        fake_mod = types.SimpleNamespace(requests=FakeRequests)
+        rp.patch_controller_timeouts(fake_mod, default_timeout=25.0)
+        rp.patch_controller_timeouts(fake_mod, default_timeout=99.0)  # idempotent
+
+        fake_mod.requests.get("http://localhost:5000/accessibility")
+        fake_mod.requests.get("http://localhost:5000/screenshot", timeout=10)
+        fake_mod.requests.post("http://localhost:5000/file", data={"file_path": "/tmp/a"})
+
+        self.assertEqual(calls[0][2]["timeout"], 25.0)
+        self.assertEqual(calls[1][2]["timeout"], 10)
+        self.assertEqual(calls[2][2]["timeout"], 25.0)
+        self.assertIs(fake_mod.requests.exceptions.ReadTimeout, TimeoutError)
+
 
 if __name__ == "__main__":
     unittest.main()
