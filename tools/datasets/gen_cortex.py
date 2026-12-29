@@ -238,7 +238,11 @@ def _desktop_base_zones(rng: random.Random, extra_main: list[str] | None = None)
 def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
     """Generate 2-3 step Linux OS/file/CLI episodes using `run_in_terminal` + verification."""
     out: list[dict[str, Any]] = []
-    kind = rng.choice(["archive", "gsettings", "csv_filter", "json_edit", "find_move", "symlink_chmod", "ffmpeg_convert"])
+    kind = rng.choice([
+        "archive", "gsettings", "csv_filter", "json_edit", "find_move",
+        "symlink_chmod", "ffmpeg_convert", "discover_file_then_edit",
+        "dconf_discover_and_set", "offline_ini_config",
+    ])
     d = rng.choice(DIRS)
     proj = rng.choice(PROJECTS)
     if split == "dev":
@@ -401,6 +405,106 @@ def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, A
         }
         out.append(_make_sample("os_terminal", goal, u1, "Permissions and symlinks belong directly in terminal with chmod and ln -sf.", a1))
 
+    elif kind == "discover_file_then_edit":
+        fn = f"{proj}_{rng.choice(FILES_CSV)}"
+        tag = rng.choice(["approved", "verified", "synced", "ready"])
+        goal = f"Find the spreadsheet '{fn}' somewhere in the home directory and append a summary row with status '{tag}' using Python stdlib only."
+        u1 = _fmt_user_prompt(goal, 1, None, None, None, "Ubuntu GNOME desktop is visible; exact file path is unknown.", [], _desktop_base_zones(rng))
+        sg1 = [f"[ACTIVE] Discover exact path of {fn} via find", f"[TODO] Append '{tag}' row using stdlib csv", "[TODO] Verify updated file"]
+        a1 = {
+            "action": "run_in_terminal",
+            "cmd": f"find ~ -maxdepth 4 -type f -name {shlex.quote(fn)} 2>/dev/null",
+            "open_new": True,
+            "say": f"Discover exact path of {fn} before editing",
+            "subgoals": sg1,
+        }
+        out.append(_make_sample("os_terminal", goal, u1, f"Never guess file paths. Run `find ~` first to locate the exact path of {fn}.", a1))
+
+        real_path = f"~/{d}/{proj}/{fn}"
+        u2 = _fmt_user_prompt(
+            goal, 2, sg1, None, None,
+            f"GNOME Terminal shows `/home/user/{d}/{proj}/{fn}` and `EXIT=0`.",
+            ["Step 1: run_in_terminal find", "Verify: screen changed (14.2% pixels)."],
+            {"MAIN AREA": [f"o1 text '/home/user/{d}/{proj}/{fn}' @ (320,240)", "o2 text 'EXIT=0' @ (220,280)"]},
+        )
+        cmd2 = _py_cmd(
+            f"import csv, os; p = os.path.expanduser({real_path!r}); "
+            f"rows = list(csv.reader(open(p, newline=''))); "
+            f"cols = len(rows[0]) if rows else 2; "
+            f"w = csv.writer(open(p, 'a', newline='')); "
+            f"w.writerow(['summary'] + [{tag!r}] * max(1, cols - 1)); print('APPENDED', p)"
+        )
+        a2 = {
+            "action": "run_in_terminal",
+            "cmd": cmd2,
+            "open_new": False,
+            "say": f"Append '{tag}' summary row to {real_path} using stdlib csv",
+            "subgoals": [f"[DONE] Discover exact path of {fn} via find", f"[ACTIVE] Append '{tag}' row using stdlib csv", "[TODO] Verify updated file"],
+            "facts": {"file_path": real_path},
+        }
+        out.append(_make_sample("os_terminal", goal, u2, f"Terminal confirmed the exact path {real_path}. Edit it directly with Python stdlib `csv` (offline-safe, no pip install).", a2))
+
+    elif kind == "dconf_discover_and_set":
+        cols, rows_n = rng.choice([(100, 32), (120, 36), (132, 43), (140, 40)])
+        prof_uuid = f"b1dcc9dd-5262-4d8d-a863-c897e6d9{rng.randint(1000, 9999)}"
+        goal = f"Permanently set the default GNOME Terminal window size to {cols}x{rows_n} for project '{proj}'."
+        u1 = _fmt_user_prompt(goal, 1, None, None, None, "Ubuntu GNOME desktop is visible.", [], _desktop_base_zones(rng))
+        sg1 = ["[ACTIVE] Discover default GNOME Terminal profile UUID via gsettings/dconf", f"[TODO] Set default-size-columns={cols} and default-size-rows={rows_n}", "[TODO] Verify with dconf dump"]
+        a1 = {
+            "action": "run_in_terminal",
+            "cmd": "gsettings get org.gnome.Terminal.ProfilesList default && dconf dump /org/gnome/terminal/legacy/profiles:/",
+            "open_new": True,
+            "say": "Discover GNOME Terminal default profile UUID and existing dconf keys",
+            "subgoals": sg1,
+        }
+        out.append(_make_sample("os_terminal", goal, u1, "Never guess GNOME Terminal profile paths. Query `gsettings get org.gnome.Terminal.ProfilesList default` and `dconf dump` first.", a1))
+
+        u2 = _fmt_user_prompt(
+            goal, 2, sg1, None, None,
+            f"GNOME Terminal shows `'{prof_uuid}'` and profile `[:{prof_uuid}]`, `EXIT=0`.",
+            ["Step 1: run_in_terminal discovered profile UUID", "Verify: screen changed (16.5% pixels)."],
+            {"MAIN AREA": [f"o1 text '{prof_uuid}' @ (310,230)", "o2 text 'EXIT=0' @ (220,280)"]},
+        )
+        dpath = f"/org/gnome/terminal/legacy/profiles:/:{prof_uuid}/"
+        a2 = {
+            "action": "run_in_terminal",
+            "cmd": f"dconf write {dpath}default-size-columns {cols} && dconf write {dpath}default-size-rows {rows_n} && dconf dump {dpath}",
+            "open_new": False,
+            "say": f"Write default-size-columns={cols} and default-size-rows={rows_n} via dconf",
+            "subgoals": ["[DONE] Discover default GNOME Terminal profile UUID via gsettings/dconf", f"[ACTIVE] Set default-size-columns={cols} and default-size-rows={rows_n}", "[TODO] Verify with dconf dump"],
+            "facts": {"profile_uuid": prof_uuid, "dconf_path": dpath},
+        }
+        out.append(_make_sample("os_terminal", goal, u2, f"Using the discovered UUID {prof_uuid}, write both keys via `dconf write` and dump the profile to verify.", a2))
+
+    elif kind == "offline_ini_config":
+        opt_key, opt_val, opt_desc = rng.choice([
+            ("qt-bgcone", "0", "hide the VLC background cone icon"),
+            ("play-and-exit", "1", "exit VLC automatically when playback ends"),
+            ("metadata-network-access", "0", "disable VLC network metadata fetching"),
+            ("loop", "1", "enable playlist loop in VLC"),
+        ])
+        goal = f"Configure VLC for workspace '{proj}' to {opt_desc} by updating its config file."
+        u1 = _fmt_user_prompt(goal, 1, None, None, None, "Desktop visible with VLC closed.", [], _desktop_base_zones(rng))
+        cmd = _py_cmd(
+            "import os, pathlib, re; "
+            "p = pathlib.Path(os.path.expanduser('~/.config/vlc/vlcrc')); "
+            "p.parent.mkdir(parents=True, exist_ok=True); "
+            "s = p.read_text(encoding='utf-8') if p.exists() else ''; "
+            f"pat = re.compile(r'^#?{opt_key}=.*$', re.M); "
+            f"line = '{opt_key}={opt_val}'; "
+            "s = pat.sub(line, s, count=1) if pat.search(s) else (s.rstrip() + '\\n' + line + '\\n'); "
+            "p.write_text(s, encoding='utf-8'); print(line, '->', p)"
+        )
+        a1 = {
+            "action": "run_in_terminal",
+            "cmd": cmd,
+            "open_new": True,
+            "say": f"Set {opt_key}={opt_val} in ~/.config/vlc/vlcrc",
+            "subgoals": [f"[ACTIVE] Update {opt_key}={opt_val} in ~/.config/vlc/vlcrc", "[TODO] Confirm EXIT=0"],
+            "facts": {"vlc_config": "~/.config/vlc/vlcrc"},
+        }
+        out.append(_make_sample("os_terminal", goal, u1, "VLC stores preferences in `~/.config/vlc/vlcrc` (not gsettings). Update the exact key cleanly with Python stdlib.", a1))
+
     else:  # ffmpeg_convert
         src = f"{proj}_{rng.choice(FILES_MEDIA)}"
         dst = src.rsplit(".", 1)[0] + ".mp3"
@@ -420,7 +524,7 @@ def _gen_os_terminal_episode(rng: random.Random, split: str) -> list[dict[str, A
 def _gen_office_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
     """Generate LibreOffice Calc/Writer/Impress + PDF workflows (both terminal-safe reload and GUI)."""
     out: list[dict[str, Any]] = []
-    kind = rng.choice(["calc_openpyxl_close_first", "calc_gui_formula", "writer_pdf_export", "impress_pptx_python"])
+    kind = rng.choice(["calc_openpyxl_close_first", "calc_gui_formula", "calc_gui_fill_down", "writer_pdf_export", "impress_pptx_python"])
     proj = rng.choice(PROJECTS)
     fn_xlsx = f"{proj}_{rng.choice(FILES_XLSX)}"
     fn_doc = f"{proj}_{rng.choice(FILES_DOC)}"
@@ -505,6 +609,30 @@ def _gen_office_episode(rng: random.Random, split: str) -> list[dict[str, Any]]:
             "subgoals": [f"[ACTIVE] Enter {formula} in {cell} and save", "[TODO] Confirm saved (no unsaved marker)"],
         }
         out.append(_make_sample("office", goal, u1, f"Using the Name Box e1 lets us jump directly to {cell}, type {formula}, and save in one clean sequence.", a1))
+
+    elif kind == "calc_gui_fill_down":
+        rng_spec = rng.choice(["B1:E20", "B1:D30", "C2:F25", "A1:C15"])
+        goal = f"In the open LibreOffice Calc sheet ({fn_xlsx}), fill down values across range {rng_spec} and save."
+        u1 = _fmt_user_prompt(
+            goal, 1, None, None, None,
+            f"LibreOffice Calc is open showing `{fn_xlsx}` with Name Box focused at `A1`.",
+            [],
+            {
+                "TOP BAR": ["e1 entry 'Name Box' @ (65,130)", "e2 entry 'Input line' @ (480,130)", "e3 button 'Save' @ (52,88)"],
+                "MAIN AREA": ["o1 text 'A1' @ (65,130)", "o2 text 'Header' @ (240,210)"],
+            },
+        )
+        a1 = {
+            "action": "sequence",
+            "steps": [
+                {"action": "type", "element_id": "e1", "text": rng_spec, "clear": True, "submit": True},
+                {"action": "key", "keys": "ctrl+d"},
+                {"action": "key", "keys": "ctrl+s"},
+            ],
+            "say": f"Select {rng_spec} via Name Box, Fill Down (Ctrl+D), and Save (Ctrl+S)",
+            "subgoals": [f"[ACTIVE] Select {rng_spec} and Fill Down with Ctrl+D", "[TODO] Confirm saved"],
+        }
+        out.append(_make_sample("office", goal, u1, f"LibreOffice Calc has no --macro=fillDown CLI flag; selecting {rng_spec} in Name Box (e1) and pressing ctrl+d + ctrl+s is exact and instant.", a1))
 
     elif kind == "writer_pdf_export":
         src = f"~/{d}/{fn_doc}"
