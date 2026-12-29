@@ -28,12 +28,32 @@ def split_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--pilot-url", default=os.environ.get("OBUNTU_PILOT_URL", "http://127.0.0.1:8080/v1"))
     ap.add_argument("--pilot-model", default="obuntu-actor-vl")
+    ap.add_argument("--pilot-planner-url", default="", help="Optional local Planner LLM OpenAI URL for Dual-Model mode")
+    ap.add_argument("--pilot-planner-model", default="qwen3.5-4b")
+    ap.add_argument("--pilot-crop-zoom", type=int, default=1024)
+    ap.add_argument("--pilot-cascade-tight", type=int, default=512)
     ap.add_argument("--pilot-ground", default="retry", choices=("off", "a11y", "snap", "retry"))
     ap.add_argument("--sites-network", default="", help="Podman network of the mock sites (sites.py): osworld-web")
     ap.add_argument("--sites-port", type=int, default=18081, help="their proxy on 127.0.0.1")
+    ap.add_argument("--shard-index", type=int, default=0, help="0-based worker shard index for parallel VM runs")
+    ap.add_argument("--shard-count", type=int, default=1, help="Total parallel worker shards (1 = no sharding)")
     ap.add_argument("--judge", default="claude-subscription", choices=("claude-subscription", "osworld"),
                     help="LLM checks: Sonnet 5.6 through `claude -p`, or OSWorld's own OSWORLD_EVAL_MODEL_* settings")
     return ap.parse_known_args(argv)
+
+
+def shard_tasks(meta: dict[str, list[str]], shard_index: int, shard_count: int) -> dict[str, list[str]]:
+    """Deterministically partition a domain->task_ids manifest into shard_count balanced slices."""
+    if shard_count <= 1:
+        return meta
+    if not (0 <= shard_index < shard_count):
+        raise ValueError(f"shard_index={shard_index} out of range for shard_count={shard_count}")
+    flat = [(dom, tid) for dom in sorted(meta) for tid in meta[dom]]
+    mine = [pair for i, pair in enumerate(flat) if i % shard_count == shard_index]
+    out: dict[str, list[str]] = {}
+    for dom, tid in mine:
+        out.setdefault(dom, []).append(tid)
+    return out
 
 
 def route_sites(suffix: str, port: int) -> None:
@@ -99,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     import lib_run_single  # type: ignore
     import run as osworld_run  # type: ignore
     from pilot_agent import ObuntuPilotAgent
+    from dual_pilot import ObuntuDualPilotAgent
 
     if "docker" in rest:
         keep_vm_local(network=pa.sites_network)
@@ -107,11 +128,23 @@ def main(argv: list[str] | None = None) -> int:
     if pa.judge == "claude-subscription":
         import claude_judge
         claude_judge.install()
-    agents: list[ObuntuPilotAgent] = []
+    agents: list[Any] = []
 
     def make_agent(**kw):  # run.test() builds the agent with PromptAgent(...) keyword arguments
-        a = ObuntuPilotAgent(base_url=pa.pilot_url, model=pa.pilot_model, ground_mode=pa.pilot_ground,
-                             observation_type=kw.get("observation_type", "screenshot_a11y_tree"))
+        if pa.pilot_planner_url:
+            a = ObuntuDualPilotAgent(
+                planner_url=pa.pilot_planner_url,
+                planner_model=pa.pilot_planner_model,
+                grounder_url=pa.pilot_url,
+                grounder_model=pa.pilot_model,
+                ground_mode=pa.pilot_ground,
+                observation_type=kw.get("observation_type", "screenshot_a11y_tree"),
+                crop_zoom=pa.pilot_crop_zoom,
+                cascade_tight=pa.pilot_cascade_tight,
+            )
+        else:
+            a = ObuntuPilotAgent(base_url=pa.pilot_url, model=pa.pilot_model, ground_mode=pa.pilot_ground,
+                                 observation_type=kw.get("observation_type", "screenshot_a11y_tree"))
         agents.append(a)
         return a
 
@@ -127,7 +160,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sys.argv = [sys.argv[0], *rest]
     args = osworld_run.config()
-    args.model = f"obuntu-pilot-{pa.pilot_model}-ground-{pa.pilot_ground}"   # names the result folder
+    if pa.pilot_planner_url:
+        args.model = f"obuntu-dual-{pa.pilot_planner_model}-{pa.pilot_model}-ground-{pa.pilot_ground}"
+    else:
+        args.model = f"obuntu-pilot-{pa.pilot_model}-ground-{pa.pilot_ground}"   # names the result folder
     out = pathlib.Path(args.result_dir, args.action_space, args.observation_type, args.model)
     out.mkdir(parents=True, exist_ok=True)
     (out / "args.json").write_text(json.dumps({**vars(args), "pilot": vars(pa)}, indent=1))
@@ -137,6 +173,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.domain != "all":
         meta = {args.domain: meta[args.domain]}
     todo = osworld_run.get_unfinished(args.action_space, args.model, args.observation_type, args.result_dir, meta)
+    todo = shard_tasks(todo, pa.shard_index, pa.shard_count)
+    if not any(todo.values()):
+        return 0
     osworld_run.test(args, todo)
     return 0
 
