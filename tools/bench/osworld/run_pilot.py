@@ -32,6 +32,8 @@ def split_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap.add_argument("--pilot-planner-model", default="qwen3.5-4b")
     ap.add_argument("--pilot-planner-vision", action="store_true", help="Send screenshot directly to a multimodal Planner VLM")
     ap.add_argument("--pilot-planner-max-edge", type=int, default=1280, help="Max screenshot edge px sent to multimodal Planner")
+    ap.add_argument("--pilot-native-owl", action="store_true", help="Run native GUI-Owl-1.5 / Qwen3-VL computer_use multi-step agent")
+    ap.add_argument("--pilot-history-n", type=int, default=3, help="Sliding visual history length for --pilot-native-owl")
     ap.add_argument("--pilot-crop-zoom", type=int, default=1024)
     ap.add_argument("--pilot-cascade-tight", type=int, default=512)
     ap.add_argument("--pilot-ground", default="retry", choices=("off", "a11y", "snap", "retry"))
@@ -73,6 +75,38 @@ def route_sites(suffix: str, port: int) -> None:
         return orig(host, p, *a, **kw)
 
     socket.getaddrinfo = getaddrinfo
+
+
+def patch_controller_timeouts(controller_mod=None, default_timeout: float = 30.0) -> None:
+    """Ensure OSWorld's PythonController HTTP calls always have a finite timeout.
+
+    Upstream `desktop_env/controllers/python.py` calls `requests.get(.../accessibility)` and
+    several other endpoints without `timeout=`, which hangs indefinitely if a guest VM freezes.
+    """
+    if controller_mod is None:
+        from desktop_env.controllers import python as controller_mod  # type: ignore
+    orig_requests = getattr(controller_mod, "requests", None)
+    if orig_requests is None or getattr(orig_requests, "_obuntu_timeout_patched", False):
+        return
+
+    class _TimeoutRequests:
+        _obuntu_timeout_patched = True
+
+        def _wrap(self, method: str):
+            fn = getattr(orig_requests, method)
+
+            def call(*a, **kw):
+                kw.setdefault("timeout", default_timeout)
+                return fn(*a, **kw)
+
+            return call
+
+        def __getattr__(self, name: str):
+            if name in ("get", "post", "put", "delete", "head", "patch", "request"):
+                return self._wrap(name)
+            return getattr(orig_requests, name)
+
+    controller_mod.requests = _TimeoutRequests()
 
 
 def keep_vm_local(provider_cls=None, network: str = "") -> None:
@@ -122,7 +156,9 @@ def main(argv: list[str] | None = None) -> int:
     import run as osworld_run  # type: ignore
     from pilot_agent import ObuntuPilotAgent
     from dual_pilot import ObuntuDualPilotAgent
+    from native_owl_agent import ObuntuNativeOwlAgent
 
+    patch_controller_timeouts(default_timeout=30.0)
     if "docker" in rest:
         keep_vm_local(network=pa.sites_network)
     if pa.sites_network:
@@ -133,7 +169,14 @@ def main(argv: list[str] | None = None) -> int:
     agents: list[Any] = []
 
     def make_agent(**kw):  # run.test() builds the agent with PromptAgent(...) keyword arguments
-        if pa.pilot_planner_url:
+        if pa.pilot_native_owl:
+            a = ObuntuNativeOwlAgent(
+                base_url=pa.pilot_url,
+                model=pa.pilot_model,
+                history_n=pa.pilot_history_n,
+                max_edge=pa.pilot_planner_max_edge,
+            )
+        elif pa.pilot_planner_url:
             a = ObuntuDualPilotAgent(
                 planner_url=pa.pilot_planner_url,
                 planner_model=pa.pilot_planner_model,
@@ -164,7 +207,9 @@ def main(argv: list[str] | None = None) -> int:
 
     sys.argv = [sys.argv[0], *rest]
     args = osworld_run.config()
-    if pa.pilot_planner_url:
+    if pa.pilot_native_owl:
+        args.model = f"obuntu-native-owl-{pa.pilot_model}"
+    elif pa.pilot_planner_url:
         vis = "-vl" if pa.pilot_planner_vision else ""
         args.model = f"obuntu-dual-{pa.pilot_planner_model}{vis}-{pa.pilot_model}-ground-{pa.pilot_ground}"
     else:

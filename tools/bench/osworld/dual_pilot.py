@@ -114,7 +114,8 @@ High-scoring Ubuntu GNOME strategy:
 3. OFFLINE SAFE — NEVER run `pip install` or invent fake CLI flags (e.g. `libreoffice --macro=` does NOT exist). Check available Python libs first or use stdlib (`zipfile`, `xml.etree.ElementTree`, `csv`, `json`, `configparser`, `sqlite3`). For open LibreOffice Calc/Writer/Impress sheets, either use real GUI shortcuts (`Ctrl+D` Fill Down in Calc, `Ctrl+S` Save) OR close the app (`Ctrl+Q`) before editing the file on disk.
 4. Desktop and file-manager icons require `double_click`, never single `click`.
 5. NEVER repeat anything listed in FAILED ATTEMPTS. Switch strategy immediately.
-6. Before returning `done`, verify every requirement is actually saved on disk (`ctrl+s` or terminal check) and mark all `subgoals` as `[DONE]`."""
+6. Before returning `done`, verify every requirement is actually saved on disk (`ctrl+s` or terminal check) and mark all `subgoals` as `[DONE]`.
+7. INFEASIBLE TASKS: If the requested operation is genuinely impossible or natively unsupported in the installed software/environment (e.g. GIMP native CMYK color mode, missing irreplaceable files/accounts), IMMEDIATELY return {"action":"fail","say":"exact reason"} — NEVER keep clicking dialogs or return "done"."""
 
 
 def _http_json(url: str, payload: dict[str, Any], timeout: float = 120.0) -> dict[str, Any]:
@@ -1085,8 +1086,17 @@ class ObuntuDualPilotAgent:
             if len(self.recent_sigs) > 8:
                 self.recent_sigs = self.recent_sigs[-8:]
             if self.repeats >= 5:
-                self._log({"step": self.step_num + 1, "stuck": True, "repeats": self.repeats, "say": say})
-                return f"stuck after {self.repeats} repeats: {say}", ["DONE"]
+                infeasible_hint = bool(
+                    re.search(
+                        r"\b(?:does\s+not\s+support|doesn'?t\s+support|not\s+supported|unsupported|"
+                        r"impossible|infeasible|not\s+possible|cannot\s+be\s+(?:done|completed))\b",
+                        say,
+                        re.I,
+                    )
+                )
+                term = "FAIL" if infeasible_hint else "DONE"
+                self._log({"step": self.step_num + 1, "stuck": True, "repeats": self.repeats, "say": say, "term": term})
+                return f"stuck after {self.repeats} repeats: {say}", [term]
             if self.repeats >= 2:
                 self.memory.record_failure(f"repeated {kind} '{say}' ({self.repeats}x)")
                 self.history.append(
