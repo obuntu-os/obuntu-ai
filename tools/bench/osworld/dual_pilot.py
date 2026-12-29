@@ -110,10 +110,11 @@ Return ONLY ONE valid JSON object for the single next action (always keep `subgo
 
 High-scoring Ubuntu GNOME strategy:
 1. Choose the cleanest modality: use `run_in_terminal` (`open_new:true` first time) for OS configs, file search/edits, VSCode settings/code, spreadsheet/document scripting (or inspecting files before/after GUI edits); use `element_id` / visual `target` / `sequence` for browser, GIMP, VLC, Thunderbird, or GUI-only state.
-2. If an app (LibreOffice, VSCode, GIMP, etc.) already has a file open and you modify that file via terminal, either save/close the app first or reload it so the open GUI doesn't overwrite your changes!
-3. Desktop and file-manager icons require `double_click`, never single `click`.
-4. NEVER repeat anything listed in FAILED ATTEMPTS. Switch strategy immediately.
-5. Before returning `done`, verify every requirement is actually saved on disk (`ctrl+s` or terminal check) and mark all `subgoals` as `[DONE]`."""
+2. DISCOVERY FIRST — NEVER guess file paths, config files, or `gsettings` schemas! Before editing a file or setting via terminal, inspect what actually exists (`find ~ -maxdepth 3 -not -path '*/.*'`, `ls ~/.config/`, `dconf dump /org/gnome/terminal/`, `gsettings list-schemas | grep -i ...`).
+3. OFFLINE SAFE — NEVER run `pip install` or invent fake CLI flags (e.g. `libreoffice --macro=` does NOT exist). Check available Python libs first or use stdlib (`zipfile`, `xml.etree.ElementTree`, `csv`, `json`, `configparser`, `sqlite3`). For open LibreOffice Calc/Writer/Impress sheets, either use real GUI shortcuts (`Ctrl+D` Fill Down in Calc, `Ctrl+S` Save) OR close the app (`Ctrl+Q`) before editing the file on disk.
+4. Desktop and file-manager icons require `double_click`, never single `click`.
+5. NEVER repeat anything listed in FAILED ATTEMPTS. Switch strategy immediately.
+6. Before returning `done`, verify every requirement is actually saved on disk (`ctrl+s` or terminal check) and mark all `subgoals` as `[DONE]`."""
 
 
 def _http_json(url: str, payload: dict[str, Any], timeout: float = 120.0) -> dict[str, Any]:
@@ -669,6 +670,8 @@ class ObuntuDualPilotAgent:
         *,
         planner_url: str,
         planner_model: str = "qwen3.5-4b",
+        planner_vision: bool = False,
+        planner_max_edge: int = 1280,
         grounder_url: str = "http://127.0.0.1:8080/v1",
         grounder_model: str = "obuntu-actor-pro",
         ground_mode: str = "retry",
@@ -680,6 +683,8 @@ class ObuntuDualPilotAgent:
     ) -> None:
         self.planner_url = planner_url.rstrip("/") + "/chat/completions"
         self.planner_model = planner_model
+        self.planner_vision = planner_vision
+        self.planner_max_edge = planner_max_edge
         self.grounder = CascadeGrounder(
             grounder_url,
             model=grounder_model,
@@ -725,19 +730,33 @@ class ObuntuDualPilotAgent:
         except OSError:
             pass
 
-    def _call_planner(self, prompt: str, force_no_wait: bool = False, extra_hint: str = "") -> dict[str, Any] | None:
+    def _call_planner(
+        self,
+        prompt: str,
+        force_no_wait: bool = False,
+        extra_hint: str = "",
+        image: Image.Image | None = None,
+    ) -> dict[str, Any] | None:
         sys_msg = PLANNER_SYSTEM
         if force_no_wait:
             sys_msg += "\nIMPORTANT: You waited on the previous step. Do NOT return `wait` again; take a concrete action now."
         if extra_hint:
             sys_msg += f"\nIMPORTANT: {extra_hint}"
+        if self.planner_vision and image is not None:
+            b64 = _encode_img_b64(image, max_edge=self.planner_max_edge)
+            user_content: Any = [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "text", "text": prompt},
+            ]
+        else:
+            user_content = prompt
         payload = {
             "model": self.planner_model,
             "temperature": 0.0,
             "max_tokens": 768,
             "messages": [
                 {"role": "system", "content": sys_msg},
-                {"role": "user", "content": prompt},
+                {"role": "user", "content": user_content},
             ],
         }
         t0 = time.monotonic()
@@ -785,7 +804,10 @@ class ObuntuDualPilotAgent:
         return full_sig == self.last_sig, full_sig
 
     def predict(self, instruction: str, obs: dict[str, Any]) -> tuple[str, list[Any]]:
-        shot = obs.get("screenshot") or b""
+        shot = obs.get("screenshot")
+        if not isinstance(shot, (bytes, bytearray)) or not shot:
+            self.history.append("Missing screenshot from VM; waiting one step.")
+            return "missing screenshot", ["WAIT"]
         im = Image.open(io.BytesIO(shot)).convert("RGB")
         w, h = im.size
 
@@ -852,28 +874,29 @@ class ObuntuDualPilotAgent:
             else:
                 self.history.append(f"Verify: screen changed ({diff_ratio*100:.1f}% pixels).")
 
-        # 3. Concise visual summary from Actor Pro 4B on step 1, screen change, or sparse tree
+        # 3. Concise visual summary from Actor Pro 4B only when the planner is text-only
         visual_summary = ""
-        if self.use_ocr_fallback and (self.step_num == 0 or screen_changed or len(selected) < 10):
+        if not self.planner_vision and self.use_ocr_fallback and (self.step_num == 0 or screen_changed or len(selected) < 10):
             t0 = time.monotonic()
             visual_summary = self.grounder.describe(im, instruction)
             self.t_grounder += time.monotonic() - t0
 
-        # 4. Ask Obuntu Cortex Executive for the next structured action
+        # 4. Ask Obuntu Cortex Executive for the next structured action (with real screenshot if planner_vision=True)
         prompt = self._format_planner_prompt(instruction, all_els, w, h, visual_summary=visual_summary)
-        act = self._call_planner(prompt, force_no_wait=self.consec_waits >= 1)
+        act = self._call_planner(prompt, force_no_wait=self.consec_waits >= 1, image=im)
         if act is None:
             act = self._call_planner(
                 prompt,
                 force_no_wait=self.consec_waits >= 1,
                 extra_hint="Your previous reply was not valid JSON. Return ONLY a single valid JSON object with keys action and say; `facts` must be a JSON dict {\"k\":\"v\"}.",
+                image=im,
             )
         if act is None:
             self.history.append("Planner returned invalid JSON; retrying.")
             return "planner parse error", ["WAIT"]
 
         if str(act.get("action") or "").lower().strip() == "wait" and self.consec_waits >= 1:
-            act = self._call_planner(prompt, force_no_wait=True) or act
+            act = self._call_planner(prompt, force_no_wait=True, image=im) or act
 
         self.memory.update(act)
         kind = str(act.get("action") or "").lower().strip()
@@ -888,6 +911,7 @@ class ObuntuDualPilotAgent:
                 act2 = self._call_planner(
                     self._format_planner_prompt(instruction, all_els, w, h, visual_summary=visual_summary),
                     force_no_wait=True,
+                    image=im,
                 )
                 if act2 and str(act2.get("action") or "").lower().strip() != "done":
                     act = act2
@@ -903,6 +927,7 @@ class ObuntuDualPilotAgent:
                     act2 = self._call_planner(
                         self._format_planner_prompt(instruction, all_els, w, h, visual_summary=visual_summary),
                         force_no_wait=True,
+                        image=im,
                     )
                     if act2 and str(act2.get("action") or "").lower().strip() != "done":
                         act = act2
@@ -990,6 +1015,7 @@ class ObuntuDualPilotAgent:
                         self._format_planner_prompt(instruction, all_els, w, h, visual_summary=visual_summary),
                         force_no_wait=True,
                         extra_hint=f"Clicking near {xy} already failed {self.point_failures[bkey]} times with NO EFFECT. Do NOT click it again — use a keyboard shortcut, another control, or run_in_terminal.",
+                        image=im,
                     )
                     if act_alt and str(act_alt.get("action") or "").lower().strip() not in ("", "wait"):
                         act = act_alt
@@ -1013,6 +1039,7 @@ class ObuntuDualPilotAgent:
                         self._format_planner_prompt(instruction, all_els, w, h, visual_summary=visual_summary),
                         force_no_wait=True,
                         extra_hint="You already ran that exact terminal command multiple times. Inspect its output, try a DIFFERENT command/approach, or return `done` if already complete.",
+                        image=im,
                     )
                     if act_alt and str(act_alt.get("action") or "").lower().strip() not in ("", "wait"):
                         act = act_alt

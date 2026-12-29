@@ -324,6 +324,42 @@ class DualPilotTests(unittest.TestCase):
         _, a3 = agent.predict("Resize terminal", {"screenshot": _png_bytes((40, 40, 40)), "accessibility_tree": SAMPLE_XML})
         self.assertEqual(a3, ["DONE"])
 
+    def test_planner_vision_sends_image_and_handles_missing_screenshot(self):
+        seen_payloads = []
+
+        def fake_http(url, payload, timeout=120.0):
+            seen_payloads.append((url, payload))
+            return {"choices": [{"message": {"content": '{"action":"click","element_id":"e1","say":"Click Save"}'}}]}
+
+        agent = dp.ObuntuDualPilotAgent(
+            planner_url="http://vlm/v1",
+            planner_model="obuntu-actor-pro",
+            planner_vision=True,
+            grounder_url="http://vlm/v1",
+            grounder_model="obuntu-actor-pro",
+            ground_mode="off",
+            use_ocr_fallback=True,
+            http_fn=fake_http,
+        )
+        orig_ocr = dp._ocr_fallback_elements
+        dp._ocr_fallback_elements = lambda *a, **k: []
+        try:
+            # Missing screenshot (e.g. VM disconnect) returns WAIT safely without crashing
+            _, a_none = agent.predict("Save file", {"screenshot": None, "accessibility_tree": ""})
+            self.assertEqual(a_none, ["WAIT"])
+            self.assertEqual(len(seen_payloads), 0)
+
+            # Real screenshot: planner receives multimodal content and skips redundant grounder.describe()
+            _, a_ok = agent.predict("Save file", {"screenshot": _png_bytes(), "accessibility_tree": SAMPLE_XML})
+            self.assertEqual(len(seen_payloads), 1)
+            user_content = seen_payloads[0][1]["messages"][1]["content"]
+            self.assertIsInstance(user_content, list)
+            self.assertEqual(user_content[0]["type"], "image_url")
+            self.assertTrue(user_content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+            self.assertIn("pyautogui.click(140, 215)", a_ok[0])
+        finally:
+            dp._ocr_fallback_elements = orig_ocr
+
 
 if __name__ == "__main__":
     unittest.main()
